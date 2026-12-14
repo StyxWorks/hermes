@@ -7,6 +7,22 @@ via [GoReleaser](https://goreleaser.com/) on every tagged release.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.3.14](https://github.com/Wikid82/Hermes/compare/v0.3.13...v0.3.14) (2026-12-14)
+
+
+### Bug Fixes
+
+* **deps:** update module github.com/kaptinlin/jsonschema to v0.9.14 ([7d165dd](https://github.com/Wikid82/Hermes/commit/7d165dd6da0c1209fcd1099bf560b5011ed4bfe4))
+* **deps:** update module github.com/kaptinlin/jsonschema to v0.9.14 ([#91](https://github.com/Wikid82/Hermes/issues/91)) ([b5c9258](https://github.com/Wikid82/Hermes/commit/b5c92584da3ca22a3f2412aa8e4a2dc4aa41f5a4))
+* **deps:** update module github.com/mattn/go-runewidth to v0.0.33 ([8719ecf](https://github.com/Wikid82/Hermes/commit/8719ecf24df597d8855711e13d6fc6d88368467f))
+* **deps:** update module github.com/mattn/go-runewidth to v0.0.33 ([#93](https://github.com/Wikid82/Hermes/issues/93)) ([54224d0](https://github.com/Wikid82/Hermes/commit/54224d0a69adfb350b37c67c42accf760ee84ef1))
+* **deps:** update module github.com/urfave/cli/v3 to v3.15.0 ([f2fcb2e](https://github.com/Wikid82/Hermes/commit/f2fcb2ef988beee045bd9eff5bdeb78a4dc51cc1))
+* **deps:** update module github.com/urfave/cli/v3 to v3.15.0 ([#94](https://github.com/Wikid82/Hermes/issues/94)) ([c6fd830](https://github.com/Wikid82/Hermes/commit/c6fd830b8e68b3fe21e2c381a0b2b0cbfd471428))
+* **deps:** update module github.com/urfave/cli/v3 to v3.15.1 ([f62a881](https://github.com/Wikid82/Hermes/commit/f62a881663c2c5d19fb97e09edb16bdee829680d))
+* **deps:** update module github.com/urfave/cli/v3 to v3.15.1 ([#95](https://github.com/Wikid82/Hermes/issues/95)) ([6f738b3](https://github.com/Wikid82/Hermes/commit/6f738b3589cb3ca1a0203fd011c7ff510b07068e))
+* **deps:** update module github.com/urfave/cli/v3 to v3.15.2 ([4ecf3d1](https://github.com/Wikid82/Hermes/commit/4ecf3d1777ed79a25704e281194f6da16693193d))
+* **deps:** update module github.com/urfave/cli/v3 to v3.15.2 ([#96](https://github.com/Wikid82/Hermes/issues/96)) ([4ace306](https://github.com/Wikid82/Hermes/commit/4ace3061d2410d956e64e42352216a72a6ebe0d7))
+
 ## [0.3.13](https://github.com/Wikid82/Hermes/compare/v0.3.12...v0.3.13) (2026-12-10)
 
 
