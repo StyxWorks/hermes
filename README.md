@@ -5,11 +5,11 @@ dispatch with retries, and a common `Sender` interface across Discord, Slack, Go
 Ntfy, Telegram, generic webhooks, email, and direct browser Web Push.
 
 ```
-go get github.com/Wikid82/Hermes
+go get github.com/styxworks/hermes
 ```
 
 Full documentation (this README, the integration guide, and the architecture reference) is published
-at **https://wikid82.github.io/Hermes/**.
+at **https://styxworks.github.io/hermes/**.
 
 ## Why
 
@@ -33,10 +33,10 @@ import (
 	"context"
 	"log"
 
-	"github.com/Wikid82/Hermes/providers/discord"
-	"github.com/Wikid82/Hermes/transport"
+	"github.com/styxworks/hermes/providers/discord"
+	"github.com/styxworks/hermes/transport"
 
-	notify "github.com/Wikid82/Hermes"
+	notify "github.com/styxworks/hermes"
 )
 
 func main() {
@@ -116,8 +116,8 @@ or config file), not hardcoded at compile time.
 
 ```go
 import (
-	notify "github.com/Wikid82/Hermes"
-	_ "github.com/Wikid82/Hermes/providers/all" // registers all 9 built-in providers
+	notify "github.com/styxworks/hermes"
+	_ "github.com/styxworks/hermes/providers/all" // registers all 9 built-in providers
 )
 
 wrapper := transport.NewWrapper()

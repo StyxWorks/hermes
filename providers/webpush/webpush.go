@@ -19,9 +19,9 @@ import (
 	"strconv"
 	"strings"
 
-	notify "github.com/Wikid82/Hermes"
-	render "github.com/Wikid82/Hermes/providers/internal/render"
-	"github.com/Wikid82/Hermes/transport"
+	notify "github.com/styxworks/hermes"
+	render "github.com/styxworks/hermes/providers/internal/render"
+	"github.com/styxworks/hermes/transport"
 )
 
 // DefaultTTL is used for the RFC 8030 "TTL" header when Config.TTL is zero.

@@ -33,9 +33,9 @@ changelog:
 
 release:
   github:
-    owner: Wikid82
+    owner: StyxWorks
     name: hermes
   header: |
     ## hermes {{ .Tag }}
 
-    `go get github.com/Wikid82/Hermes@{{ .Tag }}`
+    `go get github.com/styxworks/hermes@{{ .Tag }}`

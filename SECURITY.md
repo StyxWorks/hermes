@@ -12,7 +12,7 @@ Hermes is pre-1.0. Security fixes are released for the latest minor line only.
 ## Reporting a Vulnerability
 
 Report vulnerabilities privately through
-[GitHub private vulnerability reporting](https://github.com/Wikid82/Hermes/security/advisories/new).
+[GitHub private vulnerability reporting](https://github.com/styxworks/hermes/security/advisories/new).
 Please do not open a public issue, pull request or discussion for a suspected vulnerability.
 
 Include a description, reproduction steps, an impact assessment and, where possible, a
@@ -64,7 +64,7 @@ where notifications go. Areas of particular interest:
 | ------------- | ------- | ------- | -------- | ---------- | ------------------ | ---------- | ------ | --------- |
 
 This list is maintained by hand and reflects the date above. Newer results appear in each run of the
-[Security Scan workflow](https://github.com/Wikid82/Hermes/actions/workflows/security-scan.yml).
+[Security Scan workflow](https://github.com/styxworks/hermes/actions/workflows/security-scan.yml).
 
 Limits of that result:
 

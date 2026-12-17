@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	notify "github.com/Wikid82/Hermes"
+	notify "github.com/styxworks/hermes"
 )
 
 func TestSelectTemplate(t *testing.T) {

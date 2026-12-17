@@ -8,9 +8,9 @@ import (
 	"fmt"
 	"strings"
 
-	notify "github.com/Wikid82/Hermes"
-	render "github.com/Wikid82/Hermes/providers/internal/render"
-	"github.com/Wikid82/Hermes/transport"
+	notify "github.com/styxworks/hermes"
+	render "github.com/styxworks/hermes/providers/internal/render"
+	"github.com/styxworks/hermes/transport"
 )
 
 // Config configures an ntfy Sender.
