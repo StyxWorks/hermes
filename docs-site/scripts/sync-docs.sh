@@ -14,7 +14,7 @@ SITE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO_ROOT="$(cd "$SITE_DIR/.." && pwd)"
 OUT_DIR="$SITE_DIR/docs"
 
-GITHUB_REPO="https://github.com/Wikid82/Hermes"
+GITHUB_REPO="https://github.com/styxworks/hermes"
 GITHUB_REF="main"
 
 # Published pages: "<repo-relative source path> <site file name>".

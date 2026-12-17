@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	notify "github.com/Wikid82/Hermes"
+	notify "github.com/styxworks/hermes"
 )
 
 func TestRenderPreviewMinimalTemplate(t *testing.T) {

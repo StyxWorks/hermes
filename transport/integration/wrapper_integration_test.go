@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/Wikid82/Hermes/transport"
+	"github.com/styxworks/hermes/transport"
 )
 
 func newIntegrationWrapper() *transport.Wrapper {

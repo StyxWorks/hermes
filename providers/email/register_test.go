@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	notify "github.com/Wikid82/Hermes"
+	notify "github.com/styxworks/hermes"
 )
 
 func TestRegister_NewReturnsWorkingSender(t *testing.T) {

@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	notify "github.com/Wikid82/Hermes"
-	render "github.com/Wikid82/Hermes/providers/internal/render"
+	notify "github.com/styxworks/hermes"
+	render "github.com/styxworks/hermes/providers/internal/render"
 )
 
 // RenderPreview renders tmplStr against msg without dispatching it —
