@@ -7,6 +7,14 @@ via [GoReleaser](https://goreleaser.com/) on every tagged release.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.3.15](https://github.com/StyxWorks/hermes/compare/v0.3.14...v0.3.15) (2026-12-17)
+
+
+### Bug Fixes
+
+* **deps:** update module github.com/charmbracelet/x/ansi to v0.12.1 ([557fab5](https://github.com/StyxWorks/hermes/commit/557fab5f5d5bbd8fe200fcc4381c3b7400556680))
+* **deps:** update module github.com/charmbracelet/x/ansi to v0.12.1 ([#102](https://github.com/StyxWorks/hermes/issues/102)) ([50fce2a](https://github.com/StyxWorks/hermes/commit/50fce2ad7ea76e3969401f1c3a5d1614e6a27a25))
+
 ## [0.3.14](https://github.com/Wikid82/Hermes/compare/v0.3.13...v0.3.14) (2026-12-14)
 
 
