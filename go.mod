@@ -1,4 +1,4 @@
-module github.com/Wikid82/Hermes
+module github.com/styxworks/hermes
 
 go 1.27.5
 

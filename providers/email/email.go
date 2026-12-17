@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"strings"
 
-	notify "github.com/Wikid82/Hermes"
+	notify "github.com/styxworks/hermes"
 )
 
 // Mailer transports an already-composed email. The host application owns

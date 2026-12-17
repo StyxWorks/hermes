@@ -3,7 +3,7 @@ package all
 import (
 	"testing"
 
-	notify "github.com/Wikid82/Hermes"
+	notify "github.com/styxworks/hermes"
 )
 
 // wantProviderCount is the number of built-in provider packages this

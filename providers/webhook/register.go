@@ -3,9 +3,9 @@ package webhook
 import (
 	"fmt"
 
-	notify "github.com/Wikid82/Hermes"
-	"github.com/Wikid82/Hermes/providers/internal/regconfig"
-	"github.com/Wikid82/Hermes/transport"
+	notify "github.com/styxworks/hermes"
+	"github.com/styxworks/hermes/providers/internal/regconfig"
+	"github.com/styxworks/hermes/transport"
 )
 
 // init registers this package's Factory under the name "webhook" with the

@@ -8,11 +8,11 @@
 #   bash scripts/sync-docs.sh && zensical build --strict
 
 [project]
-site_url = "https://wikid82.github.io/Hermes/"
+site_url = "https://styxworks.github.io/hermes/"
 site_name = "Hermes"
 site_description = "Notification delivery for Go: SSRF-safe dispatch, retries, and a uniform Sender interface."
-repo_url = "https://github.com/Wikid82/Hermes"
-repo_name = "Wikid82/Hermes"
+repo_url = "https://github.com/styxworks/hermes"
+repo_name = "StyxWorks/hermes"
 
 # Page order and titles. Files are produced by scripts/sync-docs.sh.
 nav = [

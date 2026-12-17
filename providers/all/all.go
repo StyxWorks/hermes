@@ -2,7 +2,7 @@
 // registering all of them into the root notify package's registry as a
 // side effect. Import this package for its side effects only —
 //
-//	import _ "github.com/Wikid82/Hermes/providers/all"
+//	import _ "github.com/styxworks/hermes/providers/all"
 //
 // — when you want every built-in provider type available to notify.New
 // without importing each provider package individually. This is the
@@ -16,19 +16,19 @@
 // transitive dependencies into your binary, even ones you never configure.
 // A consumer that wants tighter control over what's linked should
 // hand-pick individual provider imports instead (e.g.
-// import _ "github.com/Wikid82/Hermes/providers/discord") —
+// import _ "github.com/styxworks/hermes/providers/discord") —
 // both styles are equally supported by the registry; neither requires a
 // different notify.Register/New API.
 package all
 
 import (
-	_ "github.com/Wikid82/Hermes/providers/discord"
-	_ "github.com/Wikid82/Hermes/providers/email"
-	_ "github.com/Wikid82/Hermes/providers/gotify"
-	_ "github.com/Wikid82/Hermes/providers/ntfy"
-	_ "github.com/Wikid82/Hermes/providers/pushover"
-	_ "github.com/Wikid82/Hermes/providers/slack"
-	_ "github.com/Wikid82/Hermes/providers/telegram"
-	_ "github.com/Wikid82/Hermes/providers/webhook"
-	_ "github.com/Wikid82/Hermes/providers/webpush"
+	_ "github.com/styxworks/hermes/providers/discord"
+	_ "github.com/styxworks/hermes/providers/email"
+	_ "github.com/styxworks/hermes/providers/gotify"
+	_ "github.com/styxworks/hermes/providers/ntfy"
+	_ "github.com/styxworks/hermes/providers/pushover"
+	_ "github.com/styxworks/hermes/providers/slack"
+	_ "github.com/styxworks/hermes/providers/telegram"
+	_ "github.com/styxworks/hermes/providers/webhook"
+	_ "github.com/styxworks/hermes/providers/webpush"
 )
