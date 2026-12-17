@@ -7,6 +7,13 @@ via [GoReleaser](https://goreleaser.com/) on every tagged release.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.4.0](https://github.com/StyxWorks/hermes/compare/v0.3.15...v0.4.0) (2026-12-17)
+
+
+### Features
+
+* move module to github.com/styxworks/hermes ([#107](https://github.com/StyxWorks/hermes/issues/107)) ([07f30f0](https://github.com/StyxWorks/hermes/commit/07f30f0ccb04d49ad82a87585dbf6ed40c4fd5fd))
+
 ## [0.3.15](https://github.com/StyxWorks/hermes/compare/v0.3.14...v0.3.15) (2026-12-17)
 
 
