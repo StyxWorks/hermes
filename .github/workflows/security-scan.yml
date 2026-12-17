@@ -37,7 +37,7 @@ env:
   # Grype runs from its release tarball instead, because Anchore signs the
   # release checksums but not the image. cosign verifies Grype and Trivy.
   # renovate: datasource=github-releases depName=sigstore/cosign
-  COSIGN_VERSION: v3.1.6
+  COSIGN_VERSION: v3.1.7
   # renovate: datasource=go depName=golang.org/x/vuln
   GOVULNCHECK_VERSION: v1.11.0
   # renovate: datasource=docker depName=semgrep/semgrep
