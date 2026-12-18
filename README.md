@@ -2,7 +2,7 @@
 
 A standalone, dependency-free Go module for notification delivery: SSRF-safe outbound HTTP
 dispatch with retries, and a common `Sender` interface across Discord, Slack, Gotify, Pushover,
-Ntfy, Telegram, generic webhooks, email, and direct browser Web Push.
+Ntfy, Telegram, Pinglet, generic webhooks, email, and direct browser Web Push.
 
 ```
 go get github.com/styxworks/hermes
@@ -97,6 +97,7 @@ module has no opinion on your event vocabulary.
 | `providers/gotify` | `URL`, `Token` | Sends `Token` as `X-Gotify-Key`. |
 | `providers/pushover` | `UserKey`, `APIToken`, `BaseURL` (optional override) | Injects `token`/`user` into the payload. Rejects emergency priority (2) — not yet supported. |
 | `providers/ntfy` | `URL`, `Token` | Sends `Token` as `Authorization: Bearer <token>`. |
+| `providers/pinglet` | `Namespace`, `Topic`, `APIKey`, `BaseURL` (optional test/compatible-host override), `Priority`/`Level` (optional) | Sends `APIKey` as `Authorization: Bearer <key>`. Hosted service; the topic is auto-created on first publish. The `data` field (sent by the `"detailed"` template) is a Pinglet Pro feature. See [INTEGRATION.md](./docs/INTEGRATION.md#pinglet) for limitations. |
 | `providers/telegram` | `BotToken`, `ChatID`, `BaseURL` (optional override) | Bot token is embedded in the dispatch URL path per Telegram's own API convention; injects `chat_id`. |
 | `providers/webhook` | `URL` | Generic/custom JSON dispatch — no destination allowlist, no payload field requirements. Also exposes `RenderPreview` for validating a custom template without dispatching. |
 | `providers/email` | see below | The one provider not built on `transport.Wrapper` — see [Email](#email). |
@@ -117,7 +118,7 @@ or config file), not hardcoded at compile time.
 ```go
 import (
 	notify "github.com/styxworks/hermes"
-	_ "github.com/styxworks/hermes/providers/all" // registers all 9 built-in providers
+	_ "github.com/styxworks/hermes/providers/all" // registers all 10 built-in providers
 )
 
 wrapper := transport.NewWrapper()
@@ -225,10 +226,11 @@ server. See any `providers/*/*_test.go` file in this repo for the pattern.
 Extracted from [Charon](https://github.com/Wikid82/charon)'s internal notification engine. The
 original provider list was intentionally exactly the seven HTTP providers plus email ported from
 Charon — see `docs/plans/notifications_extraction_spec.md` in Charon's repo for the extraction
-design brief. `providers/webpush` (issue #14) is the one deliberate, maintainer-approved exception
-to "no new providers without an explicit ask": it's a genuinely different delivery mechanism (direct
-browser push, not a relay) with no Apprise equivalent, not a straight port — see
-`docs/plans/current_spec.md` for its own design brief. Long-term direction is an
+design brief. Two providers are deliberate, maintainer-approved exceptions to "no new providers
+without an explicit ask": `providers/webpush` (issue #14) is a genuinely different delivery
+mechanism (direct browser push, not a relay) with no Apprise equivalent, and `providers/pinglet`
+(issue #11) is a hosted push service added by explicit maintainer request. Neither is a straight
+port — see `docs/plans/current_spec.md` for the current design brief. Long-term direction is an
 [Apprise](https://github.com/caronc/apprise)-style common interface over a larger provider catalog;
 the `Sender` interface and per-package structure here are deliberately shaped so that's additive
 later, not a breaking rework.
