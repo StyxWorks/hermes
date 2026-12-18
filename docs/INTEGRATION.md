@@ -224,8 +224,11 @@ Pinglet notes:
 - There is no click-URL or icon field; `notify.Message` has nothing to map to one.
 - `BaseURL` is a test/compatible-host override (default `https://pinglet.dev`); Pinglet documents no
   self-hosted deployment. The resulting URL still goes through your `URLValidator`.
-- Known limitation: a `Namespace` that needs percent-escaping may be escaped twice, because
-  `transport.buildSafeRequestURL` escapes the request path again. Use plain `a-z0-9-_` namespaces.
+- `Namespace` is validated to unreserved characters (letters, digits, `.`, `_`, `~`, `-`) because the
+  transport currently escapes the request path twice, so anything needing escaping would reach the
+  wrong path.
+- Your `http.Client`/`CheckRedirect` must not re-add `Authorization` on a cross-host redirect; the
+  transport's redirect guard re-validates the target but does not strip headers itself.
 
 **5. Dispatch a message:**
 
