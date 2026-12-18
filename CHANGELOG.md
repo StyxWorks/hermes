@@ -7,6 +7,22 @@ via [GoReleaser](https://goreleaser.com/) on every tagged release.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.5.0](https://github.com/StyxWorks/hermes/compare/v0.4.0...v0.5.0) (2026-12-18)
+
+
+### Features
+
+* **all:** wire pinglet into providers/all ([c9e270d](https://github.com/StyxWorks/hermes/commit/c9e270d8be0d9311ead7a5565aac424dfa0e102e))
+* **pinglet:** add Pinglet provider ([#117](https://github.com/StyxWorks/hermes/issues/117)) ([b72f05f](https://github.com/StyxWorks/hermes/commit/b72f05f489768fc67ee4183e7f208bb0cce14589))
+* **pinglet:** add Pinglet provider Sender ([cece272](https://github.com/StyxWorks/hermes/commit/cece272a9f0001cd28c8d5c6d347c4a612c7423d))
+* **pinglet:** register pinglet in the provider registry ([f497a5f](https://github.com/StyxWorks/hermes/commit/f497a5fab096d271f3be12fe35286364d06953c8))
+
+
+### Bug Fixes
+
+* **pinglet:** omit data from the detailed template when empty ([540b821](https://github.com/StyxWorks/hermes/commit/540b821d5ca616e67fe4f4498bf0cb69c9f0273b))
+* **pinglet:** reject namespaces the transport would double-escape ([05b6b04](https://github.com/StyxWorks/hermes/commit/05b6b044ec9127fa5fdb42706b0c3d21ef336360))
+
 ## [0.4.0](https://github.com/StyxWorks/hermes/compare/v0.3.15...v0.4.0) (2026-12-17)
 
 
