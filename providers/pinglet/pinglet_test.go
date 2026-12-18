@@ -448,26 +448,31 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 
 func TestSuccessBodyNotEchoed(t *testing.T) {
 	body := `{"message_id":"m1","url":"https://pinglet.dev/s/SHARELINK","note":"` + testKey + `"}`
-	rt := &capturingRoundTripper{statuses: []int{200}, respBody: body}
-	if err := New(validCfg(), newTestWrapper(rt, 1)).Send(context.Background(), notify.Message{Body: "x"}); err != nil {
-		t.Fatalf("2xx must return nil: %v", err)
-	}
 
-	// A failing call after a body-bearing 2xx never contains 2xx text.
-	rt = &capturingRoundTripper{statuses: []int{200, 500}, respBody: body}
-	w := newTestWrapper(rt, 1)
-	c := New(validCfg(), w)
-	_ = c.Send(context.Background(), notify.Message{Body: "x"})
-	rt.respBody = `{"error":"boom"}`
-	err := c.Send(context.Background(), notify.Message{Body: "x"})
-	if err == nil {
-		t.Fatal("expected error")
-	}
-	for _, s := range []string{"SHARELINK", testKey, "m1"} {
-		if strings.Contains(err.Error(), s) {
-			t.Errorf("error contains 2xx body text %q: %v", s, err)
+	t.Run("2xx returns nil", func(t *testing.T) {
+		rt := &capturingRoundTripper{statuses: []int{200}, respBody: body}
+		if err := New(validCfg(), newTestWrapper(rt, 1)).Send(context.Background(), notify.Message{Body: "x"}); err != nil {
+			t.Fatalf("2xx must return nil: %v", err)
 		}
-	}
+	})
+
+	t.Run("later failure never contains earlier 2xx body", func(t *testing.T) {
+		rt := &capturingRoundTripper{statuses: []int{200, 500}, respBody: body}
+		c := New(validCfg(), newTestWrapper(rt, 1))
+		if err := c.Send(context.Background(), notify.Message{Body: "x"}); err != nil {
+			t.Fatalf("first send: %v", err)
+		}
+		rt.respBody = `{"error":"boom"}`
+		err := c.Send(context.Background(), notify.Message{Body: "x"})
+		if err == nil {
+			t.Fatal("expected error")
+		}
+		for _, s := range []string{"SHARELINK", testKey, "m1"} {
+			if strings.Contains(err.Error(), s) {
+				t.Errorf("error contains 2xx body text %q: %v", s, err)
+			}
+		}
+	})
 }
 
 func Test4xxHintHygiene(t *testing.T) {
@@ -496,36 +501,55 @@ func TestSSRFValidatorRejection(t *testing.T) {
 	}
 }
 
-func TestPathEscapingOfNamespace(t *testing.T) {
-	cfg := validCfg()
-	cfg.Namespace = "a%b?c"
-	rt, err := send(t, cfg, notify.Message{Body: "x"})
-	if err != nil {
-		t.Fatal(err)
+// TestNamespaceRejectsReservedCharacters covers the unreserved-only rule:
+// the transport escapes the request path twice, so anything needing
+// percent-escaping must be rejected before a request is built.
+func TestNamespaceRejectsReservedCharacters(t *testing.T) {
+	bad := []string{"a b", "a%b", "a%b?c", "a?b", "a#b", "a/b", "a\tb", "a\nb", "a\x00b", ".", "..", "a\u00e9"}
+	for _, ns := range bad {
+		cfg := validCfg()
+		cfg.Namespace = ns
+		rt, err := send(t, cfg, notify.Message{Body: "x"})
+		if err == nil || rt.calls != 0 {
+			t.Errorf("namespace %q should be rejected without a request (err=%v)", ns, err)
+		}
 	}
-	if rt.lastRequest.URL.RawQuery != "" {
-		t.Errorf("namespace leaked into query: %s", rt.lastRequest.URL)
-	}
-	// Note: transport.buildSafeRequestURL re-escapes an already escaped
-	// path, so the exact wire form is the transport's concern; the
-	// invariant here is that "?" never becomes a query or path separator.
-	if p := rt.lastRequest.URL.EscapedPath(); strings.Count(p, "/") != 2 || strings.Contains(p, "?") {
-		t.Errorf("unexpected escaped path %q", p)
+	for _, ns := range []string{"team-1", "a.b", "A_b~c"} {
+		cfg := validCfg()
+		cfg.Namespace = ns
+		rt, err := send(t, cfg, notify.Message{Body: "x"})
+		if err != nil {
+			t.Errorf("namespace %q should be accepted: %v", ns, err)
+			continue
+		}
+		if got := rt.lastRequest.URL.Path; !strings.HasPrefix(got, "/"+ns+"/") {
+			t.Errorf("namespace %q: path %q not verbatim", ns, got)
+		}
 	}
 }
 
 // TestCrossHostRedirectDoesNotForwardAuthorization verifies, with the
 // standard-library client, that the API key is not delivered to a second
-// host after a cross-host redirect (spec section 5 item 9).
+// host after a cross-host redirect (spec section 5 item 9). A 302 on POST
+// becomes a GET in Go; both are followed. A same-host redirect is the
+// control proving the detector sees Authorization when it is forwarded.
 func TestCrossHostRedirectDoesNotForwardAuthorization(t *testing.T) {
+	newWrapper := func() *transport.Wrapper {
+		return transport.NewWrapper(
+			transport.WithURLValidator(passthroughValidator),
+			transport.WithAllowHTTP(true),
+			transport.WithClientFactory(func(bool, int) *http.Client { return &http.Client{} }),
+			transport.WithRetryPolicy(transport.RetryPolicy{MaxAttempts: 1}),
+		)
+	}
+
 	for _, code := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
 		var secondHits int32
-		var leaked atomic.Value
+		var gotAuth, gotHost atomic.Value
 		second := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 			atomic.AddInt32(&secondHits, 1)
-			if a := r.Header.Get("Authorization"); a != "" {
-				leaked.Store(a)
-			}
+			gotAuth.Store(r.Header.Get("Authorization"))
+			gotHost.Store(r.Host)
 		}))
 		first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Authorization") != "Bearer "+testKey {
@@ -533,25 +557,41 @@ func TestCrossHostRedirectDoesNotForwardAuthorization(t *testing.T) {
 			}
 			http.Redirect(w, r, strings.Replace(second.URL, "127.0.0.1", "localhost", 1)+"/x", code)
 		}))
-		firstURL := first.URL
 
-		w := transport.NewWrapper(
-			transport.WithURLValidator(passthroughValidator),
-			transport.WithAllowHTTP(true),
-			transport.WithClientFactory(func(bool, int) *http.Client { return &http.Client{} }),
-			transport.WithRetryPolicy(transport.RetryPolicy{MaxAttempts: 1}),
-		)
 		cfg := validCfg()
-		cfg.BaseURL = firstURL
-		err := New(cfg, w).Send(context.Background(), notify.Message{Body: "x"})
+		cfg.BaseURL = first.URL
+		err := New(cfg, newWrapper()).Send(context.Background(), notify.Message{Body: "x"})
 		first.Close()
 		second.Close()
 
-		if v := leaked.Load(); v != nil {
-			t.Fatalf("redirect %d: Authorization forwarded to second host: %v", code, v)
+		if n := atomic.LoadInt32(&secondHits); n != 1 {
+			t.Fatalf("redirect %d: second host hit %d times, want 1 (err=%v)", code, n, err)
 		}
-		if atomic.LoadInt32(&secondHits) == 0 && err == nil {
-			t.Logf("redirect %d: second host not reached (blocked or not followed)", code)
+		if a, _ := gotAuth.Load().(string); a != "" {
+			t.Fatalf("redirect %d: Authorization forwarded to second host: %q", code, a)
 		}
+		if h, _ := gotHost.Load().(string); !strings.HasPrefix(h, "localhost:") {
+			t.Fatalf("redirect %d: second host saw Host %q", code, h)
+		}
+	}
+
+	// Control: same-host redirect to a different path keeps Authorization.
+	var sameAuth atomic.Value
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/moved" {
+			sameAuth.Store(r.Header.Get("Authorization"))
+			return
+		}
+		http.Redirect(w, r, srv.URL+"/moved", http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	cfg := validCfg()
+	cfg.BaseURL = srv.URL
+	if err := New(cfg, newWrapper()).Send(context.Background(), notify.Message{Body: "x"}); err != nil {
+		t.Fatalf("same-host control: %v", err)
+	}
+	if a, _ := sameAuth.Load().(string); a != "Bearer "+testKey {
+		t.Fatalf("same-host control: Authorization = %q, want it forwarded", a)
 	}
 }

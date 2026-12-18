@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"unicode"
 
 	notify "github.com/styxworks/hermes"
 	render "github.com/styxworks/hermes/providers/internal/render"
@@ -37,7 +36,9 @@ var (
 type Config struct {
 	// Namespace is the Pinglet namespace that owns the topic and that
 	// APIKey is scoped to (the "acme" in https://pinglet.dev/acme/alerts).
-	// Required.
+	// Only unreserved characters (letters, digits, ".", "_", "~", "-") are
+	// accepted, and "." / ".." are rejected, because the transport
+	// currently escapes the request path twice. Required.
 	Namespace string
 
 	// Topic is the topic name within Namespace: 1-32 characters of
@@ -177,12 +178,23 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 	return nil
 }
 
+// validateNamespace accepts only RFC 3986 unreserved characters
+// ([A-Za-z0-9._~-]) and rejects "." and "..".
+//
+// This is deliberately stricter than Pinglet itself: transport's
+// buildSafeRequestURL stores EscapedPath() in URL.Path, so any namespace
+// that needs percent-escaping is escaped a second time on the wire
+// ("a b" becomes "a%2520b") and reaches the wrong path. Relax this only
+// once the transport stops double-escaping.
 func validateNamespace(ns string) error {
-	if ns == "." || ns == ".." {
+	if ns == "" || ns == "." || ns == ".." {
 		return fmt.Errorf("pinglet namespace is invalid")
 	}
 	for _, r := range ns {
-		if r == '/' || unicode.IsSpace(r) || unicode.IsControl(r) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '.', r == '_', r == '~', r == '-':
+		default:
 			return fmt.Errorf("pinglet namespace is invalid")
 		}
 	}
