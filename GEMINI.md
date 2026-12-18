@@ -6,7 +6,7 @@ Do NOT use worktrees. Make all changes directly on the current working branch.
 
 A standalone, dependency-free Go module for notification delivery: SSRF-safe outbound HTTP
 dispatch with retries, and a per-provider `Sender` interface (Discord, Slack, Gotify, Pushover,
-Ntfy, webhook, Telegram, email). Extracted from Charon (`github.com/Wikid82/charon`) so Charon and
+Ntfy, Pinglet, webhook, Telegram, email). Extracted from Charon (`github.com/Wikid82/charon`) so Charon and
 future projects can `go get` it instead of re-implementing notification delivery each time.
 
 Long-term direction: a Go equivalent of [Apprise](https://github.com/caronc/apprise) — one common

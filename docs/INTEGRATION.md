@@ -23,8 +23,8 @@ re-implementing the same things badly.
 
 - SSRF-safe outbound HTTP dispatch with retry/backoff (`transport.Wrapper`) — destination
   validation, redirect re-validation, request/response size caps.
-- A uniform `Sender` interface across nine built-in provider types: Discord, Slack, Gotify,
-  Pushover, Ntfy, Telegram, generic webhook, email, and direct browser Web Push.
+- A uniform `Sender` interface across ten built-in provider types: Discord, Slack, Gotify,
+  Pushover, Ntfy, Telegram, Pinglet, generic webhook, email, and direct browser Web Push.
 - JSON payload templating with a shared `text/template` engine plus a `toJSON` helper.
 - A self-registering factory/discovery layer (`notify.Register`/`notify.New`/
   `notify.RegisteredTypes`) for constructing a `Sender` by name at runtime.
@@ -40,7 +40,7 @@ re-implementing the same things badly.
 
 **Reach for it if:**
 
-- You need two or more of {Discord, Slack, Gotify, Pushover, Ntfy, Telegram, generic webhook,
+- You need two or more of {Discord, Slack, Gotify, Pushover, Ntfy, Telegram, Pinglet, generic webhook,
   email, webpush} dispatch.
 - You want retry/backoff and SSRF hardening without writing it yourself.
 - You're fine supplying your own HTTP client factory / SSRF policy / SMTP mailer via the module's
@@ -194,6 +194,42 @@ for _, sub := range subscriptions { // e.g. loaded from your own storage
 `webpush.GenerateVAPIDKeyPair()` generates `VAPIDPublicKey`/`VAPIDPrivateKey` once at application
 setup time; persist the result yourself (rotating it invalidates every subscription already
 collected, since the browser binds each subscription to the exact public key it was created with).
+
+<a id="pinglet"></a>
+`providers/pinglet` ([Pinglet](https://pinglet.dev), hosted push) follows the same typed-constructor shape: a
+`Config`, or `notify.New("pinglet", ...)` with keys `namespace`, `topic`, `api_key`, and optionally
+`base_url`, `priority`, `level`, `template`, `custom_template`:
+
+```go
+sender := pinglet.New(pinglet.Config{
+	Namespace: "acme",
+	Topic:     "alerts",
+	APIKey:    os.Getenv("PINGLET_API_KEY"), // "pinglet_" + 64 hex chars; load from your secret store
+	Priority:  "urgent",                     // optional: silent | normal | urgent
+	Level:     "warning",                    // optional: info | success | warning | error
+}, wrapper)
+if err := sender.Send(ctx, msg); err != nil {
+	// Errors never contain APIKey, but do not log the Config itself.
+	log.Printf("pinglet send failed: %v", err)
+}
+```
+
+Pinglet notes:
+
+- `APIKey` is sent as `Authorization: Bearer <key>`. Never log it or print a `Config`.
+- The topic is created on first publish. `Priority`/`Level` are per-sender defaults; a `priority` or
+  `level` produced by a custom template wins.
+- The `data` field (sent by the `"detailed"` template) is a Pinglet Pro feature; the default
+  `"minimal"` template does not send it. `"detailed"` omits `data` entirely when `Message.Data` is
+  nil or empty (it never sends `"data": null`).
+- There is no click-URL or icon field; `notify.Message` has nothing to map to one.
+- `BaseURL` is a test/compatible-host override (default `https://pinglet.dev`); Pinglet documents no
+  self-hosted deployment. The resulting URL still goes through your `URLValidator`.
+- `Namespace` is validated to unreserved characters (letters, digits, `.`, `_`, `~`, `-`) because the
+  transport currently escapes the request path twice, so anything needing escaping would reach the
+  wrong path.
+- Your `http.Client`/`CheckRedirect` must not re-add `Authorization` on a cross-host redirect; the
+  transport's redirect guard re-validates the target but does not strip headers itself.
 
 **5. Dispatch a message:**
 
