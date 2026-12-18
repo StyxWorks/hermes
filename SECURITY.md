@@ -46,9 +46,9 @@ where notifications go. Areas of particular interest:
 
 - Provider credentials are supplied by the host in each `Config`; Hermes has no storage of its own.
 - Some provider APIs put the secret in the URL (Discord and Slack webhook URLs, the Telegram bot
-  token in the path) or in the request body (Pushover). Gotify and ntfy send their token in a
-  request header; Web Push sends a signed VAPID token, not the private key. Treat provider
-  configuration as secret.
+  token in the path) or in the request body (Pushover). Gotify, ntfy and Pinglet send their token in a
+  request header (Pinglet's key goes in `Authorization: Bearer`, so it never appears in the URL); Web
+  Push sends a signed VAPID token, not the private key. Treat provider configuration as secret.
 - When a request fails in transit, `transport.Wrapper` returns a generic reason instead of the
   underlying error, which could contain the destination URL. Error responses from a provider may
   include a short excerpt of the provider's own error message.
