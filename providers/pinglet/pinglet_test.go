@@ -1,6 +1,7 @@
 package pinglet
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -643,5 +644,66 @@ func TestDetailedTemplateDataGuard(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPayloadInjectionEscaping(t *testing.T) {
+	hostile := []string{
+		`"},"level":"urgent"`,
+		`x"},"level":"urgent","priority":"max","extra":{"a":"`,
+		"line1\nline2\r\n\ttab",
+		"sep\u2028and\u2029para",
+		`quote " backslash \ end \\`,
+		`</script><script>alert(1)</script>`,
+		"nul\x00byte",
+		"emoji \U0001F600 \u00e9 \u4e2d",
+	}
+	for _, tmpl := range []string{"minimal", "detailed"} {
+		for i, s := range hostile {
+			t.Run(fmt.Sprintf("%s/%d", tmpl, i), func(t *testing.T) {
+				cfg := validCfg()
+				cfg.Template = tmpl
+				rt, err := send(t, cfg, notify.Message{Title: s, Body: s})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !json.Valid(rt.lastBody) {
+					t.Fatalf("invalid JSON %q", rt.lastBody)
+				}
+				var got map[string]any
+				if err := json.Unmarshal(rt.lastBody, &got); err != nil {
+					t.Fatal(err)
+				}
+				keys := make([]string, 0, len(got))
+				for k := range got {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				if want := []string{"message", "title"}; !reflect.DeepEqual(keys, want) {
+					t.Errorf("keys %v, want %v (body %q)", keys, want, rt.lastBody)
+				}
+				if got["title"] != s || got["message"] != s {
+					t.Errorf("round trip mismatch: title %q message %q, want %q", got["title"], got["message"], s)
+				}
+				for _, raw := range []string{"\n", "\r", "\x00", "\u2028", "\u2029", "</script>"} {
+					if bytes.Contains(rt.lastBody, []byte(raw)) {
+						t.Errorf("raw %q present unescaped in body %q", raw, rt.lastBody)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestOversizePayloadRejectedBeforeSend(t *testing.T) {
+	rt, err := send(t, validCfg(), notify.Message{Title: "T", Body: strings.Repeat("a", 300*1024)})
+	if err == nil {
+		t.Fatal("expected oversize error")
+	}
+	if !strings.Contains(err.Error(), "request payload exceeds maximum size") {
+		t.Errorf("error %q", err)
+	}
+	if rt.calls != 0 {
+		t.Errorf("round trips = %d, want 0", rt.calls)
 	}
 }
