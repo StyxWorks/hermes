@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -593,5 +595,53 @@ func TestCrossHostRedirectDoesNotForwardAuthorization(t *testing.T) {
 	}
 	if a, _ := sameAuth.Load().(string); a != "Bearer "+testKey {
 		t.Fatalf("same-host control: Authorization = %q, want it forwarded", a)
+	}
+}
+
+func TestDetailedTemplateDataGuard(t *testing.T) {
+	cfg := validCfg()
+	cfg.Template = "detailed"
+	cases := []struct {
+		name     string
+		msg      notify.Message
+		wantKeys []string
+	}{
+		{"nil data no title", notify.Message{Body: "B"}, []string{"message"}},
+		{"nil data title", notify.Message{Title: "T", Body: "B"}, []string{"message", "title"}},
+		{"empty map no title", notify.Message{Body: "B", Data: map[string]any{}}, []string{"message"}},
+		{"empty map title", notify.Message{Title: "T", Body: "B", Data: map[string]any{}}, []string{"message", "title"}},
+		{"data no title", notify.Message{Body: "B", Data: map[string]any{"k": "v"}}, []string{"data", "message"}},
+		{"data title", notify.Message{Title: "T", Body: "B", Data: map[string]any{"k": "v", "n": 1.0, "b": true}}, []string{"data", "message", "title"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rt, err := send(t, cfg, tc.msg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !json.Valid(rt.lastBody) {
+				t.Fatalf("invalid JSON %s", rt.lastBody)
+			}
+			var got map[string]any
+			if err := json.Unmarshal(rt.lastBody, &got); err != nil {
+				t.Fatal(err)
+			}
+			keys := make([]string, 0, len(got))
+			for k := range got {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			if !reflect.DeepEqual(keys, tc.wantKeys) {
+				t.Errorf("keys %v, want %v (body %s)", keys, tc.wantKeys, rt.lastBody)
+			}
+			if len(tc.msg.Data) == 0 && strings.Contains(string(rt.lastBody), `"data"`) {
+				t.Errorf("data must be omitted: %s", rt.lastBody)
+			}
+			if len(tc.msg.Data) > 0 {
+				if d, _ := got["data"].(map[string]any); !reflect.DeepEqual(d, tc.msg.Data) {
+					t.Errorf("data %v, want %v", got["data"], tc.msg.Data)
+				}
+			}
+		})
 	}
 }

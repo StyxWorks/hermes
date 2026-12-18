@@ -220,7 +220,8 @@ Pinglet notes:
 - The topic is created on first publish. `Priority`/`Level` are per-sender defaults; a `priority` or
   `level` produced by a custom template wins.
 - The `data` field (sent by the `"detailed"` template) is a Pinglet Pro feature; the default
-  `"minimal"` template does not send it.
+  `"minimal"` template does not send it. `"detailed"` omits `data` entirely when `Message.Data` is
+  nil or empty (it never sends `"data": null`).
 - There is no click-URL or icon field; `notify.Message` has nothing to map to one.
 - `BaseURL` is a test/compatible-host override (default `https://pinglet.dev`); Pinglet documents no
   self-hosted deployment. The resulting URL still goes through your `URLValidator`.
