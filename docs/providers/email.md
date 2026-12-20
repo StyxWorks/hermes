@@ -1,0 +1,80 @@
+# Email
+
+`providers/email` is the one provider not built on `transport.Wrapper`: it never dials SMTP and
+never renders HTML by default. Both are host-supplied interfaces — `Mailer` transports the composed
+email, and the optional `TemplateRenderer` renders its HTML body — since this module has no opinion
+on your mail transport or branding.
+
+## Config
+
+| Field | Required | Description |
+|---|---|---|
+| `Recipients` | Yes (non-empty after trimming) | Destination email addresses. Empty/whitespace-only entries are ignored; `Send` errors if none remain. |
+| `Mailer` | Yes | Transports the composed email. Implement `email.Mailer` with your own SMTP (or other transport) wrapper — see below. |
+| `SubjectPrefix` | No | Prepended to `msg.Title` to build the subject. Empty by default — no branding baked in. |
+| `TemplateName` | No | `func(msg notify.Message) string` mapping a message to a host-defined template name, passed to `Renderer.Render`. `nil` selects the constant `"default"`. |
+| `Renderer` | No | Implements `email.TemplateRenderer` to render the HTML body. `nil` uses the package's built-in neutral, unbranded template. |
+
+## The `Mailer` and `TemplateRenderer` seams
+
+```go
+type Mailer interface {
+	Send(ctx context.Context, recipients []string, subject, htmlBody string) error
+}
+
+type TemplateRenderer interface {
+	Render(templateName string, msg notify.Message) (htmlBody string, err error)
+}
+```
+
+A minimal `Mailer` implementation wrapping `net/smtp` (illustrative — add your own auth/TLS as your
+environment requires):
+
+```go
+type smtpMailer struct{ addr, from string }
+
+func (m smtpMailer) Send(ctx context.Context, recipients []string, subject, htmlBody string) error {
+	msg := fmt.Sprintf("Subject: %s\r\nContent-Type: text/html\r\n\r\n%s", subject, htmlBody)
+	return smtp.SendMail(m.addr, nil, m.from, recipients, []byte(msg))
+}
+```
+
+## Usage
+
+```go
+sender := email.New(email.Config{
+	Recipients:    []string{"ops@example.com"},
+	SubjectPrefix: "[MyApp] ", // "" by default — no branding baked in
+	Mailer:        smtpMailer{addr: "smtp.example.com:587", from: "alerts@example.com"},
+	// Renderer and TemplateName are optional — omit them to use the
+	// built-in neutral, unbranded HTML template.
+})
+
+err := sender.Send(ctx, notify.Message{
+	Title: "Disk usage high",
+	Body:  "Volume /data is at 92% capacity.",
+})
+```
+
+Registry form — `Mailer` is a constructed Go value, not plain data, so it goes directly into the
+config map rather than a string key:
+
+```go
+sender, err := notify.New("email", map[string]any{
+	"mailer":         smtpMailer{addr: "smtp.example.com:587", from: "alerts@example.com"}, // implements email.Mailer
+	"recipients":     []string{"ops@example.com"},
+	"subject_prefix": "[MyApp] ",
+})
+```
+
+## Notes / caveats
+
+- `Send` strips ASCII control characters and trims `Title`/`Body` before they enter the email
+  pipeline (defense-in-depth alongside whatever CRLF/header-injection protection your own `Mailer`
+  applies at the SMTP layer) — this package does not otherwise sanitize or escape content for you.
+- There is no `"transport"` key in the registry form: email never dials HTTP directly, so it has no
+  `*transport.Wrapper` and doesn't go through the shared SSRF/retry machinery the other provider
+  packages do. Retry/backoff for SMTP delivery, if you want it, is your `Mailer`'s responsibility.
+- If you don't supply a `Renderer`, `Send` renders one neutral, inline-styled HTML template (no
+  logo, no product name). Supply your own `Renderer`/`TemplateName` to plug in branded,
+  event-differentiated templates.

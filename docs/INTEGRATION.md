@@ -143,17 +143,6 @@ if err != nil {
 }
 ```
 
-Email needs its `Mailer` (your own SMTP wrapper) constructed and passed directly — it isn't
-plain data:
-
-```go
-sender, err := notify.New("email", map[string]any{
-	"mailer":         myMailer,                  // implements email.Mailer
-	"recipients":     []string{"ops@example.com"},
-	"subject_prefix": "[MyApp] ",
-})
-```
-
 Or skip the registry and call the typed constructor directly when you already know the provider
 type at compile time — this keeps full compile-time type safety and is the recommended path when
 you don't need runtime discovery:
@@ -162,125 +151,28 @@ you don't need runtime discovery:
 sender := discord.New(discord.Config{WebhookURL: "https://discord.com/api/webhooks/..."}, wrapper)
 ```
 
-`providers/webpush` (direct browser Web Push — no relay) follows the same typed-constructor shape,
-but its `Config` mixes your application's VAPID identity (shared) with one subscriber's
-`PushSubscription` destination (per-recipient) — see one `webpush.New` call per subscriber, reusing
-the same `VAPIDPublicKey`/`VAPIDPrivateKey`/`VAPIDSubject` across all of them, to fan a single
-`notify.Message` out to every subscriber your application has collected:
+Every provider follows this same two-path shape. `providers/email` is the one exception worth
+flagging here: its `Mailer` (your own SMTP wrapper) is a host-constructed Go value, not plain data,
+so it goes directly into the registry's config map rather than a string/number — see
+[providers/email](providers/email.md).
 
-```go
-for _, sub := range subscriptions { // e.g. loaded from your own storage
-	sender := webpush.New(webpush.Config{
-		VAPIDPublicKey:  vapidPublicKey,  // same for every subscriber
-		VAPIDPrivateKey: vapidPrivateKey, // same for every subscriber
-		VAPIDSubject:    "mailto:ops@example.com",
-		Endpoint:        sub.Endpoint,
-		P256dh:          sub.P256dh,
-		Auth:            sub.Auth,
-	}, wrapper)
-	if err := sender.Send(ctx, msg); err != nil {
-		// Log the endpoint's host, not the full endpoint: for push services like
-		// FCM, sub.Endpoint's path commonly embeds a bearer-token-equivalent
-		// segment that shouldn't end up in your logs.
-		host := "unknown"
-		if u, parseErr := neturl.Parse(sub.Endpoint); parseErr == nil {
-			host = u.Host
-		}
-		log.Printf("webpush to %s failed: %v", host, err)
-	}
-}
-```
+Each provider has its own page under `docs/providers/` with the full config-field reference, a
+worked example in both constructor forms, and provider-specific notes/caveats — start at
+[docs/providers/index.md](providers/index.md) for the full list:
+[Apprise](providers/apprise.md), [Discord](providers/discord.md), [Email](providers/email.md),
+[Gotify](providers/gotify.md), [Ntfy](providers/ntfy.md), [Pinglet](providers/pinglet.md),
+[Pushover](providers/pushover.md), [Slack](providers/slack.md), [Telegram](providers/telegram.md),
+[generic webhook](providers/webhook.md), and [Web Push](providers/webpush.md). A few are worth a
+callout here:
 
-`webpush.GenerateVAPIDKeyPair()` generates `VAPIDPublicKey`/`VAPIDPrivateKey` once at application
-setup time; persist the result yourself (rotating it invalidates every subscription already
-collected, since the browser binds each subscription to the exact public key it was created with).
-
-<a id="pinglet"></a>
-`providers/pinglet` ([Pinglet](https://pinglet.dev), hosted push) follows the same typed-constructor shape: a
-`Config`, or `notify.New("pinglet", ...)` with keys `namespace`, `topic`, `api_key`, and optionally
-`base_url`, `priority`, `level`, `template`, `custom_template`:
-
-```go
-sender := pinglet.New(pinglet.Config{
-	Namespace: "acme",
-	Topic:     "alerts",
-	APIKey:    os.Getenv("PINGLET_API_KEY"), // "pinglet_" + 64 hex chars; load from your secret store
-	Priority:  "urgent",                     // optional: silent | normal | urgent
-	Level:     "warning",                    // optional: info | success | warning | error
-}, wrapper)
-if err := sender.Send(ctx, msg); err != nil {
-	// Errors never contain APIKey, but do not log the Config itself.
-	log.Printf("pinglet send failed: %v", err)
-}
-```
-
-Pinglet notes:
-
-- `APIKey` is sent as `Authorization: Bearer <key>`. Never log it or print a `Config`.
-- The topic is created on first publish. `Priority`/`Level` are per-sender defaults; a `priority` or
-  `level` produced by a custom template wins.
-- The `data` field (sent by the `"detailed"` template) is a Pinglet Pro feature; the default
-  `"minimal"` template does not send it. `"detailed"` omits `data` entirely when `Message.Data` is
-  nil or empty (it never sends `"data": null`).
-- There is no click-URL or icon field; `notify.Message` has nothing to map to one.
-- `BaseURL` is a test/compatible-host override (default `https://pinglet.dev`); Pinglet documents no
-  self-hosted deployment. The resulting URL still goes through your `URLValidator`.
-- `Namespace` is validated to unreserved characters (letters, digits, `.`, `_`, `~`, `-`) because the
-  transport currently escapes the request path twice, so anything needing escaping would reach the
-  wrong path.
-- Your `http.Client`/`CheckRedirect` must not re-add `Authorization` on a cross-host redirect; the
-  transport's redirect guard re-validates the target but does not strip headers itself.
-
-<a id="apprise"></a>
-`providers/apprise` forwards notifications to a **self-hosted**
-[Apprise API](https://github.com/caronc/apprise-api) server you already run — it does not
-reimplement any of Apprise's own `discord://`/`slack://`/`mailto://` URL-scheme catalog, and it
-does not give Hermes a URL-scheme dispatch convention of its own; all of that logic runs on your
-Apprise server. `notify.New("apprise", ...)` takes `base_url`, `config_key`, `urls`, `tag`,
-`notify_type`, `format`, `basic_auth_user`, `basic_auth_password`, `template`, and
-`custom_template`:
-
-```go
-// Stateless mode: you supply the destination Apprise URLs on every call.
-sender := apprise.New(apprise.Config{
-	BaseURL: "http://apprise.internal:8000",
-	URLs:    []string{"discord://webhook_id/webhook_token", "mailto://user:pass@example.com"},
-}, wrapper)
-if err := sender.Send(ctx, msg); err != nil {
-	log.Printf("apprise send failed: %v", err)
-}
-
-// Stateful mode: the Apprise server already has destinations saved under a key.
-sender = apprise.New(apprise.Config{
-	BaseURL:   "http://apprise.internal:8000",
-	ConfigKey: "ops-alerts",
-	Tag:       "urgent",
-}, wrapper)
-if err := sender.Send(ctx, msg); err != nil {
-	log.Printf("apprise send failed: %v", err)
-}
-```
-
-Apprise notes:
-
-- `BaseURL` has no default — unlike `providers/ntfy`/`providers/pinglet`, Apprise API has no
-  documented public/hosted instance, so it's always required.
-- `ConfigKey` and `URLs` are mutually exclusive: configure exactly one (stateful vs. stateless
-  mode), never both and never neither.
-- `Tag` is sent in both modes whenever non-empty.
-- `"detailed"` renders identically to `"minimal"` for this provider — Apprise's JSON schema has no
-  generic extra-data field equivalent to `notify.Message.Data`.
-- Apprise's own `template`/substitution feature (server-side `${NAME}` variable substitution into a
-  saved configuration) is not exposed by this package.
-- **Timeout/retry caution:** the Apprise server blocks on `/notify` until every destination in the
-  request's fan-out has been attempted. A stateful `ConfigKey` with many saved destinations, or a
-  large `URLs` list, can legitimately take longer to fan out server-side than your host's
-  `ClientFactory` timeout — which looks to Hermes like an ordinary client-side timeout.
-  `transport/retry.go`'s `shouldRetry` treats timeouts as retryable, so a retry in that situation
-  re-runs the *entire* server-side fan-out again, risking duplicate notifications to every
-  downstream service, not just a slower retry. If you have a many-destination config, raise your
-  `ClientFactory`'s timeout and/or lower `RetryPolicy.MaxAttempts` — both already exist as
-  `transport.Wrapper` options (`WithClientFactory`/`WithRetryPolicy`); no new seam is needed.
+- **Web Push** (`providers/webpush`) has a different `Config` shape than every other provider: one
+  call site per subscriber, fanning a single message out across many `*Client` values that share
+  the same VAPID identity (set up once with `webpush.GenerateVAPIDKeyPair()`). See
+  [providers/webpush](providers/webpush.md) for the fan-out pattern.
+- <a id="pinglet"></a><a id="apprise"></a>**Pinglet** (`providers/pinglet`) and **Apprise**
+  (`providers/apprise`) each have provider-specific caveats worth reading before you wire either
+  in — namespace/topic validation and the Pinglet Pro `data` field for Pinglet; mutually exclusive
+  `ConfigKey`/`URLs` modes and a retry/timeout interaction with server-side fan-out for Apprise.
 
 **5. Dispatch a message:**
 
