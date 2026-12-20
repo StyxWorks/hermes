@@ -13,7 +13,7 @@ import (
 // enforcement (a provider that registers itself but isn't added to
 // providers/all silently isn't part of the "one import gets everything"
 // bundle).
-const wantProviderCount = 10
+const wantProviderCount = 11
 
 func TestAll_RegistersEveryBuiltInProvider(t *testing.T) {
 	types := notify.RegisteredTypes()
@@ -22,7 +22,7 @@ func TestAll_RegistersEveryBuiltInProvider(t *testing.T) {
 			wantProviderCount, len(types), types)
 	}
 
-	want := []string{"discord", "email", "gotify", "ntfy", "pinglet", "pushover", "slack", "telegram", "webhook", "webpush"}
+	want := []string{"apprise", "discord", "email", "gotify", "ntfy", "pinglet", "pushover", "slack", "telegram", "webhook", "webpush"}
 	registered := make(map[string]bool, len(types))
 	for _, name := range types {
 		registered[name] = true
