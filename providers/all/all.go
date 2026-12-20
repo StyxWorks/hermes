@@ -22,6 +22,7 @@
 package all
 
 import (
+	_ "github.com/styxworks/hermes/providers/apprise"
 	_ "github.com/styxworks/hermes/providers/discord"
 	_ "github.com/styxworks/hermes/providers/email"
 	_ "github.com/styxworks/hermes/providers/gotify"

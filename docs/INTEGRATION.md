@@ -23,8 +23,8 @@ re-implementing the same things badly.
 
 - SSRF-safe outbound HTTP dispatch with retry/backoff (`transport.Wrapper`) — destination
   validation, redirect re-validation, request/response size caps.
-- A uniform `Sender` interface across ten built-in provider types: Discord, Slack, Gotify,
-  Pushover, Ntfy, Telegram, Pinglet, generic webhook, email, and direct browser Web Push.
+- A uniform `Sender` interface across eleven built-in provider types: Apprise, Discord, Slack,
+  Gotify, Pushover, Ntfy, Telegram, Pinglet, generic webhook, email, and direct browser Web Push.
 - JSON payload templating with a shared `text/template` engine plus a `toJSON` helper.
 - A self-registering factory/discovery layer (`notify.Register`/`notify.New`/
   `notify.RegisteredTypes`) for constructing a `Sender` by name at runtime.
@@ -40,8 +40,8 @@ re-implementing the same things badly.
 
 **Reach for it if:**
 
-- You need two or more of {Discord, Slack, Gotify, Pushover, Ntfy, Telegram, Pinglet, generic webhook,
-  email, webpush} dispatch.
+- You need two or more of {Apprise, Discord, Slack, Gotify, Pushover, Ntfy, Telegram, Pinglet,
+  generic webhook, email, webpush} dispatch.
 - You want retry/backoff and SSRF hardening without writing it yourself.
 - You're fine supplying your own HTTP client factory / SSRF policy / SMTP mailer via the module's
   dependency-injection seams (see "Why it's built this way" below).
@@ -230,6 +230,57 @@ Pinglet notes:
   wrong path.
 - Your `http.Client`/`CheckRedirect` must not re-add `Authorization` on a cross-host redirect; the
   transport's redirect guard re-validates the target but does not strip headers itself.
+
+<a id="apprise"></a>
+`providers/apprise` forwards notifications to a **self-hosted**
+[Apprise API](https://github.com/caronc/apprise-api) server you already run — it does not
+reimplement any of Apprise's own `discord://`/`slack://`/`mailto://` URL-scheme catalog, and it
+does not give Hermes a URL-scheme dispatch convention of its own; all of that logic runs on your
+Apprise server. `notify.New("apprise", ...)` takes `base_url`, `config_key`, `urls`, `tag`,
+`notify_type`, `format`, `basic_auth_user`, `basic_auth_password`, `template`, and
+`custom_template`:
+
+```go
+// Stateless mode: you supply the destination Apprise URLs on every call.
+sender := apprise.New(apprise.Config{
+	BaseURL: "http://apprise.internal:8000",
+	URLs:    []string{"discord://webhook_id/webhook_token", "mailto://user:pass@example.com"},
+}, wrapper)
+if err := sender.Send(ctx, msg); err != nil {
+	log.Printf("apprise send failed: %v", err)
+}
+
+// Stateful mode: the Apprise server already has destinations saved under a key.
+sender = apprise.New(apprise.Config{
+	BaseURL:   "http://apprise.internal:8000",
+	ConfigKey: "ops-alerts",
+	Tag:       "urgent",
+}, wrapper)
+if err := sender.Send(ctx, msg); err != nil {
+	log.Printf("apprise send failed: %v", err)
+}
+```
+
+Apprise notes:
+
+- `BaseURL` has no default — unlike `providers/ntfy`/`providers/pinglet`, Apprise API has no
+  documented public/hosted instance, so it's always required.
+- `ConfigKey` and `URLs` are mutually exclusive: configure exactly one (stateful vs. stateless
+  mode), never both and never neither.
+- `Tag` is sent in both modes whenever non-empty.
+- `"detailed"` renders identically to `"minimal"` for this provider — Apprise's JSON schema has no
+  generic extra-data field equivalent to `notify.Message.Data`.
+- Apprise's own `template`/substitution feature (server-side `${NAME}` variable substitution into a
+  saved configuration) is not exposed by this package.
+- **Timeout/retry caution:** the Apprise server blocks on `/notify` until every destination in the
+  request's fan-out has been attempted. A stateful `ConfigKey` with many saved destinations, or a
+  large `URLs` list, can legitimately take longer to fan out server-side than your host's
+  `ClientFactory` timeout — which looks to Hermes like an ordinary client-side timeout.
+  `transport/retry.go`'s `shouldRetry` treats timeouts as retryable, so a retry in that situation
+  re-runs the *entire* server-side fan-out again, risking duplicate notifications to every
+  downstream service, not just a slower retry. If you have a many-destination config, raise your
+  `ClientFactory`'s timeout and/or lower `RetryPolicy.MaxAttempts` — both already exist as
+  `transport.Wrapper` options (`WithClientFactory`/`WithRetryPolicy`); no new seam is needed.
 
 **5. Dispatch a message:**
 

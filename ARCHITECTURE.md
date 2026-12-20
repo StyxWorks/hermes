@@ -16,9 +16,10 @@ It has four layers:
 2. **`transport`** — the shared, SSRF-safe outbound HTTP primitive (`transport.Wrapper`) that every
    HTTP-based provider dispatches through: destination validation, retry/backoff, redirect
    re-validation, and request/response size caps.
-3. **`providers/*`** — one package per notification service (`discord`, `slack`, `gotify`,
-   `pushover`, `ntfy`, `telegram`, `pinglet`, `webhook`, `email`, `webpush`), each exposing a typed `Config`
-   struct, a `New(...)` constructor, and a `Client` implementing `notify.Sender`.
+3. **`providers/*`** — one package per notification service (`apprise`, `discord`, `slack`,
+   `gotify`, `pushover`, `ntfy`, `telegram`, `pinglet`, `webhook`, `email`, `webpush`), each
+   exposing a typed `Config` struct, a `New(...)` constructor, and a `Client` implementing
+   `notify.Sender`.
 4. **`providers/all`** — a blank-import bundle that registers every built-in provider package with
    the root registry in one line, for consumers who want zero-touch discovery.
 
