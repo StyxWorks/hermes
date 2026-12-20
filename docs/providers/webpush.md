@@ -1,0 +1,94 @@
+# Web Push
+
+`providers/webpush` implements direct browser
+[Web Push](https://developer.mozilla.org/en-US/docs/Web/API/Push_API) delivery (RFC
+8030/8291/8292) — no third-party relay. Unlike every other provider's `Config`, this one mixes two
+conceptually distinct groups of fields: one application's VAPID identity (shared across every
+subscription it pushes to) and one subscriber's `PushSubscription` destination. A host application
+fanning a message out to many subscribers constructs one `*Client` per subscription (cheap — `New`
+does no I/O) and calls `Send` on each.
+
+## Config
+
+| Field | Required | Description |
+|---|---|---|
+| `VAPIDPublicKey` | Yes | The application server's VAPID public key: an uncompressed P-256 point (65 bytes), base64url (no padding) encoded. Same value given to the browser as `PushManager.subscribe({applicationServerKey: ...})`. Shared across every subscriber. |
+| `VAPIDPrivateKey` | Yes | The application server's VAPID private key: a 32-byte P-256 scalar, base64url (no padding) encoded. Never transmitted — `Send` signs a JWT with it locally. Shared across every subscriber. |
+| `VAPIDSubject` | Yes | A `"mailto:"` or `"https:"` URI identifying the application operator (RFC 8292 `sub` claim). Some push services reject an empty/malformed `sub`. Shared across every subscriber. |
+| `Endpoint` | Yes | The subscription's push service URL, from `PushSubscription.endpoint`. Per-subscriber. |
+| `P256dh` | Yes | The subscriber's P-256 Diffie-Hellman public key, from `PushSubscription.getKey('p256dh')`, base64url encoded. Per-subscriber. |
+| `Auth` | Yes | The subscriber's 16-byte authentication secret, from `PushSubscription.getKey('auth')`, base64url encoded. Per-subscriber. |
+| `TTL` | No | Seconds the push service should retain the message if the subscriber is offline, sent as the `TTL` header. `0` uses `DefaultTTL` (four weeks). |
+| `Urgency` | No | RFC 8030 `Urgency` header: one of `"very-low"`, `"low"`, `"normal"`, `"high"`. Empty omits the header. `Send` rejects any other value. |
+| `Topic` | No | RFC 8030 `Topic` header: up to 32 URL-and-filename-safe base64 characters. When set, a pending undelivered message with the same `Topic` is replaced rather than queued alongside it. |
+| `Template` | No | JSON payload shape: `"minimal"` (default), `"detailed"`, or `"custom"` (uses `CustomTemplate`). This is the plaintext that gets RFC 8291-encrypted; the receiving service worker's `push` handler is responsible for `JSON.parse`-ing it. |
+| `CustomTemplate` | No | A Go `text/template` string used when `Template` is `"custom"`. |
+
+## Usage
+
+Generating a VAPID keypair once, at application setup time:
+
+```go
+publicKey, privateKey, err := webpush.GenerateVAPIDKeyPair()
+if err != nil {
+	log.Fatal(err)
+}
+// Persist publicKey/privateKey yourself — rotating them invalidates every
+// subscription already collected, since the browser binds each subscription
+// to the exact public key it was created with.
+```
+
+Fanning a message out to every subscriber your application has collected, reusing the same VAPID
+identity across all of them:
+
+```go
+wrapper := transport.NewWrapper(transport.WithAllowHTTP(false))
+
+for _, sub := range subscriptions { // e.g. loaded from your own storage
+	sender := webpush.New(webpush.Config{
+		VAPIDPublicKey:  vapidPublicKey,  // same for every subscriber
+		VAPIDPrivateKey: vapidPrivateKey, // same for every subscriber
+		VAPIDSubject:    "mailto:ops@example.com",
+		Endpoint:        sub.Endpoint,
+		P256dh:          sub.P256dh,
+		Auth:            sub.Auth,
+	}, wrapper)
+	if err := sender.Send(ctx, msg); err != nil {
+		// Log the endpoint's host, not the full endpoint: for push services like
+		// FCM, sub.Endpoint's path commonly embeds a bearer-token-equivalent
+		// segment that shouldn't end up in your logs.
+		host := "unknown"
+		if u, parseErr := neturl.Parse(sub.Endpoint); parseErr == nil {
+			host = u.Host
+		}
+		log.Printf("webpush to %s failed: %v", host, err)
+	}
+}
+```
+
+Registry form, for one subscriber:
+
+```go
+sender, err := notify.New("webpush", map[string]any{
+	"transport":         wrapper,
+	"vapid_public_key":  vapidPublicKey,
+	"vapid_private_key": vapidPrivateKey,
+	"vapid_subject":     "mailto:ops@example.com",
+	"endpoint":          sub.Endpoint,
+	"p256dh":            sub.P256dh,
+	"auth":              sub.Auth,
+})
+```
+
+## Notes / caveats
+
+- `VAPIDPrivateKey` never leaves the process and is never logged by this package — but it is a
+  credential like any other; don't log it yourself either.
+- `New`/`Send` verify that `VAPIDPublicKey`/`VAPIDPrivateKey` are a matching pair before dispatching
+  anything, catching a copy-pasted mismatched keypair locally instead of deferring it to an opaque
+  remote 401/403 from the push service.
+- `Endpoint` is sent as the dispatch destination as-is; its path commonly embeds a
+  bearer-token-equivalent segment for push services like FCM — avoid logging it in full (see the
+  fan-out example above).
+- There is no relay and no third-party service in the dispatch path: `Send` talks directly to the
+  browser's push service, authenticated with a VAPID JWT it signs itself per request.
