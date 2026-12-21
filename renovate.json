@@ -16,8 +16,6 @@
     "enabled": true
   },
   "dependencyDashboardApproval": false,
-  "prConcurrentLimit": 10,
-  "prHourlyLimit": 0,
   "labels": ["dependencies"],
   "minimumReleaseAge": null,
   "rebaseWhen": "auto",
@@ -76,21 +74,6 @@
       "automerge": true
     },
     {
-      "description": "Group GitHub Actions non-major updates into one PR",
-      "matchManagers": ["github-actions"],
-      "matchUpdateTypes": ["major","minor", "patch", "pin", "digest"],
-      "groupName": "github-actions",
-      "groupSlug": "github-actions",
-      "semanticCommitType": "fix(deps)",
-      "automerge": true
-    },
-    {
-      "description": "GitHub Actions bumps are CI-only — they don't change the published module, so keep them as chore: (non-releasable) rather than deps: (cuts a release).",
-      "matchManagers": ["github-actions"],
-      "semanticCommitType": "fix(deps)",
-      "automerge": true
-    },
-    {
       "description": "Zensical (docs-site/ static site generator) is docs tooling only — it never ships in the published Go module, so keep bumps as chore: (non-releasable) rather than deps: (cuts a release).",
       "matchManagers": ["pip_requirements"],
       "matchFileNames": ["docs-site/requirements.txt"],
@@ -103,24 +86,6 @@
       "matchManagers": ["custom.regex"],
       "matchFileNames": [".github/workflows/security-scan.yml"],
       "semanticCommitType": "fix(deps)",
-      "automerge": true
-    },
-    {
-      "description": "Group golang non-major updates into one PR",
-      "matchManagers": ["gomod"],
-      "matchUpdateTypes": ["minor", "patch", "pin", "digest"],
-      "semanticCommitType": "fix(deps)",
-      "groupName": "npm-non-major",
-      "groupSlug": "npm-non-major",
-      "automerge": true
-    },
-    {
-      "description": "Group Dockerfile base image non-major updates into one PR",
-      "matchManagers": ["dockerfile"],
-      "matchUpdateTypes": ["minor", "patch", "pin", "digest"],
-      "semanticCommitType": "fix(deps)",
-      "groupName": "dockerfile-non-major",
-      "groupSlug": "dockerfile-non-major",
       "automerge": true
     },
     {
