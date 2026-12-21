@@ -81,13 +81,13 @@
       "matchUpdateTypes": ["major","minor", "patch", "pin", "digest"],
       "groupName": "github-actions",
       "groupSlug": "github-actions",
-      "semanticCommitType": "chore(deps)",
+      "semanticCommitType": "fix(deps)",
       "automerge": true
     },
     {
       "description": "GitHub Actions bumps are CI-only — they don't change the published module, so keep them as chore: (non-releasable) rather than deps: (cuts a release).",
       "matchManagers": ["github-actions"],
-      "semanticCommitType": "chore(deps)",
+      "semanticCommitType": "fix(deps)",
       "automerge": true
     },
     {
@@ -95,14 +95,14 @@
       "matchManagers": ["pip_requirements"],
       "matchFileNames": ["docs-site/requirements.txt"],
       "matchPackageNames": ["zensical"],
-      "semanticCommitType": "chore(deps)",
+      "semanticCommitType": "fix(deps)",
       "automerge": true
     },
     {
       "description": "Security scanner pins are CI-only tooling, so keep bumps as chore: (non-releasable) rather than deps: (cuts a release).",
       "matchManagers": ["custom.regex"],
       "matchFileNames": [".github/workflows/security-scan.yml"],
-      "semanticCommitType": "chore(deps)",
+      "semanticCommitType": "fix(deps)",
       "automerge": true
     },
     {
