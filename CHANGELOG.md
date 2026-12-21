@@ -7,6 +7,25 @@ via [GoReleaser](https://goreleaser.com/) on every tagged release.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.6.0](https://github.com/StyxWorks/hermes/compare/v0.5.0...v0.6.0) (2026-12-21)
+
+
+### Features
+
+* **all:** include apprise in providers/all ([789d0da](https://github.com/StyxWorks/hermes/commit/789d0da8a14dd44cc8b923ec13e373d716cebce2))
+* **apprise:** add Apprise-API forwarding provider ([#123](https://github.com/StyxWorks/hermes/issues/123)) ([5d40622](https://github.com/StyxWorks/hermes/commit/5d40622863245b54dc190b44061d941bd7719204))
+* **apprise:** add Apprise-API forwarding Sender with Config, New and Send ([aa1d15e](https://github.com/StyxWorks/hermes/commit/aa1d15ea1303f3d0fdca255ff40ea34d8597aa74))
+* **apprise:** register "apprise" in the provider registry ([3d6a6b2](https://github.com/StyxWorks/hermes/commit/3d6a6b2c91ad047505e67565a09d85895ec653e7))
+
+
+### Bug Fixes
+
+* **ci:** include docs/providers in workflow trigger paths ([e42621a](https://github.com/StyxWorks/hermes/commit/e42621aef32a9934e8f53697cf95faabd73f66dc))
+* **deps:** update module github.com/go-viper/mapstructure/v2 to v2.6.0 ([54f051f](https://github.com/StyxWorks/hermes/commit/54f051f66463d251faeb168d993c45afe3ca5d0d))
+* **deps:** update module github.com/go-viper/mapstructure/v2 to v2.6.0 ([#125](https://github.com/StyxWorks/hermes/issues/125)) ([45e5dcb](https://github.com/StyxWorks/hermes/commit/45e5dcba8788419b41073af18811e8895214b8bd))
+* **deps:** update npm-non-major ([bd1893f](https://github.com/StyxWorks/hermes/commit/bd1893f2853b2d730ad52ab5d66fec8d36575459))
+* **deps:** update npm-non-major ([#121](https://github.com/StyxWorks/hermes/issues/121)) ([f996608](https://github.com/StyxWorks/hermes/commit/f9966081665b35bcb288202c5afd7513af991402))
+
 ## [0.5.0](https://github.com/StyxWorks/hermes/compare/v0.4.0...v0.5.0) (2026-12-18)
 
 
