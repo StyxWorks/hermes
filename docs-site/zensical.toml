@@ -1,8 +1,11 @@
 # Zensical configuration for the Hermes documentation site.
 #
-# The site is a published view of three repo-root Markdown files, copied into the
-# git-ignored docs-site/docs/ by scripts/sync-docs.sh before every build. Edit the
-# originals (README.md, docs/INTEGRATION.md, ARCHITECTURE.md), never docs-site/docs/.
+# The site is a published view of README.md, docs/INTEGRATION.md, ARCHITECTURE.md, and every
+# docs/providers/*.md page, copied into the git-ignored docs-site/docs/ by scripts/sync-docs.sh
+# before every build. Edit those originals, never docs-site/docs/.
+#
+# Adding a new provider page: add docs/providers/<name>.md (sync-docs.sh picks it up
+# automatically) and one line to the "Providers" nav entry below — nothing else here changes.
 #
 # Build locally (from docs-site/):
 #   bash scripts/sync-docs.sh && zensical build --strict
@@ -14,10 +17,26 @@ site_description = "Notification delivery for Go: SSRF-safe dispatch, retries, a
 repo_url = "https://github.com/styxworks/hermes"
 repo_name = "StyxWorks/hermes"
 
-# Page order and titles. Files are produced by scripts/sync-docs.sh.
+# Page order and titles. Files are produced by scripts/sync-docs.sh. Adding a new provider
+# page only needs one new line below (sync-docs.sh picks up docs/providers/*.md automatically) —
+# that's the point of the per-provider-page structure: no other edit here is needed.
 nav = [
   { "Overview" = "index.md" },
   { "Integration" = "integration.md" },
+  { "Providers" = [
+    "providers/index.md",
+    "providers/apprise.md",
+    "providers/discord.md",
+    "providers/email.md",
+    "providers/gotify.md",
+    "providers/ntfy.md",
+    "providers/pinglet.md",
+    "providers/pushover.md",
+    "providers/slack.md",
+    "providers/telegram.md",
+    "providers/webhook.md",
+    "providers/webpush.md",
+  ] },
   { "Architecture" = "architecture.md" },
 ]
 

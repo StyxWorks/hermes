@@ -8,6 +8,7 @@ on:
       - "README.md"
       - "ARCHITECTURE.md"
       - "docs/INTEGRATION.md"
+      - "docs/providers/**"
       - ".github/workflows/docs.yml"
   workflow_dispatch: {}
 

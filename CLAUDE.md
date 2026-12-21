@@ -1,12 +1,16 @@
 # hermes — Claude Code Instructions
 
-Do NOT use worktrees. Make all changes directly on the current working branch.
+Do NOT use worktrees. Bounded work (defined under "Orchestration Model" below) is made directly on
+the current working branch. Feature-scale work gets its own branch instead — a regular branch
+checked out in this same working directory, never a worktree — created off `development` before
+planning begins, named `feat/<slug>` (matching the existing `feat/pinglet-provider` convention),
+merged back to `development` via PR once the pipeline below completes.
 
 ## Big Picture
 
 A standalone, dependency-free Go module for notification delivery: SSRF-safe outbound HTTP
-dispatch with retries, and a per-provider `Sender` interface (Discord, Slack, Gotify, Pushover,
-Ntfy, Pinglet, webhook, Telegram, email). Extracted from Charon (`github.com/Wikid82/charon`) so Charon and
+dispatch with retries, and a per-provider `Sender` interface (Apprise, Discord, Slack, Gotify,
+Pushover, Ntfy, Pinglet, webhook, Telegram, email, webpush). Extracted from Charon (`github.com/Wikid82/charon`) so Charon and
 future projects can `go get` it instead of re-implementing notification delivery each time.
 
 Long-term direction: a Go equivalent of [Apprise](https://github.com/caronc/apprise) — one common
@@ -76,8 +80,11 @@ implementation: never hand-edit library code yourself.
   required.
 - **Feature-scale work** (a new exported API, a change to an existing provider's contract, or
   anything that changes the public surface): run the full pipeline —
-  1. Delegate to `planning` to research and write `docs/plans/current_spec.md` (with a Commit
-     Slicing Strategy).
+  1. Create the feature branch described above, off `development`, before any planning work
+     starts. Delegate to `planning` to research and write `docs/plans/current_spec.md` (with a
+     Commit Slicing Strategy), and commit that spec as the first commit **on the feature branch**
+     — never directly on `development` — so the plan travels with the implementation it describes,
+     in the same branch and PR.
   2. Delegate to `supervisor` to review the plan; iterate with `planning` until approved.
   3. Present the plan to the user and get explicit approval before implementation begins.
   4. Delegate implementation commit-by-commit to `go-dev` (and `devops` for CI/release-adjacent

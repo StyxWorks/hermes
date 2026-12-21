@@ -1,0 +1,323 @@
+// Package apprise implements notify.Sender for forwarding notifications to
+// a self-hosted Apprise API server (https://github.com/caronc/apprise-api).
+// It does not implement any of Apprise's own notification-service URL
+// schemes — that logic runs entirely on the Apprise server this package
+// talks to.
+package apprise
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
+
+	notify "github.com/styxworks/hermes"
+	render "github.com/styxworks/hermes/providers/internal/render"
+	"github.com/styxworks/hermes/transport"
+)
+
+// minimalTemplate and detailedTemplate are Apprise-specific built-ins.
+// Apprise's primary message field is named "body", not "message" — the
+// shared render.MinimalTemplate/DetailedTemplate would send the wrong field
+// name entirely, so this package defines its own. detailedTemplate is
+// deliberately byte-identical to minimalTemplate (Decision D4): Apprise's
+// JSON schema has no generic "extra data" field equivalent to
+// notify.Message.Data, so there is nothing for "detailed" to add.
+const (
+	minimalTemplate  = `{"body": {{toJSON .Message}}{{if .Title}}, "title": {{toJSON .Title}}{{end}}}`
+	detailedTemplate = `{"body": {{toJSON .Message}}{{if .Title}}, "title": {{toJSON .Title}}{{end}}}`
+)
+
+// configKeyPattern matches the Apprise server's own constraint on
+// configuration keys: 1-128 characters, alphanumeric plus "_"/"-".
+var configKeyPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+var (
+	validNotifyTypes = map[string]bool{"info": true, "success": true, "warning": true, "failure": true}
+	validFormats     = map[string]bool{"text": true, "markdown": true, "html": true}
+)
+
+// Config configures an apprise Sender, which forwards notifications to a
+// user-operated Apprise API server (https://github.com/caronc/apprise-api)
+// over its JSON /notify (or /notify/{key}) endpoint. It does not implement
+// any Apprise notification-service URL scheme itself — all of that runs on
+// the Apprise server BaseURL points at.
+type Config struct {
+	// BaseURL is the root of the Apprise API server, e.g.
+	// "http://apprise.internal:8000". Required: Apprise API has no
+	// documented public/hosted instance, so unlike providers/ntfy or
+	// providers/pinglet there is no default host. Userinfo, query and
+	// fragment are rejected. The resulting URL is still validated by the
+	// Wrapper's URLValidator — a private-network/plain-HTTP BaseURL (the
+	// common case for a self-hosted Apprise server) requires the same
+	// WithAllowHTTP(true)/WithURLValidator override documented for
+	// providers/ntfy and providers/gotify.
+	//
+	// Caution: the Apprise server blocks on /notify until every
+	// destination in the request's fan-out has been attempted. A
+	// ConfigKey with many saved destinations, or a large URLs list, can
+	// legitimately take longer than the host's transport.ClientFactory
+	// timeout (the default is a plain 10s *http.Client). transport/
+	// retry.go's shouldRetry treats a client-side timeout as retryable,
+	// so a slow-but-otherwise-healthy fan-out can look like a timeout and
+	// trigger a retry that re-runs the ENTIRE server-side fan-out again —
+	// risking duplicate notifications to every downstream service, not
+	// just a slower retry. Hosts with many-destination configs should
+	// raise their ClientFactory's timeout and/or lower RetryPolicy.
+	// MaxAttempts via the existing transport.Wrapper options; no new seam
+	// is needed for this.
+	BaseURL string
+
+	// ConfigKey selects stateful mode: when non-empty, Send POSTs to
+	// "{BaseURL}/notify/{ConfigKey}" (the Apprise server's own saved
+	// configuration, addressed by this key) and never sends URLs. 1-128
+	// characters, alphanumeric plus "_"/"-" (the Apprise server's own
+	// constraint on configuration keys).
+	//
+	// Mutually exclusive with URLs: configuring both is a validation
+	// error, not a silent precedence rule.
+	ConfigKey string
+
+	// URLs are the destination Apprise URLs (e.g. "discord://...",
+	// "mailto://user:pass@example.com") sent in the stateless "urls" JSON
+	// field. Required when ConfigKey is empty (stateless mode); must be
+	// empty when ConfigKey is set.
+	//
+	// These are opaque strings from this package's point of view: Hermes
+	// never parses, resolves, or dials them. The receiving Apprise server
+	// interprets and dispatches each one itself — SSRF protection for
+	// whatever a given Apprise URL points at is entirely that server's
+	// responsibility, outside transport.Wrapper's destination-validation
+	// boundary (which only ever sees BaseURL). See §3.6 for the full
+	// reasoning.
+	URLs []string
+
+	// Tag is an Apprise tag-expression string (e.g. "devops" or "devops
+	// and not urgent") used to select a subset of destinations by tag.
+	// Sent in BOTH stateless and stateful mode whenever non-empty: the
+	// Apprise server documents "tag" identically for its stateless and
+	// stateful request schemas, and applies tag filtering against
+	// whatever URLs it has loaded for the request, regardless of whether
+	// they came from a saved configuration or this request's own URLs
+	// field. Not locally parsed or validated; passed through verbatim.
+	// The Apprise server's own rejection of tag="all" for locked/public-
+	// access configurations is that server's concern, not enforced here.
+	Tag string
+
+	// NotifyType is the default Apprise "type": "info" (default),
+	// "success", "warning", or "failure" (case-insensitive). Empty omits
+	// the field (server default "info"). A "type" key produced by the
+	// template wins. Deliberately NOT derived from notify.Message.EventType
+	// — EventType is host-opaque per message.go's doc comment and is never
+	// used for routing/classification decisions by any provider package.
+	NotifyType string
+
+	// Format is the default Apprise content format: "text", "markdown",
+	// "html", or "" (case-insensitive; empty omits the field, letting
+	// content pass through untouched or the server's own
+	// APPRISE_DEFAULT_FORMAT apply). A "format" key produced by the
+	// template wins.
+	Format string
+
+	// BasicAuthUser and BasicAuthPassword supply optional HTTP Basic Auth
+	// credentials for an Apprise server with APPRISE_AUTH_REQUIRED=yes.
+	// Sent as "Authorization: Basic base64(user:password)" whenever either
+	// is non-empty. Secret: never logged, never included in returned
+	// errors.
+	BasicAuthUser     string
+	BasicAuthPassword string
+
+	// Template selects the JSON payload shape: "minimal" (default),
+	// "detailed", or "custom" (uses CustomTemplate). NOTE: this is
+	// Hermes's own Go text/template selection for building the outgoing
+	// JSON request — it has nothing to do with Apprise's own "template"
+	// JSON field (server-side ${NAME} substitution into a saved
+	// configuration), which this package does not expose in v1. "minimal"
+	// and "detailed" currently render identically for this provider:
+	// Apprise's JSON schema has no generic "extra data" field equivalent
+	// to notify.Message.Data, so there is nothing for "detailed" to add.
+	Template string
+
+	// CustomTemplate is a user-supplied Go text/template string, used when
+	// Template is "custom". It must render a JSON object containing
+	// "body". See Template's doc comment for the naming-collision caveat
+	// with Apprise's own "template" field — a CustomTemplate may still
+	// render Apprise's "template" JSON key by hand if the caller wants
+	// that feature; this package just doesn't do it automatically.
+	CustomTemplate string
+}
+
+// Client dispatches notify.Message values to a configured Apprise API
+// server.
+type Client struct {
+	cfg     Config
+	wrapper *transport.Wrapper
+}
+
+var _ notify.Sender = (*Client)(nil)
+
+// New constructs an apprise Client. w performs the actual dispatch — see
+// transport.NewWrapper.
+func New(cfg Config, w *transport.Wrapper) *Client {
+	return &Client{cfg: cfg, wrapper: w}
+}
+
+// Send renders msg using the configured template and POSTs it to the
+// Apprise server's /notify or /notify/{key} endpoint via the shared
+// transport.Wrapper. The response body is discarded.
+func (c *Client) Send(ctx context.Context, msg notify.Message) error {
+	base, err := resolveBaseURL(c.cfg.BaseURL)
+	if err != nil {
+		return err
+	}
+
+	key := strings.TrimSpace(c.cfg.ConfigKey)
+	stateful := key != ""
+
+	var urls []string
+	if stateful {
+		if !configKeyPattern.MatchString(key) {
+			return fmt.Errorf("apprise config key must be 1-128 characters of letters, digits, '_' or '-'")
+		}
+		if len(c.cfg.URLs) > 0 {
+			return fmt.Errorf("apprise: URLs must not be set when ConfigKey is set (stateful mode)")
+		}
+	} else {
+		if len(c.cfg.URLs) == 0 {
+			return fmt.Errorf("apprise: URLs must be non-empty when ConfigKey is not set (stateless mode)")
+		}
+		urls = make([]string, len(c.cfg.URLs))
+		for i, u := range c.cfg.URLs {
+			trimmed := strings.TrimSpace(u)
+			if trimmed == "" {
+				return fmt.Errorf("apprise: URLs must not contain an empty value")
+			}
+			urls[i] = trimmed
+		}
+	}
+
+	notifyType, err := normalizeEnum("type", c.cfg.NotifyType, validNotifyTypes)
+	if err != nil {
+		return err
+	}
+	format, err := normalizeEnum("format", c.cfg.Format, validFormats)
+	if err != nil {
+		return err
+	}
+
+	target := base + "/notify"
+	if stateful {
+		target = base + "/notify/" + url.PathEscape(key)
+	}
+
+	tmplStr := render.SelectTemplate(c.cfg.Template, c.cfg.CustomTemplate, minimalTemplate, detailedTemplate)
+	rendered, err := render.Render(tmplStr, render.TemplateData(msg))
+	if err != nil {
+		return err
+	}
+
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(rendered), &payload); err != nil {
+		return fmt.Errorf("invalid JSON payload: %w", err)
+	}
+
+	if !hasNonEmptyStringField(payload, "body") {
+		return fmt.Errorf("apprise payload must include a 'body' field")
+	}
+	if err := checkPayloadEnum(payload, "type", validNotifyTypes); err != nil {
+		return err
+	}
+	if err := checkPayloadEnum(payload, "format", validFormats); err != nil {
+		return err
+	}
+
+	if _, ok := payload["type"]; !ok && notifyType != "" {
+		payload["type"] = notifyType
+	}
+	if _, ok := payload["format"]; !ok && format != "" {
+		payload["format"] = format
+	}
+	if tag := strings.TrimSpace(c.cfg.Tag); tag != "" {
+		if _, ok := payload["tag"]; !ok {
+			payload["tag"] = tag
+		}
+	}
+	if !stateful {
+		if _, ok := payload["urls"]; !ok {
+			payload["urls"] = urls
+		}
+	}
+
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("marshal apprise payload: %w", err)
+	}
+
+	headers := map[string]string{
+		"Content-Type": "application/json",
+		"User-Agent":   render.DefaultUserAgent,
+	}
+	if c.cfg.BasicAuthUser != "" || c.cfg.BasicAuthPassword != "" {
+		creds := base64.StdEncoding.EncodeToString([]byte(c.cfg.BasicAuthUser + ":" + c.cfg.BasicAuthPassword))
+		headers["Authorization"] = "Basic " + creds
+	}
+
+	if _, err := c.wrapper.Send(ctx, transport.Request{
+		URL:     target,
+		Headers: headers,
+		Body:    body,
+	}); err != nil {
+		return fmt.Errorf("failed to send apprise notification: %w", err)
+	}
+	return nil
+}
+
+// resolveBaseURL validates and normalizes Config.BaseURL. Unlike
+// providers/ntfy or providers/pinglet, there is no default host (Decision
+// D10): Apprise API has no documented public/hosted instance.
+func resolveBaseURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", fmt.Errorf("apprise base URL is not configured")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "", fmt.Errorf("apprise base URL is invalid")
+	}
+	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") {
+		return "", fmt.Errorf("apprise base URL must not contain userinfo, a query or a fragment")
+	}
+	return strings.TrimRight(raw, "/"), nil
+}
+
+func normalizeEnum(field, value string, allowed map[string]bool) (string, error) {
+	v := strings.ToLower(strings.TrimSpace(value))
+	if v == "" {
+		return "", nil
+	}
+	if !allowed[v] {
+		return "", fmt.Errorf("apprise %s %q is not supported", field, value)
+	}
+	return v, nil
+}
+
+func hasNonEmptyStringField(payload map[string]any, key string) bool {
+	s, ok := payload[key].(string)
+	return ok && s != ""
+}
+
+// checkPayloadEnum validates a template-produced type/format value.
+func checkPayloadEnum(payload map[string]any, key string, allowed map[string]bool) error {
+	raw, ok := payload[key]
+	if !ok {
+		return nil
+	}
+	s, isString := raw.(string)
+	if !isString || !allowed[s] {
+		return fmt.Errorf("apprise payload %q is not a supported value", key)
+	}
+	return nil
+}

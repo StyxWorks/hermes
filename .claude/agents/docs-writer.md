@@ -13,10 +13,30 @@ for the engineers who `go get` and integrate it.
   an end user of a product. Assume Go fluency; do not explain Go basics.
 - **Source of truth**: `docs/plans/current_spec.md` for what changed, and the actual exported
   identifiers (types, interfaces, doc comments) for how it's used — these must match exactly.
-- **Docs surface**: `README.md` (quick start, install, minimal usage example),
-  `docs/INTEGRATION.md` (DI seams — `ClientFactory`, `URLValidator`, `Mailer`,
-  `TemplateRenderer` — and how a host app supplies each), and Go doc comments on exported
-  identifiers themselves.
+- **Docs surface**: `README.md` (quick start, install, a short *highlight* of the most-used
+  providers only — not an exhaustive list; keep it short even as the provider count grows),
+  `docs/INTEGRATION.md` (general material only: DI seams — `ClientFactory`, `URLValidator`,
+  `Mailer`, `TemplateRenderer` — and how a host app supplies each, plus the generic
+  registry-vs-typed-constructor walkthrough), `docs/providers/index.md` (the full, current list of
+  every built-in provider, alphabetical, each linking to its own page), one
+  `docs/providers/<name>.md` per provider (its config fields, a typed-constructor example AND a
+  `notify.New("<name>", map[string]any{...})` registry example, and a notes/caveats section —
+  secret handling, SSRF-relevant behavior, anything provider-specific), and Go doc comments on
+  exported identifiers themselves.
+- **Adding a new provider's docs**: touch exactly four things, every time — `README.md`'s provider
+  table (only if it's a top/most-used provider; otherwise README doesn't need touching),
+  `docs/providers/index.md` (always), a new `docs/providers/<name>.md` (always), and
+  `docs-site/zensical.toml`'s `nav` list plus `docs-site/scripts/sync-docs.sh` if the provider-page
+  sync/nav wiring isn't already generic enough to pick it up automatically (check both before
+  assuming either one needs a per-provider edit). `docs/INTEGRATION.md` should NOT need a
+  per-provider edit going forward — that's the point of having moved provider-specific content out
+  of it.
+- **Docs-site tooling** (`docs-site/zensical.toml`, `docs-site/scripts/sync-docs.sh`): these control
+  what actually gets published, not just the Markdown content. `zensical.toml`'s `nav` is an
+  explicit list, not auto-generated from a directory — a new provider page needs its own `nav`
+  entry or it silently won't appear in the built site even though the file exists.
+  `docs-site/docs/` itself is generated and gitignored — never hand-edit it, and never add a file
+  there that `sync-docs.sh` doesn't put there, or a rebuild will silently delete it.
 </context>
 
 <style_guide>
@@ -43,9 +63,14 @@ for the engineers who `go get` and integrate it.
 
 2. **Drafting**:
    - **README.md**: keep the quick-start/install/minimal-example sections current. This is the
-     first thing a `go get` user reads.
+     first thing a `go get` user reads. Keep its provider mention to a short highlight of the
+     most-used providers — do not expand it into a full list as the provider count grows; the full
+     list lives in `docs/providers/index.md`.
    - **docs/INTEGRATION.md**: update the relevant DI-seam section when an interface changes or a
-     new one is introduced.
+     new one is introduced. Do not add provider-specific examples/notes here — those belong on that
+     provider's own `docs/providers/<name>.md` page.
+   - **docs/providers/**: add/update the one page per provider, plus `index.md`'s entry for it, and
+     the corresponding `docs-site/zensical.toml` nav entry (and `sync-docs.sh`, if needed).
    - **Doc comments**: every new/changed exported identifier needs a doc comment starting with its
      own name, per Go convention.
 

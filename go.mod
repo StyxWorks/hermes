@@ -20,8 +20,8 @@ require (
 	github.com/creack/pty v1.1.24 // indirect
 	github.com/evilmartians/lefthook/v2 v2.3.3 // indirect
 	github.com/fatih/color v1.19.0 // indirect
-	github.com/gabriel-vasile/mimetype v1.4.16 // indirect
-	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
+	github.com/gabriel-vasile/mimetype v1.4.17 // indirect
+	github.com/go-viper/mapstructure/v2 v2.6.0 // indirect
 	github.com/gobwas/glob v1.1.0 // indirect
 	github.com/goccy/go-yaml v1.19.2 // indirect
 	github.com/kaptinlin/jsonpointer v0.4.28 // indirect
@@ -47,7 +47,7 @@ require (
 	github.com/schollz/progressbar/v3 v3.19.1 // indirect
 	github.com/spf13/afero v1.16.1 // indirect
 	github.com/tidwall/jsonc v0.3.4 // indirect
-	github.com/urfave/cli/v3 v3.15.2 // indirect
+	github.com/urfave/cli/v3 v3.16.0 // indirect
 	github.com/xo/terminfo v1.3.1 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
