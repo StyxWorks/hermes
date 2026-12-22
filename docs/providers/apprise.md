@@ -13,12 +13,12 @@ Apprise server; this package only talks to its `/notify` (or `/notify/{key}`) HT
 | `BaseURL` | Yes | The root of the Apprise API server, e.g. `http://apprise.internal:8000`. No default — unlike `providers/ntfy`/`providers/pinglet`, Apprise API has no documented public/hosted instance. Userinfo, query and fragment are rejected. |
 | `ConfigKey` | One of `ConfigKey`/`URLs` | Selects **stateful** mode: `Send` POSTs to `{BaseURL}/notify/{ConfigKey}`, the Apprise server's own saved configuration. 1-128 characters, alphanumeric plus `_`/`-`. Mutually exclusive with `URLs` — setting both is a validation error. |
 | `URLs` | One of `ConfigKey`/`URLs` | Destination Apprise URLs (e.g. `discord://...`, `mailto://user:pass@example.com`) for **stateless** mode, sent in the request's `urls` field. Opaque to this package — never parsed, resolved, or dialed here; your Apprise server interprets and dispatches each one. |
-| `Tag` | No | An Apprise tag-expression string (e.g. `"devops"` or `"devops and not urgent"`). Sent in *both* modes whenever non-empty. Passed through verbatim, not locally validated. |
+| `Tag` | No | An Apprise tag expression. A space (or `+`, `&`) means AND and a comma (or <code>&#124;</code>) means OR: `"devops urgent"` matches destinations with both tags, `"devops, qa"` matches either. There is no NOT operator and no `and`/`or` keyword. `all` is a special tag. Sent in *both* modes whenever non-empty. Passed through verbatim, not locally validated. A non-empty `Tag` overrides a template `tag`; when `Tag` is empty, the template author chooses the audience. |
 | `NotifyType` | No | Default Apprise `"type"`: `"info"` (default), `"success"`, `"warning"`, or `"failure"` (case-insensitive). A `type` key produced by the template wins. |
 | `Format` | No | Default Apprise content format: `"text"`, `"markdown"`, `"html"`, or `""` (case-insensitive; empty omits the field). A `format` key produced by the template wins. |
 | `BasicAuthUser` / `BasicAuthPassword` | No | HTTP Basic Auth credentials for an Apprise server with `APPRISE_AUTH_REQUIRED=yes`. Sent whenever either is non-empty. |
 | `Template` | No | JSON payload shape: `"minimal"` (default), `"detailed"`, or `"custom"` (uses `CustomTemplate`). `"minimal"` and `"detailed"` render identically here — Apprise's JSON schema has no field equivalent to `notify.Message.Data`. |
-| `CustomTemplate` | No | A Go `text/template` string used when `Template` is `"custom"`; must render a JSON object containing `body`. |
+| `CustomTemplate` | No | A Go `text/template` string used when `Template` is `"custom"`; must render a JSON object containing `body`. Allowed top-level keys are `body`, `title`, `type`, `format`, `tag` and `template`; any other key makes `Send` fail without a request, so `urls` and attachments cannot be set from a template. A non-empty `Tag` overrides a template `tag`; when `Tag` is empty, the template author chooses the audience. |
 
 ## Usage
 
@@ -71,18 +71,22 @@ sender, err := notify.New("apprise", map[string]any{
 - `URLs` are opaque strings from this package's point of view — SSRF protection for whatever a
   given Apprise URL points at is entirely your Apprise server's responsibility, outside
   `transport.Wrapper`'s destination-validation boundary (which only ever sees `BaseURL`).
-- `Tag` is sent in both modes whenever non-empty.
+- `Tag` is sent in both modes whenever non-empty, and then overrides any `tag` a custom template
+  renders. When `Tag` is empty, a rendered `tag` (including `"all"`) passes through, so the template
+  author chooses the audience.
 - `"detailed"` renders identically to `"minimal"` for this provider — Apprise's JSON schema has no
   generic extra-data field equivalent to `notify.Message.Data`.
 - Apprise's own `template`/substitution feature (server-side `${NAME}` variable substitution into a
-  saved configuration) is not exposed by this package.
-- **Timeout/retry caution:** the Apprise server blocks on `/notify` until every destination in the
-  request's fan-out has been attempted. A stateful `ConfigKey` with many saved destinations, or a
-  large `URLs` list, can legitimately take longer to fan out server-side than your host's
-  `ClientFactory` timeout — which looks to Hermes like an ordinary client-side timeout. The
-  transport's retry logic treats timeouts as retryable, so a retry in that situation re-runs the
-  *entire* server-side fan-out again, risking duplicate notifications to every downstream service,
-  not just a slower retry. If you have a many-destination config, raise your `ClientFactory`'s
-  timeout and/or lower `RetryPolicy.MaxAttempts` — both already exist as `transport.Wrapper` options
-  (`WithClientFactory`/`WithRetryPolicy`); no new seam is needed.
+  saved configuration) is never set by this package itself, but a custom template may render the
+  `template` key.
+- **Retries and timeouts:** the Apprise server blocks on `/notify` until every destination in the
+  request's fan-out has been attempted, so repeating a request can duplicate notifications. This
+  provider therefore sets `transport.Request.RetryOnlyIfUnsent`: the `Wrapper` does not re-send
+  after an ambiguous failure (a timeout, a `5xx` and so on). It retries only if the connection could
+  not be dialled or the response was `429`, and never after a followed redirect. `RetryPolicy` still
+  sets the attempt count and backoff.
+- **You still need a long enough timeout:** a stateful `ConfigKey` with many saved destinations, or
+  a large `URLs` list, can take longer to fan out than your host's `ClientFactory` timeout. `Send`
+  then returns an error although delivery may succeed, and a caller that re-sends it will duplicate
+  notifications. Raise the timeout with `transport.WithClientFactory`.
 - `BasicAuthUser`/`BasicAuthPassword` are secrets: never logged, never included in returned errors.

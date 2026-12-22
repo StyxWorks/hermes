@@ -146,7 +146,12 @@ project.
 through:
 
 - Retries on `429`/`5xx`/transient network errors with exponential backoff + jitter (configurable
-  via `RetryPolicy`).
+  via `RetryPolicy`). For requests that are not safe to repeat, set
+  `Request.RetryOnlyIfUnsent`: it then retries only when the connection could not be dialled or the
+  response was `429`, and never after a followed redirect. Anything it cannot classify (timeouts,
+  `5xx`, proxy or TLS failures) is returned without a retry. This limits what the `Wrapper`
+  re-sends; it does not guarantee single delivery. It assumes your `ClientFactory`'s transport
+  does not retry or follow redirects itself.
 - Validates the destination URL (and every redirect target) through a pluggable `URLValidator`.
 - Caps request bodies at 256 KiB and response bodies at 1 MiB.
 - Allowlists outbound headers (`Content-Type`, `User-Agent`, `X-Request-ID`, `X-Gotify-Key`,

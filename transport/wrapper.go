@@ -49,6 +49,20 @@ type Request struct {
 
 	// Body is the raw request payload (typically JSON).
 	Body []byte
+
+	// RetryOnlyIfUnsent restricts retries for requests that are not safe to
+	// repeat. When true, the Wrapper does not re-send after an ambiguous
+	// failure: it retries only if the connection could not be dialled or the
+	// response was HTTP 429, and never once a redirect has been followed.
+	// Any failure that cannot be classified is not retried. RetryPolicy
+	// still sets the attempt count and backoff. The zero value keeps the
+	// default behaviour: retry network errors, 429 and 5xx.
+	//
+	// Classification assumes that the ClientFactory's transport does not
+	// retry requests or follow redirects itself, and that it reports a
+	// *net.OpError with Op "dial" only before any byte of the request is
+	// sent.
+	RetryOnlyIfUnsent bool
 }
 
 // Result describes a successful dispatch.
@@ -182,7 +196,13 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 
 	var lastErr error
 	for attempt := 1; attempt <= w.retryPolicy.MaxAttempts; attempt++ {
-		httpReq, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, safeRequestURL.String(), bytes.NewReader(req.Body))
+		attemptCtx := ctx
+		var state *attemptState
+		if req.RetryOnlyIfUnsent {
+			attemptCtx, state = withAttemptState(ctx)
+		}
+
+		httpReq, reqErr := http.NewRequestWithContext(attemptCtx, http.MethodPost, safeRequestURL.String(), bytes.NewReader(req.Body))
 		if reqErr != nil {
 			return nil, fmt.Errorf("create outbound request: %w", reqErr)
 		}
@@ -199,7 +219,7 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 		resp, doErr := executeRequest(client, httpReq)
 		if doErr != nil {
 			lastErr = doErr
-			if attempt < w.retryPolicy.MaxAttempts && shouldRetry(nil, doErr) {
+			if attempt < w.retryPolicy.MaxAttempts && retryAllowed(ctx, state, nil, doErr) {
 				w.waitBeforeRetry(attempt)
 				continue
 			}
@@ -215,7 +235,7 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 			return nil, fmt.Errorf("close response body: %w", closeErr)
 		}
 
-		if shouldRetry(resp, nil) && attempt < w.retryPolicy.MaxAttempts {
+		if retryAllowed(ctx, state, resp, nil) && attempt < w.retryPolicy.MaxAttempts {
 			w.waitBeforeRetry(attempt)
 			continue
 		}
@@ -308,6 +328,8 @@ func (w *Wrapper) applyRedirectGuard(client *http.Client) {
 
 	originalCheckRedirect := client.CheckRedirect
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		markRedirected(req)
+
 		if originalCheckRedirect != nil {
 			if err := originalCheckRedirect(req, via); err != nil {
 				return err
