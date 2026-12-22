@@ -135,7 +135,7 @@ type Wrapper struct {
 	maxRedirects  int
 
 	// sleep and jitterNanos are test seams; production callers never set
-	// them and get the real time.Sleep / crypto/rand-backed jitter.
+	// them and get a context-aware timer and crypto/rand-backed jitter.
 	sleep       func(time.Duration)
 	jitterNanos func(int64) int64
 }
@@ -176,7 +176,6 @@ func NewWrapper(opts ...Option) *Wrapper {
 		retryPolicy:   cfg.retryPolicy,
 		allowHTTP:     cfg.allowHTTP,
 		maxRedirects:  cfg.maxRedirects,
-		sleep:         time.Sleep,
 	}
 }
 
@@ -192,6 +191,14 @@ func NewWrapper(opts ...Option) *Wrapper {
 // the origin, fails destination validation or is rejected by the client's
 // CheckRedirect, is not retried. A nil error means the final response status
 // was below 300.
+//
+// Send stops waiting and retrying once ctx ends. A wait that is interrupted, or
+// an attempt that fails after ctx has ended, returns an error that errors.Is
+// matches to context.Canceled or context.DeadlineExceeded. A response already
+// received keeps its own result unless a retry was about to wait. A context
+// error does not mean the notification was not delivered. Such a match does not
+// always mean ctx ended: a client timeout while the response body is being read
+// matches context.DeadlineExceeded too.
 func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 	if len(req.Body) > MaxRequestBodyBytes {
 		return nil, fmt.Errorf("request payload exceeds maximum size")
@@ -249,9 +256,14 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 				}
 				return nil, fmt.Errorf("outbound request failed: %s", sanitizeTransportErrorReason(doErr))
 			}
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, cancelledError(ctxErr)
+			}
 			lastErr = doErr
 			if attempt < w.retryPolicy.MaxAttempts && retryAllowed(ctx, state, nil, doErr) {
-				w.waitBeforeRetry(attempt)
+				if err := w.waitBeforeRetry(ctx, attempt); err != nil {
+					return nil, cancelledError(err)
+				}
 				continue
 			}
 			return nil, fmt.Errorf("outbound request failed: %s", sanitizeTransportErrorReason(doErr))
@@ -267,7 +279,9 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 		}
 
 		if retryAllowed(ctx, state, resp, nil) && attempt < w.retryPolicy.MaxAttempts {
-			w.waitBeforeRetry(attempt)
+			if err := w.waitBeforeRetry(ctx, attempt); err != nil {
+				return nil, cancelledError(err)
+			}
 			continue
 		}
 
@@ -540,7 +554,19 @@ func readCappedResponseBody(body io.Reader) ([]byte, error) {
 	return content, nil
 }
 
-func (w *Wrapper) waitBeforeRetry(attempt int) {
+// cancelledError reports that the context ended. It wraps only the standard
+// context sentinel: the cause and the transport error may carry secrets.
+func cancelledError(ctxErr error) error {
+	return fmt.Errorf("outbound request cancelled: %w", ctxErr)
+}
+
+// waitBeforeRetry blocks for the backoff delay that follows attempt, or until
+// ctx ends. It returns ctx.Err() if the context has ended.
+func (w *Wrapper) waitBeforeRetry(ctx context.Context, attempt int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	delay := w.retryPolicy.BaseDelay << (attempt - 1)
 	if delay > w.retryPolicy.MaxDelay {
 		delay = w.retryPolicy.MaxDelay
@@ -552,9 +578,17 @@ func (w *Wrapper) waitBeforeRetry(attempt int) {
 	}
 
 	jitter := time.Duration(jitterFn(int64(delay) / 2))
-	sleepFn := w.sleep
-	if sleepFn == nil {
-		sleepFn = time.Sleep
+	if w.sleep != nil {
+		w.sleep(delay + jitter)
+		return ctx.Err()
 	}
-	sleepFn(delay + jitter)
+
+	timer := time.NewTimer(delay + jitter)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+	// Both can be ready at once, so check the context after either case.
+	return ctx.Err()
 }
