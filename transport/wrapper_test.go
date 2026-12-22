@@ -1179,13 +1179,17 @@ func TestRetryDefaultUnchangedAfterRedirect(t *testing.T) {
 
 // --- redirect statuses ---
 
-// sendRedirectStatus sends once through a stub that always answers with status
-// and location, using a client with the given CheckRedirect and three attempts
+// sendRedirectStatus sends once through a stub that answers with status and
+// location, using a client with the given CheckRedirect and three attempts
 // available. It returns the number of requests made.
 func sendRedirectStatus(status int, location string, checkRedirect func(*http.Request, []*http.Request) error, onlyIfUnsent bool) (int, *Result, error) {
 	requests := 0
 	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		requests++
+		// Stop redirecting eventually so an unlimited client terminates.
+		if requests >= 50 {
+			return statusResponse(req, http.StatusOK, ""), nil
+		}
 		return statusResponse(req, status, location), nil
 	})
 	_, res, err := sendCounted(context.Background(), rt, "http://example.com/", onlyIfUnsent,
