@@ -1402,3 +1402,27 @@ func TestWrapperSendStopsRedirectLoopWithoutCheckRedirect(t *testing.T) {
 		}
 	}
 }
+
+// A ClientFactory may hand out one shared client, so Send must not write to it.
+func TestWrapperSendDoesNotModifySharedClient(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+	shared := &http.Client{}
+	w := newTestWrapper(WithClientFactory(func(bool, int) *http.Client { return shared }))
+
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := w.Send(context.Background(), Request{URL: srv.URL, Body: []byte(`{}`)}); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if shared.CheckRedirect != nil {
+		t.Error("Send installed a CheckRedirect on the factory's client")
+	}
+}

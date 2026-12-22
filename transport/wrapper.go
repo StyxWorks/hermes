@@ -200,6 +200,11 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 	headers := sanitizeOutboundHeaders(req.Headers)
 
 	client := w.clientFactory(w.allowHTTP, w.maxRedirects)
+	if client != nil {
+		// The factory may share one client between sends, so guard a copy.
+		guarded := *client
+		client = &guarded
+	}
 	w.applyRedirectGuard(client)
 
 	var lastErr error
