@@ -62,5 +62,5 @@ sender, err := notify.New("pinglet", map[string]any{
 - `Namespace` is validated to unreserved characters (letters, digits, `.`, `_`, `~`, `-`) because the
   transport currently escapes the request path twice, so anything needing escaping would reach the
   wrong path.
-- Your `http.Client`/`CheckRedirect` must not re-add `Authorization` on a cross-host redirect; the
-  transport's redirect guard re-validates the target but does not strip headers itself.
+- Redirects to another origin are not followed; see
+  [Redirects](../INTEGRATION.md#redirects).
