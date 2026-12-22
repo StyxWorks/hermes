@@ -1,7 +1,7 @@
 # Technical Spec: redirect safety and cancellable backoff (#137, #138)
 
 - **Source**: GitHub issues #137 and #138. No new provider, dependency, DI seam or exported identifier.
-- **Status**: revised after supervisor review; awaiting re-review and maintainer approval (section 7).
+- **Status**: supervisor approved; awaiting maintainer approval (section 7).
 - **Base**: #136 is merged into `development` (merge commit `a5bb960`, all checks passed).
 - **Commits**: `fix:`, no `BREAKING CHANGE` footer (maintainer's choice); behaviour changes are
   disclosed in commit messages and PR bodies.
@@ -132,6 +132,9 @@ the final response status was below 300.
 return an error once `len(via) >= 10`, as `net/http`'s default does. Being a `CheckRedirect`
 failure, it is not retried. A caller-supplied hook keeps full control of its own limit.
 
+**Behaviour changes to disclose** (if these commits stay): a client with a nil `CheckRedirect` stops
+after 10 redirects; the factory's client is no longer modified.
+
 **#135** (decision 5, recommended bundle). Shallow-copy the factory's client (`c := *client`),
 install the guard on the copy and use the copy for the send, so the factory's value is never
 written. This also keeps the nil check above reliable for shared clients. `applyRedirectGuard`
@@ -181,7 +184,7 @@ func (w *Wrapper) waitBeforeRetry(ctx context.Context, attempt int) error
 | Branch | `feat/redirect-method-guard` (exists) | `feat/backoff-context` (create later) |
 | Branched from | `feat/apprise-hardening` (now merged) | tip of PR 1's branch |
 | PR base | `development` | `development` |
-| Closes | #137 | #138 |
+| Closes | #137 (and #135 if commit 5 stays) | #138 |
 
 - **Order**: PR 1, then PR 2, each merged without squashing.
 - **#136** is merged, so PR 1's dependency is met and its branch needs no rebase. Run `git fetch`
@@ -256,7 +259,7 @@ Existing tests:
 
 | # | Commit | Files | Gate |
 |---|---|---|---|
-| 1 | `fix(transport): stop retry backoff when the context ends (#138)` | `transport/wrapper.go`, `wrapper_test.go` | DoD, `go test -race` |
+| 1 | `fix(transport): stop retry backoff when the context ends (#138)` (`Fixes #138`) | `transport/wrapper.go`, `wrapper_test.go` | DoD, `go test -race` |
 | 2 | `docs: document cancellation behaviour` | `README.md`, `docs/INTEGRATION.md` | docs-site strict build |
 | 3 | `docs: add QA report for cancellable backoff` | `docs/reports/qa_report.md` | QA |
 
@@ -285,7 +288,7 @@ Existing tests: `TestWaitBeforeRetryBasic`, `ClampedToMax` and `Defaults` gain a
   (`scripts/test-coverage.sh`); `go test -race ./transport/...` clean.
 - Doc comments updated; no exported signature change; no Charon import.
 - Docs-site strict build passes locally.
-- PR 1: no 3xx yields a nil error; a method-changing redirect is sent exactly once and its target is
+- PR 1: no 3xx yields a nil error; a method-changing redirect with a parseable `Location` is sent exactly once and its target is
   never contacted; no `CheckRedirect` failure is retried (an unparseable `Location` is not one, and
   stays retried).
 - PR 2: `Send` returns promptly when the context ends, and `errors.Is` matches the context error.
