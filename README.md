@@ -153,6 +153,10 @@ through:
   re-sends; it does not guarantee single delivery. It assumes your `ClientFactory`'s transport
   does not retry or follow redirects itself.
 - Validates the destination URL (and every redirect target) through a pluggable `URLValidator`.
+- Follows only `307` and `308` redirects, which keep the method and body, and only within the
+  original origin (or an `http` to `https` upgrade on the default ports, never back). Any final `3xx` is an
+  error, and a refused redirect is not retried. See
+  [Redirects](./docs/INTEGRATION.md#redirects).
 - Caps request bodies at 256 KiB and response bodies at 1 MiB.
 - Allowlists outbound headers (`Content-Type`, `User-Agent`, `X-Request-ID`, `X-Gotify-Key`,
   `Authorization`) — anything else you pass in `Request.Headers` is silently dropped.

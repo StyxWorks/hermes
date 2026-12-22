@@ -33,6 +33,12 @@ where notifications go. Areas of particular interest:
 
 - The destination URL, and each redirect target, goes through a `URLValidator`. URLs with
   userinfo, fragments, or `token`, `auth`, `apikey` or `api_key` query parameters are rejected.
+- Only `307` and `308` redirects are followed, and only within the original origin: the same host
+  name, with the same scheme and port, or an upgrade from `http` to `https` on the default ports.
+  A later redirect never goes back from `https` to `http`.
+  Any final `3xx` status is reported as an error.
+  A client with a nil `CheckRedirect` stops after 10 redirects; a `CheckRedirect` you supply sets
+  its own limit. The client returned by your `ClientFactory` is not modified.
 - The built-in `DefaultURLValidator` requires HTTPS unless plain HTTP is explicitly allowed, and
   rejects private (RFC 1918 and IPv6 unique local), loopback, link-local, multicast, unspecified,
   `0.0.0.0/8` and `240.0.0.0/4` addresses, whether given literally or returned by DNS. It is not a

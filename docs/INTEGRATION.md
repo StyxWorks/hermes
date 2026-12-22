@@ -197,6 +197,28 @@ if err != nil {
 }
 ```
 
+### Redirects
+
+`transport.Wrapper`, and so every provider except email, follows only `307` and `308` redirects,
+which keep the `POST` and its body. A nil error means the final response status was below `300`.
+
+- A redirect is followed only within the origin of the original URL: the same host name, with the
+  same scheme and port, or an upgrade from `http` to `https` on the default ports. Another host name
+  (subdomains included), another port and `https` to `http` are refused. Configure the final URL.
+- `301`, `302` and `303` are never followed, and any other final `3xx` is an error too, including
+  one your client leaves unfollowed by returning `http.ErrUseLastResponse`.
+- A refused redirect (those statuses, a target outside the origin, a target your `URLValidator` rejects, or an error from your
+  `CheckRedirect`) is not retried. The one exception is a `3xx` with an unparseable `Location`,
+  which is still retried by default (not under `Request.RetryOnlyIfUnsent`).
+- **Post/redirect/get endpoints:** an endpoint that processes the `POST` and then answers `302` or
+  `303` is reported as failed although it may have delivered. Do not blindly re-send on that error,
+  or you may duplicate the notification.
+- An `http` or otherwise outdated URL that the server redirects with `301`/`302` now fails: configure
+  the final URL.
+- A client from your `ClientFactory` with a nil `CheckRedirect` stops after 10 redirects; your own
+  `CheckRedirect` sets its own limit. The `Wrapper` guards a copy of the client, so the one your
+  factory returns is not modified.
+
 **Testing your integration:** see the README's ["Testing your own
 integration"](../README.md#testing-your-own-integration) section for how to inject a fake HTTP
 round-tripper and a passthrough URL validator so your tests never touch the network.

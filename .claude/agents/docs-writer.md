@@ -91,3 +91,16 @@ for the engineers who `go get` and integrate it.
 - **FOREGROUND EXECUTION ONLY** (see `CLAUDE.md`): If you run any verification command (e.g.
   compiling a doc example), run it in the foreground and block until it completes.
 </constraints>
+
+## Memory-Capped Test Runs (MANDATORY)
+
+Run every `go test`, `go run` and `scripts/test-coverage.sh` inside a capped scope, with a test
+timeout (see `CLAUDE.md`):
+
+```bash
+systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 go test -timeout 60s ./...
+```
+
+Mutation testing happens only on a scratch copy and always capped: removing a redirect, retry or
+size bound can otherwise exhaust the machine's memory. If `systemd-run --user` is unavailable, do
+not run uncapped; report it.

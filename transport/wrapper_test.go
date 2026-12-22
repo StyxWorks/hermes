@@ -958,7 +958,7 @@ func TestRetryOnlyIfUnsentNeverRetriesAfterRedirect(t *testing.T) {
 		"307 then dial error": {http.StatusTemporaryRedirect, func(*http.Request) (*http.Response, error) {
 			return nil, dialError()
 		}},
-		"302 then 429": {http.StatusFound, func(req *http.Request) (*http.Response, error) {
+		"308 then 429": {http.StatusPermanentRedirect, func(req *http.Request) (*http.Response, error) {
 			return statusResponse(req, http.StatusTooManyRequests, ""), nil
 		}},
 	}
@@ -1082,17 +1082,31 @@ func TestRetryOnlyIfUnsentClientTimeoutNotRetried(t *testing.T) {
 }
 
 func TestRetryOnlyIfUnsentRedirectToClosedPort(t *testing.T) {
-	target := "http://" + closedAddr(t) + "/"
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
-		http.Redirect(w, r, target, http.StatusTemporaryRedirect)
+		if hits.Add(1) == 1 {
+			http.Redirect(w, r, "/next", http.StatusTemporaryRedirect)
+		}
 	}))
 	defer srv.Close()
 
-	attempts, _, err := sendCounted(context.Background(), &http.Transport{}, srv.URL, true)
-	if err == nil || attempts != 1 || hits.Load() != 1 {
-		t.Fatalf("attempts = %d, hits = %d, want 1 (err=%v)", attempts, hits.Load(), err)
+	// The redirect stays on the same origin, so only the first dial reaches
+	// the server: the dial for the redirected request is really refused.
+	closed := closedAddr(t)
+	var dials atomic.Int32
+	rt := &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if dials.Add(1) > 1 {
+				addr = closed
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, addr)
+		},
+	}
+
+	attempts, _, err := sendCounted(context.Background(), rt, srv.URL, true)
+	if err == nil || attempts != 1 || hits.Load() != 1 || dials.Load() != 2 {
+		t.Fatalf("attempts = %d, hits = %d, dials = %d, want 1, 1, 2 (err=%v)", attempts, hits.Load(), dials.Load(), err)
 	}
 }
 
@@ -1174,5 +1188,466 @@ func TestRetryDefaultUnchangedAfterRedirect(t *testing.T) {
 	attempts, _, err := sendCounted(context.Background(), rt, "http://example.com/", false)
 	if err == nil || attempts != 3 {
 		t.Fatalf("attempts = %d, want 3 (err=%v)", attempts, err)
+	}
+}
+
+// --- redirect statuses ---
+
+// sendRedirectStatus sends once through a stub that answers with status and
+// location, using a client with the given CheckRedirect and three attempts
+// available. It returns the number of requests made.
+func sendRedirectStatus(status int, location string, checkRedirect func(*http.Request, []*http.Request) error, onlyIfUnsent bool) (int, *Result, error) {
+	requests := 0
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		requests++
+		// Stop redirecting eventually so an unlimited client terminates.
+		if requests >= 50 {
+			return statusResponse(req, http.StatusOK, ""), nil
+		}
+		return statusResponse(req, status, location), nil
+	})
+	_, res, err := sendCounted(context.Background(), rt, "http://example.com/", onlyIfUnsent,
+		WithClientFactory(func(bool, int) *http.Client {
+			return &http.Client{Transport: rt, CheckRedirect: checkRedirect}
+		}))
+	return requests, res, err
+}
+
+func assertRedirectStatusFails(t *testing.T, status int, location string, checkRedirect func(*http.Request, []*http.Request) error) {
+	t.Helper()
+	want := fmt.Sprintf("provider returned status %d", status)
+	for _, onlyIfUnsent := range []bool{false, true} {
+		requests, res, err := sendRedirectStatus(status, location, checkRedirect, onlyIfUnsent)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("onlyIfUnsent=%v: result = %+v, err = %v, want %q", onlyIfUnsent, res, err, want)
+		}
+		if requests != 1 {
+			t.Errorf("onlyIfUnsent=%v: requests = %d, want 1", onlyIfUnsent, requests)
+		}
+	}
+}
+
+func TestWrapperSendFailsOnUnfollowedRedirect(t *testing.T) {
+	useLastResponse := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			assertRedirectStatusFails(t, status, "http://example.com/moved", useLastResponse)
+		})
+	}
+}
+
+func TestWrapperSendFailsOn3xxThatCannotBeFollowed(t *testing.T) {
+	// 300 and 304-306 are never followed; the rest have no Location header.
+	for _, status := range []int{300, 301, 302, 303, 304, 305, 306, 307, 308} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			assertRedirectStatusFails(t, status, "", nil)
+		})
+	}
+}
+
+// sendToServer posts body to url through a plain client with three attempts
+// available. checkRedirect may be nil.
+func sendToServer(url string, checkRedirect func(*http.Request, []*http.Request) error, onlyIfUnsent bool) (*Result, error) {
+	w := newTestWrapper(
+		WithClientFactory(func(bool, int) *http.Client { return &http.Client{CheckRedirect: checkRedirect} }),
+		WithRetryPolicy(RetryPolicy{MaxAttempts: 3}),
+	)
+	w.sleep = func(time.Duration) {}
+	return w.Send(context.Background(), Request{URL: url, Body: []byte(`{"msg":"x"}`), RetryOnlyIfUnsent: onlyIfUnsent})
+}
+
+// redirectServer redirects each path in hops to its location with its status.
+// Every other path answers 200. It records the requests made to each path.
+type redirectServer struct {
+	*httptest.Server
+	mu   sync.Mutex
+	seen map[string][]string // path -> "METHOD body"
+}
+
+type hop struct {
+	status   int
+	location string
+}
+
+func newRedirectServer(t *testing.T, hops map[string]hop) *redirectServer {
+	t.Helper()
+	s := &redirectServer{seen: map[string][]string{}}
+	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		s.mu.Lock()
+		s.seen[r.URL.Path] = append(s.seen[r.URL.Path], r.Method+" "+string(body))
+		s.mu.Unlock()
+		if h, ok := hops[r.URL.Path]; ok {
+			w.Header().Set("Location", h.location)
+			w.WriteHeader(h.status)
+		}
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+func (s *redirectServer) requests(path string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.seen[path]
+}
+
+func assertMethodChangeRefused(t *testing.T, err error, status int) {
+	t.Helper()
+	want := fmt.Sprintf("provider returned status %d: redirect would change the request method and was not followed", status)
+	if err == nil || err.Error() != want {
+		t.Errorf("err = %v, want %q", err, want)
+	}
+}
+
+func TestWrapperSendRefusesMethodChangingRedirect(t *testing.T) {
+	for _, status := range []int{301, 302, 303} {
+		for _, onlyIfUnsent := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d onlyIfUnsent=%v", status, onlyIfUnsent), func(t *testing.T) {
+				srv := newRedirectServer(t, map[string]hop{"/": {status, "/target?secret=s3cr3t"}})
+
+				_, err := sendToServer(srv.URL, nil, onlyIfUnsent)
+
+				assertMethodChangeRefused(t, err, status)
+				if n := len(srv.requests("/")); n != 1 {
+					t.Errorf("first handler hit %d times, want 1", n)
+				}
+				if n := len(srv.requests("/target")); n != 0 {
+					t.Errorf("target hit %d times, want 0", n)
+				}
+			})
+		}
+	}
+}
+
+func TestWrapperSendRefusesMethodChangeOnLaterHop(t *testing.T) {
+	for _, onlyIfUnsent := range []bool{false, true} {
+		srv := newRedirectServer(t, map[string]hop{
+			"/":       {http.StatusTemporaryRedirect, "/middle"},
+			"/middle": {http.StatusFound, "/target"},
+		})
+
+		_, err := sendToServer(srv.URL, nil, onlyIfUnsent)
+
+		assertMethodChangeRefused(t, err, http.StatusFound)
+		if first, target := len(srv.requests("/")), len(srv.requests("/target")); first != 1 || target != 0 {
+			t.Errorf("onlyIfUnsent=%v: first = %d, target = %d, want 1 and 0", onlyIfUnsent, first, target)
+		}
+	}
+}
+
+func TestWrapperSendRefusesMethodChangeRewrittenByHook(t *testing.T) {
+	srv := newRedirectServer(t, map[string]hop{"/": {http.StatusFound, "/target"}})
+	restorePost := func(req *http.Request, _ []*http.Request) error {
+		req.Method = http.MethodPost
+		return nil
+	}
+
+	_, err := sendToServer(srv.URL, restorePost, false)
+
+	assertMethodChangeRefused(t, err, http.StatusFound)
+	if n := len(srv.requests("/target")); n != 0 {
+		t.Errorf("target hit %d times, want 0", n)
+	}
+}
+
+// Every CheckRedirect failure is final, whatever the redirect status.
+func TestWrapperSendDoesNotRetryRejectedRedirect(t *testing.T) {
+	hookErr := func(*http.Request, []*http.Request) error { return errors.New("redirects forbidden") }
+	cases := map[string]struct {
+		location      string
+		checkRedirect func(*http.Request, []*http.Request) error
+	}{
+		"destination rejected": {"/x?token=a", nil},
+		"caller hook error":    {"/x", hookErr},
+	}
+	for name, tc := range cases {
+		for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
+			for _, onlyIfUnsent := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s %d onlyIfUnsent=%v", name, status, onlyIfUnsent), func(t *testing.T) {
+					srv := newRedirectServer(t, map[string]hop{"/": {status, tc.location}})
+
+					_, err := sendToServer(srv.URL, tc.checkRedirect, onlyIfUnsent)
+
+					// Exact match: the underlying error quotes Location, which may
+					// carry secrets.
+					want := "outbound request failed: connection failed"
+					if err == nil || err.Error() != want {
+						t.Errorf("err = %v, want %q", err, want)
+					}
+					if first, target := len(srv.requests("/")), len(srv.requests("/x")); first != 1 || target != 0 {
+						t.Errorf("first = %d, target = %d, want 1 and 0", first, target)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestWrapperSendFollowsBodyPreservingRedirect(t *testing.T) {
+	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		srv := newRedirectServer(t, map[string]hop{"/": {status, "/target"}})
+
+		if _, err := sendToServer(srv.URL, nil, false); err != nil {
+			t.Fatalf("%d: %v", status, err)
+		}
+		want := `POST {"msg":"x"}`
+		if got := srv.requests("/target"); len(got) != 1 || got[0] != want {
+			t.Errorf("%d: target requests = %q, want [%q]", status, got, want)
+		}
+	}
+}
+
+// A client with no CheckRedirect of its own keeps net/http's limit of 10.
+func TestWrapperSendStopsRedirectLoopWithoutCheckRedirect(t *testing.T) {
+	for _, onlyIfUnsent := range []bool{false, true} {
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Stop redirecting eventually so an unlimited client terminates.
+			if requests.Add(1) < 50 {
+				http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
+			}
+		}))
+
+		_, err := sendToServer(srv.URL, nil, onlyIfUnsent)
+		srv.Close()
+
+		if err == nil || !strings.HasPrefix(err.Error(), "outbound request failed: ") {
+			t.Errorf("onlyIfUnsent=%v: err = %v, want an outbound request failure", onlyIfUnsent, err)
+		}
+		if n := requests.Load(); n != 10 {
+			t.Errorf("onlyIfUnsent=%v: requests = %d, want 10", onlyIfUnsent, n)
+		}
+	}
+}
+
+// A client with its own CheckRedirect sets its own limit, not net/http's 10.
+func TestWrapperSendLeavesRedirectLimitToCheckRedirect(t *testing.T) {
+	permit := func(*http.Request, []*http.Request) error { return nil }
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 15 redirects, then 200.
+		if requests.Add(1) <= 15 {
+			http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
+		}
+	}))
+	defer srv.Close()
+
+	res, err := sendToServer(srv.URL, permit, false)
+
+	if err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("result = %+v, err = %v, want status 200", res, err)
+	}
+	if n := requests.Load(); n != 16 {
+		t.Errorf("requests = %d, want 16", n)
+	}
+}
+
+// A ClientFactory may hand out one shared client, so Send must not write to it.
+func TestWrapperSendDoesNotModifySharedClient(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+	shared := &http.Client{}
+	w := newTestWrapper(WithClientFactory(func(bool, int) *http.Client { return shared }))
+
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := w.Send(context.Background(), Request{URL: srv.URL, Body: []byte(`{}`)}); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if shared.CheckRedirect != nil {
+		t.Error("Send installed a CheckRedirect on the factory's client")
+	}
+}
+
+// --- redirects that leave the original origin ---
+
+func assertCrossOriginRefused(t *testing.T, err error, status int) {
+	t.Helper()
+	want := fmt.Sprintf("provider returned status %d: redirect to another host was not followed", status)
+	if err == nil || err.Error() != want {
+		t.Errorf("err = %v, want %q", err, want)
+	}
+}
+
+func TestWrapperSendFollowsOnlySameOriginRedirects(t *testing.T) {
+	cases := []struct {
+		from, to string
+		follow   bool
+	}{
+		{"http://example.com/a", "/b", true},
+		{"http://example.com/a", "http://example.com/b", true},
+		{"http://example.com/a", "http://EXAMPLE.com/b", true},
+		{"http://example.com/a", "http://example.com:80/b", true},
+		{"https://example.com:443/a", "https://example.com/b", true},
+		{"https://example.com:8443/a", "https://example.com:8443/b", true},
+		{"http://example.com/a", "https://example.com/a", true},
+		{"http://example.com:80/a", "https://example.com:443/a", true},
+
+		{"https://example.com/a", "https://other.test/a", false},
+		{"https://example.com/a", "https://api.example.com/a", false},
+		{"https://api.example.com/a", "https://example.com/a", false},
+		{"https://example.com/a", "https://example.com.other.test/a", false},
+		{"https://example.com/a", "//other.test/a", false},
+		{"https://example.com/a", "https://example.com:8443/a", false},
+		{"https://example.com:8443/a", "https://example.com/a", false},
+		{"https://example.com/a", "http://example.com/a", false},
+		{"https://example.com/a", "http://example.com:443/a", false},
+		{"http://example.com/a", "https://example.com:8443/a", false},
+		{"http://example.com:8080/a", "https://example.com/a", false},
+		{"http://example.com:8080/a", "https://example.com:8080/a", false},
+		{"http://example.com/a", "https://other.test/a", false},
+		{"https://example.com:80/a", "http://example.com:443/a", false},
+
+		// Unicode case folding must not equate different host names.
+		{"https://slack.test/a", "https://\u017flack.test/a", false},
+		{"https://kube.test/a", "https://\u212aube.test/a", false},
+		{"https://βόλος.test/a", "https://βόλοσ.test/a", false},
+		{"https://βόλος.test/a", "https://βόλος.test/b", true},
+	}
+	for _, tc := range cases {
+		for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+			for _, onlyIfUnsent := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s to %s %d onlyIfUnsent=%v", tc.from, tc.to, status, onlyIfUnsent), func(t *testing.T) {
+					requests := 0
+					rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+						requests++
+						if requests == 1 {
+							return statusResponse(req, status, tc.to), nil
+						}
+						return statusResponse(req, http.StatusOK, ""), nil
+					})
+
+					_, _, err := sendCounted(context.Background(), rt, tc.from, onlyIfUnsent)
+
+					if tc.follow {
+						if err != nil || requests != 2 {
+							t.Errorf("requests = %d, err = %v, want 2 and success", requests, err)
+						}
+						return
+					}
+					assertCrossOriginRefused(t, err, status)
+					if requests != 1 {
+						t.Errorf("requests = %d, want 1", requests)
+					}
+				})
+			}
+		}
+	}
+}
+
+// Neither the custom header, the body nor the first URL may reach a second
+// server, whether it differs by port or by host name.
+func TestWrapperSendNeverContactsAnotherOrigin(t *testing.T) {
+	for _, host := range []string{"127.0.0.1", "localhost"} {
+		for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+			for _, onlyIfUnsent := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s %d onlyIfUnsent=%v", host, status, onlyIfUnsent), func(t *testing.T) {
+					second := newRedirectServer(t, nil)
+					target := strings.Replace(second.URL, "127.0.0.1", host, 1) + "/target"
+					first := newRedirectServer(t, map[string]hop{"/path-secret": {status, target}})
+					w := newTestWrapper(WithRetryPolicy(RetryPolicy{MaxAttempts: 3}))
+					w.sleep = func(time.Duration) {}
+
+					_, err := w.Send(context.Background(), Request{
+						URL:               first.URL + "/path-secret",
+						Headers:           map[string]string{"X-Gotify-Key": "key-secret"},
+						Body:              []byte(`{"msg":"body-secret"}`),
+						RetryOnlyIfUnsent: onlyIfUnsent,
+					})
+
+					assertCrossOriginRefused(t, err, status)
+					if n := len(first.requests("/path-secret")); n != 1 {
+						t.Errorf("first server hit %d times, want 1", n)
+					}
+					if got := second.requests("/target"); len(got) != 0 {
+						t.Errorf("second server received %q", got)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestWrapperSendRefusesOriginChangeOnLaterHop(t *testing.T) {
+	second := newRedirectServer(t, nil)
+	first := newRedirectServer(t, map[string]hop{
+		"/":       {http.StatusTemporaryRedirect, "/middle"},
+		"/middle": {http.StatusPermanentRedirect, second.URL + "/target"},
+	})
+
+	_, err := sendToServer(first.URL, nil, false)
+
+	assertCrossOriginRefused(t, err, http.StatusPermanentRedirect)
+	if a, b, c := len(first.requests("/")), len(first.requests("/middle")), len(second.requests("/target")); a != 1 || b != 1 || c != 0 {
+		t.Errorf("requests = %d, %d, %d, want 1, 1, 0", a, b, c)
+	}
+}
+
+// A 301, 302 or 303 is reported as a method change wherever it points.
+func TestWrapperSendReportsMethodChangeBeforeOrigin(t *testing.T) {
+	second := newRedirectServer(t, nil)
+	first := newRedirectServer(t, map[string]hop{"/": {http.StatusFound, second.URL + "/target"}})
+
+	_, err := sendToServer(first.URL, nil, false)
+
+	assertMethodChangeRefused(t, err, http.StatusFound)
+	if n := len(second.requests("/target")); n != 0 {
+		t.Errorf("second server hit %d times, want 0", n)
+	}
+}
+
+// Each hop is compared with the one before it, so an upgrade to https cannot
+// be undone by a later hop back to the original http URL.
+func TestWrapperSendRefusesDowngradeAfterUpgrade(t *testing.T) {
+	for _, onlyIfUnsent := range []bool{false, true} {
+		requests := 0
+		rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			requests++
+			switch requests {
+			case 1:
+				return statusResponse(req, http.StatusTemporaryRedirect, "https://example.com/a"), nil
+			case 2:
+				return statusResponse(req, http.StatusPermanentRedirect, "http://example.com/a"), nil
+			}
+			return statusResponse(req, http.StatusOK, ""), nil
+		})
+
+		_, _, err := sendCounted(context.Background(), rt, "http://example.com/a", onlyIfUnsent)
+
+		assertCrossOriginRefused(t, err, http.StatusPermanentRedirect)
+		if requests != 2 {
+			t.Errorf("onlyIfUnsent=%v: requests = %d, want 2", onlyIfUnsent, requests)
+		}
+	}
+}
+
+func TestWrapperSendRefusesHostRewrittenByHook(t *testing.T) {
+	second := newRedirectServer(t, nil)
+	first := newRedirectServer(t, map[string]hop{"/": {http.StatusTemporaryRedirect, "/next"}})
+	other, err := neturl.Parse(strings.Replace(second.URL, "127.0.0.1", "localhost", 1) + "/target")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rewrite := func(req *http.Request, _ []*http.Request) error {
+		req.URL, req.Host = other, ""
+		return nil
+	}
+
+	_, err = sendToServer(first.URL, rewrite, false)
+
+	assertCrossOriginRefused(t, err, http.StatusTemporaryRedirect)
+	if n := len(second.requests("/target")); n != 0 {
+		t.Errorf("second server hit %d times, want 0", n)
 	}
 }

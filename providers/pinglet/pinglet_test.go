@@ -533,8 +533,8 @@ func TestNamespaceRejectsReservedCharacters(t *testing.T) {
 
 // TestCrossHostRedirectDoesNotForwardAuthorization verifies, with the
 // standard-library client, that the API key is not delivered to a second
-// host after a cross-host redirect (spec section 5 item 9). A 302 on POST
-// becomes a GET in Go; both are followed. A same-host redirect is the
+// host after a cross-host redirect (spec section 5 item 9). Every such redirect is
+// refused, so the second host is never contacted. A same-host redirect is the
 // control proving the detector sees Authorization when it is forwarded.
 func TestCrossHostRedirectDoesNotForwardAuthorization(t *testing.T) {
 	newWrapper := func() *transport.Wrapper {
@@ -546,13 +546,10 @@ func TestCrossHostRedirectDoesNotForwardAuthorization(t *testing.T) {
 		)
 	}
 
-	for _, code := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
+	for _, code := range []int{http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
 		var secondHits int32
-		var gotAuth, gotHost atomic.Value
-		second := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		second := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 			atomic.AddInt32(&secondHits, 1)
-			gotAuth.Store(r.Header.Get("Authorization"))
-			gotHost.Store(r.Host)
 		}))
 		first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Authorization") != "Bearer "+testKey {
@@ -567,14 +564,8 @@ func TestCrossHostRedirectDoesNotForwardAuthorization(t *testing.T) {
 		first.Close()
 		second.Close()
 
-		if n := atomic.LoadInt32(&secondHits); n != 1 {
-			t.Fatalf("redirect %d: second host hit %d times, want 1 (err=%v)", code, n, err)
-		}
-		if a, _ := gotAuth.Load().(string); a != "" {
-			t.Fatalf("redirect %d: Authorization forwarded to second host: %q", code, a)
-		}
-		if h, _ := gotHost.Load().(string); !strings.HasPrefix(h, "localhost:") {
-			t.Fatalf("redirect %d: second host saw Host %q", code, h)
+		if n := atomic.LoadInt32(&secondHits); err == nil || n != 0 {
+			t.Fatalf("redirect %d: second host hit %d times, want 0 and an error (err=%v)", code, n, err)
 		}
 	}
 

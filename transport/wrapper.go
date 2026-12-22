@@ -9,12 +9,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	neturl "net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // MaxRequestBodyBytes is the maximum outbound request payload size accepted
@@ -114,8 +116,11 @@ func WithAllowHTTP(allow bool) Option {
 
 // WithMaxRedirects sets the maximum number of redirects the supplied
 // ClientFactory is told to honor. The Wrapper does not itself enforce this
-// limit; it is passed through to ClientFactory, whose *http.Client is
-// expected to implement the limit.
+// value; it is passed through to ClientFactory, whose *http.Client is
+// expected to implement the limit in its CheckRedirect. A client with a nil
+// CheckRedirect stops after 10 redirects, as net/http does. 301, 302 and 303
+// redirects, and redirects that leave the current origin, are never followed,
+// whatever the limit.
 func WithMaxRedirects(n int) Option {
 	return func(c *wrapperConfig) { c.maxRedirects = n }
 }
@@ -178,6 +183,15 @@ func NewWrapper(opts ...Option) *Wrapper {
 // Send dispatches req, validating the destination, retrying transient
 // failures per the configured RetryPolicy, and capping request/response
 // sizes.
+//
+// Redirects are followed only for 307 and 308, which keep the method and
+// body, and only if each hop stays in the origin of the one before it: the
+// same host name, ignoring ASCII case only, with the same scheme and port, or
+// an upgrade from http to https on the default ports.
+// A redirect that is refused, whether because it is a 301, 302 or 303, leaves
+// the origin, fails destination validation or is rejected by the client's
+// CheckRedirect, is not retried. A nil error means the final response status
+// was below 300.
 func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 	if len(req.Body) > MaxRequestBodyBytes {
 		return nil, fmt.Errorf("request payload exceeds maximum size")
@@ -192,6 +206,11 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 	headers := sanitizeOutboundHeaders(req.Headers)
 
 	client := w.clientFactory(w.allowHTTP, w.maxRedirects)
+	if client != nil {
+		// The factory may share one client between sends, so guard a copy.
+		guarded := *client
+		client = &guarded
+	}
 	w.applyRedirectGuard(client)
 
 	var lastErr error
@@ -218,6 +237,18 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 
 		resp, doErr := executeRequest(client, httpReq)
 		if doErr != nil {
+			// Do returns a response together with an error only when
+			// CheckRedirect failed, which is final. The body is already
+			// closed, and Location may carry secrets so is never reported.
+			if resp != nil {
+				if errors.Is(doErr, errMethodChangingRedirect) {
+					return nil, fmt.Errorf("provider returned status %d: %w and was not followed", resp.StatusCode, errMethodChangingRedirect)
+				}
+				if errors.Is(doErr, errCrossOriginRedirect) {
+					return nil, fmt.Errorf("provider returned status %d: %w was not followed", resp.StatusCode, errCrossOriginRedirect)
+				}
+				return nil, fmt.Errorf("outbound request failed: %s", sanitizeTransportErrorReason(doErr))
+			}
 			lastErr = doErr
 			if attempt < w.retryPolicy.MaxAttempts && retryAllowed(ctx, state, nil, doErr) {
 				w.waitBeforeRetry(attempt)
@@ -240,7 +271,7 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 			continue
 		}
 
-		if resp.StatusCode >= http.StatusBadRequest {
+		if resp.StatusCode >= http.StatusMultipleChoices {
 			if hint := extractProviderErrorHint(body); hint != "" {
 				return nil, fmt.Errorf("provider returned status %d: %s", resp.StatusCode, hint)
 			}
@@ -318,9 +349,14 @@ func buildSafeRequestURL(destURL *neturl.URL) *neturl.URL {
 	return safe
 }
 
+// defaultMaxRedirects is net/http's limit for a client with no
+// CheckRedirect, which installing the guard would otherwise remove.
+const defaultMaxRedirects = 10
+
 // applyRedirectGuard wraps client's CheckRedirect (preserving any existing
 // policy) so every redirect target is re-validated through the same
-// destination checks as the initial request.
+// destination checks as the initial request. Redirects that would drop the
+// request body, or that leave the origin of the previous request, are refused.
 func (w *Wrapper) applyRedirectGuard(client *http.Client) {
 	if client == nil {
 		return
@@ -334,15 +370,74 @@ func (w *Wrapper) applyRedirectGuard(client *http.Client) {
 			if err := originalCheckRedirect(req, via); err != nil {
 				return err
 			}
+		} else if len(via) >= defaultMaxRedirects {
+			return fmt.Errorf("stopped after %d redirects", defaultMaxRedirects)
 		}
 
 		if req == nil || req.URL == nil {
 			return fmt.Errorf("destination URL validation failed")
 		}
 
-		_, _, err := w.validateDestination(req.URL.String())
-		return err
+		if _, _, err := w.validateDestination(req.URL.String()); err != nil {
+			return err
+		}
+
+		// Check the status that caused this hop, not req.Method: the
+		// caller's hook may have rewritten the method after net/http had
+		// already dropped the body.
+		if req.Response != nil {
+			switch req.Response.StatusCode {
+			case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther:
+				return errMethodChangingRedirect
+			}
+		}
+
+		// Compare with the previous hop, so that an upgrade to https cannot
+		// be undone later in the chain.
+		if len(via) > 0 && !sameOrigin(via[len(via)-1].URL, req.URL) {
+			return errCrossOriginRedirect
+		}
+		return nil
 	}
+}
+
+// sameOrigin reports whether a redirect from origin to target stays with the
+// same server: an equal host name, and either an equal scheme and port or an
+// upgrade from http to https on the default ports.
+func sameOrigin(origin, target *neturl.URL) bool {
+	// strings.EqualFold also folds Unicode, which would equate different host
+	// names, so case is ignored only when both are ASCII.
+	o, t := origin.Hostname(), target.Hostname()
+	if o != t && !(isASCII(o) && isASCII(t) && strings.EqualFold(o, t)) {
+		return false
+	}
+	from, to := effectivePort(origin), effectivePort(target)
+	if strings.EqualFold(origin.Scheme, target.Scheme) {
+		return from == to
+	}
+	return strings.EqualFold(origin.Scheme, "http") && strings.EqualFold(target.Scheme, "https") &&
+		from == "80" && to == "443"
+}
+
+// isASCII reports whether s contains only ASCII bytes.
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// effectivePort returns u's port, or the default port of its scheme.
+func effectivePort(u *neturl.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return "443"
+	}
+	return "80"
 }
 
 func hasDisallowedQueryAuthKey(query neturl.Values) bool {

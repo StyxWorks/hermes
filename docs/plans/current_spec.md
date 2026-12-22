@@ -1,289 +1,318 @@
-# Technical Spec: Apprise provider hardening (#131, #132, #133)
+# Technical Spec: redirect safety and cancellable backoff (#137, #138)
 
-- **Source**: GitHub issues #131, #132, #133. No new provider, no new dependency, no new DI seam.
-- **Branch**: `feat/apprise-hardening`.
-- **Status**: approved by the maintainer on 2026-12-21, with every recommendation in section 7 and no
-  `BREAKING CHANGE` footer. The work is treated as a fix (Apprise is new in v0.6.0), so every
-  releasing commit uses `fix:`.
+- **Source**: GitHub issues #137 and #138. No new provider, dependency, DI seam or exported identifier.
+- **Status**: approved by the maintainer on 2026-12-21 with every recommendation in section 7.
+- **Base**: #136 is merged into `development` (merge commit `a5bb960`, all checks passed).
+- **Commits**: `fix:`, no `BREAKING CHANGE` footer (maintainer's choice); behaviour changes are
+  disclosed in commit messages and PR bodies.
+- **Previous spec**: Apprise hardening, preserved in git history and PR #136.
 
 ## 1. Introduction
 
-Three gaps in `providers/apprise`:
-
-| Issue | Gap | Fix |
-|---|---|---|
-| #131 | Tag example `"devops and not urgent"` is not Apprise syntax | Correct docs and doc comment |
-| #132 | A custom template can render `urls`, `attach` and other keys straight into the request | Allowlist payload keys |
-| #133 | Default retries can repeat a server-side fan-out that already ran | Opt-in "retry only if unsent" |
+| PR | Issue | Gap | Fix |
+|---|---|---|---|
+| 1 | #137 | `Send` can report success for an undelivered notification | Refuse 301/302/303; treat any final status of 300 or above as failure; never retry a failed redirect |
+| 2 | #138 | Backoff ignores `ctx` | Wait on a timer or `ctx.Done()`; return a matchable context error |
 
 ## 2. Research findings
 
-### 2.1 Upstream (`caronc/apprise-api` master, `apprise_api/api/views.py`, `forms.py`, read 2026-12-21)
+Verified against Go 1.27.5 `net/http/client.go`.
 
-- Tags: space, `+`, `&` mean AND; comma, `|` mean OR. No NOT, no `and`/`or` keywords. `all` is a
-  special tag.
-- The JSON notify path reads `body`, `title`, `type`, `format`, `tag`/`tags`, `template`, `urls`
-  (stateless only) and the attachment aliases.
-- `StatefulNotifyView` never reads `urls`, so the `urls` half of #132 is not exploitable on current
-  upstream. Rejecting it is still useful as defence in depth.
-- `attach`, `attachment` and `attachments` in a JSON body are accepted on both `/notify` and
-  `/notify/{key}` (`_notify_attachments`). URL strings and `{"url": ...}` objects are fetched by
-  the server. The previous spec's statement that the JSON path has no attach field was **wrong**.
-- Partial or total delivery failure returns 424 (not retried today). 500 comes from asset or config
-  errors. The server responds only after delivery finishes.
+### 2.1 Redirects
 
-### 2.2 Existing code
+- `redirectBehavior`: 301, 302 and 303 turn a POST into a GET and drop the body. 307 and 308 keep
+  both.
+- `Send` fails only on `StatusCode >= 400`, so every 3xx that reaches it is a success. This happens
+  when:
+  - the caller's `CheckRedirect` returns `http.ErrUseLastResponse`;
+  - a 3xx has no `Location` header;
+  - the status is one `net/http` never follows (300, 304, 305, 306).
+- A 307/308 whose body cannot be replayed is also returned as-is by `net/http`, but **`Send` cannot
+  reach that case**: it builds requests from a `bytes.Reader`, so `GetBody` is always set.
+- **This is Charon's default path.** `network.NewSafeHTTPClient` returns `ErrUseLastResponse` when
+  `MaxRedirects` is 0, and `CHARON_NOTIFY_MAX_REDIRECTS` defaults to 0. So in a default Charon
+  install, any 3xx (307/308 included) is reported as delivered today. The method check alone would
+  not fix that; the status rule does.
+- `CheckRedirect` receives `req.Method` already rewritten to `GET`, and `req.Response` is the 3xx
+  that caused the hop.
+- A `CheckRedirect` error comes back from `Do` as a `*url.Error` with a non-nil response.
+  `*url.Error` satisfies `net.Error`, so `shouldRetry` **retries it**: a rejected redirect would
+  re-POST `MaxAttempts` times.
+- This affects every `CheckRedirect` failure, not only the method change: a 302 to a target that
+  fails validation (`/x?token=a`) was probed at 3 POSTs under the default policy.
+- `Client.Do` documents that a non-nil response with a non-nil error occurs only when
+  `CheckRedirect` fails, so `resp != nil` identifies exactly these cases. `ErrUseLastResponse`
+  returns a nil error and is unaffected.
+- An unparseable `Location` returns a **nil** response and is still retried by the default policy
+  (not under `RetryOnlyIfUnsent`).
+- The guard replaces a nil `CheckRedirect`, which also removes `net/http`'s 10-redirect limit.
+  Probed: 3704 POSTs in 300ms on a 307 loop.
+- Redirects are followed by `http.Client`, not the `RoundTripper`, so the guard also covers custom
+  round trippers. A round tripper that follows redirects itself cannot be detected.
+- No provider here needs 301/302 following. Two existing tests (apprise and pinglet
+  `TestCrossHostRedirectDoesNotForwardAuthorization`) follow a 302 and must change. Charon's
+  pinglet redirect test uses 307.
 
-- `providers/apprise/apprise.go` `Client.Send` unmarshals the rendered template into
-  `map[string]any`, checks `body`/`type`/`format`, then adds `type`, `format`, `tag` and `urls`
-  **only when absent**. Therefore a template-rendered value wins:
-  - stateless mode: a rendered `urls` **replaces** `Config.URLs` (not mentioned in #132);
-  - both modes: a rendered `tag` overrides `Config.Tag` and can widen the audience (e.g. `"all"`).
-- `providers/apprise/register.go` only maps config keys to `Config`. It depends on neither
-  behaviour. `register_test.go` uses `{"body": "x"}`.
-- Existing apprise tests render no key outside `body`/`title`/`type` in a successful send
-  (`{"foo": "bar"}` in `TestCustomTemplateEnumRejections` expects the "missing body" error, so the
-  body check must stay ahead of the key check).
-- `TestStatusBehaviorRetries` asserts that apprise retries a persistent 500 three times. #133
-  changes that assertion.
-- `transport/retry.go` `shouldRetry` retries any `net.Error`, any error whose text contains
-  "timeout" or "connection", 429 and all 5xx.
+### 2.2 Backoff
+
+- `waitBeforeRetry` calls `w.sleep`, which `NewWrapper` sets to `time.Sleep`. Tests replace `sleep`
+  and `jitterNanos`.
+- All providers that use the `Wrapper` wrap its error with `%w`, so `errors.Is` propagates.
+- Today a cancelled context yields a sanitised string that matches nothing.
 
 ## 3. Technical specification
 
-### 3.1 #131: tag syntax
+No exported signature changes. Both changes are behavioural.
 
-Replace the example in the `Config.Tag` doc comment (`providers/apprise/apprise.go`) and in the
-config table of `docs/providers/apprise.md`. Proposed wording:
+### 3.1 PR 1 (#137), `transport/wrapper.go` and `transport/retry.go`
 
-> Tag is an Apprise tag expression. A space (or `+`, `&`) means AND and a comma (or `|`) means OR:
-> `"devops urgent"` matches destinations with both tags, `"devops, qa"` matches either. There is no
-> NOT operator and no `and`/`or` keyword. `all` is a special tag.
+**Guard.** Add an unexported sentinel `errMethodChangingRedirect`. Order inside the closure
+installed by `applyRedirectGuard`:
 
-A search outside `docs/plans/` found no other copy of the bad example. `docs-site/docs/` is
-generated and is not hand-edited.
+1. `markRedirected(req)` (unchanged).
+2. Caller's `CheckRedirect`; its error is returned **unwrapped** (`net/http` compares
+   `ErrUseLastResponse` with `==`).
+3. Nil checks and `validateDestination` (unchanged).
+4. If `req.Response != nil` and its status is 301, 302 or 303, return the sentinel.
 
-### 3.2 #132: payload key allowlist
+Test the status, not `req.Method`: a caller hook can rewrite the method after `net/http` has already
+dropped the body. A nil `req.Response` (the direct unit tests) passes. Every hop is checked, so
+307 followed by 302 is rejected.
 
-In `Client.Send`, after the existing `body`, `type` and `format` checks and **before** any default
-is injected, in **both** modes:
+**Send, error branch.** Before `retryAllowed`: **every `CheckRedirect` failure is final.** If
+`doErr != nil && resp != nil`, return at once with no retry under either policy. This covers the
+sentinel, URL validation, the caller's hook and the redirect limit. Do not read the body (already
+closed).
 
-- Allowed top-level keys: `body`, `title`, `type`, `format`, `tag`, `template`.
-- Any other key is an error. Nothing is stripped and no request is made.
-- The check is on key presence, so `"urls": null` is rejected. Matching is exact and
-  case-sensitive.
-- The error names the first offending key in sorted order, never its value:
-  `apprise payload key "attach" is not allowed (allowed: body, title, type, format, tag, template)`.
+- Sentinel (`errors.Is(doErr, errMethodChangingRedirect)`):
+  `provider returned status 302: redirect would change the request method and was not followed`.
+- Any other: the existing `outbound request failed: <sanitised reason>` text, unchanged.
 
-This covers `urls`, all three attach aliases, `tags` and any field upstream adds later. The
-provider still injects `urls` itself from `Config.URLs` in stateless mode, after the check.
+Never include the `Location` value, which may carry secrets.
 
-**`tag` precedence** (decision D2): a non-empty `Config.Tag` is always set, overwriting a rendered
-`tag`. With `Config.Tag` empty, a rendered `tag` passes through, including `"all"`.
+**Known exception.** An unparseable `Location` has a nil `resp` and keeps today's retries. Matching
+it would mean parsing `net/http` error text; not worth it.
 
-`CustomTemplate` doc comment must state the allowlist, the `Config.Tag` precedence, and that
-`urls` and attachments cannot be set from a template. It must also say that when `Config.Tag` is
-empty, the template author chooses the audience.
+**Send, status check.** `resp.StatusCode >= http.StatusBadRequest` becomes
+`>= http.StatusMultipleChoices`, keeping the existing message and provider hint. 3xx is already not
+retried by `shouldRetry` or the `RetryOnlyIfUnsent` rule.
 
-`template` stays allowed because the `CustomTemplate` doc comment offers it (maintainer decision,
-D1). Two existing statements say the feature is "not exposed" and are stale next to the allowlist:
-the `Config.Template` doc comment (`apprise.go`, about lines 135-139) and the caveat bullet in
-`docs/providers/apprise.md`. Commit 2 corrects both: the package never sets `template` itself, but
-a custom template may render it.
+**Contract to document** (on `Send`): redirects are followed only for 307 and 308; a nil error means
+the final response status was below 300.
 
-Commit 2 also updates the `tag` precedence wording everywhere it appears: the `Config.Tag` doc
-comment, the `Tag` table row, the "`Tag` is sent in both modes" bullet and the `CustomTemplate`
-table row, each saying that with `Config.Tag` empty the template author chooses the audience.
+**`WithMaxRedirects` doc comment**: 301, 302 and 303 are never followed, whatever the limit.
 
-Alternative: deny only `urls`, `attach`, `attachment`, `attachments`. It breaks fewer templates but
-leaves `tags` (which bypasses the `tag` precedence rule) and every future alias open. Not
-recommended.
+**Edge cases**
 
-### 3.3 #133: retry only when unsent
+| Case | Result |
+|---|---|
+| 301/302/303, default client | Error, one attempt, target never contacted |
+| 301/302/303, caller hook returns `ErrUseLastResponse` | `provider returned status 30x`, one attempt |
+| 307/308, hook returns `ErrUseLastResponse` | Same (today: success) |
+| 307/308, followed to 2xx | Success (unchanged) |
+| 3xx without `Location`, or 300/304/305/306 | Error, one attempt |
+| Hop fails URL validation or caller policy (any 3xx status) | Error, one attempt |
+| Unparseable `Location` | Error; still retried by default (known exception) |
 
-#### Exported API addition (`transport/wrapper.go`)
+**Behaviour changes to disclose**
+
+- 301/302/303 are no longer followed. An endpoint that processes the POST and then answers 302 or
+  303 (post/redirect/get; Google Apps Script web apps are, to my knowledge, one example, not
+  verified) now reports failure although it delivered. It is not retried, so no duplicate results
+  from this.
+- Any 3xx is now an error, including under a client that disables redirects. `http` to `https`
+  redirects from a mistyped base URL will start surfacing as errors.
+- `Result.StatusCode` is now always below 300.
+- A redirect rejected by URL validation or by the caller's `CheckRedirect` is no longer retried,
+  including when the validation failure was transient (for example a DNS lookup).
+
+### 3.2 PR 1, separately droppable commits
+
+**Redirect limit** (decision 4, recommended yes). In the guard, when `originalCheckRedirect == nil`,
+return an error once `len(via) >= 10`, as `net/http`'s default does. Being a `CheckRedirect`
+failure, it is not retried. A caller-supplied hook keeps full control of its own limit.
+
+**Behaviour changes to disclose** (if these commits stay): a client with a nil `CheckRedirect` stops
+after 10 redirects; the factory's client is no longer modified.
+
+**#135** (decision 5, recommended bundle). Shallow-copy the factory's client (`c := *client`),
+install the guard on the copy and use the copy for the send, so the factory's value is never
+written. This also keeps the nil check above reliable for shared clients. `applyRedirectGuard`
+keeps its current form; the copy is made in `Send`, after a nil check.
+
+**Added to PR 1 at the maintainer's request** (`88aec2d`): redirects are followed only within the
+original origin (same host name, with the same scheme and port, or `http` to `https` on the default
+ports). Others are refused and not retried.
+
+### 3.3 PR 2 (#138), `transport/wrapper.go`
 
 ```go
-type Request struct {
-	// URL, Headers, Body unchanged.
-
-	// RetryOnlyIfUnsent restricts retries for requests that are not safe to
-	// repeat. When true, the Wrapper does not re-send after an ambiguous
-	// failure: it retries only if the connection could not be dialled or the
-	// response was HTTP 429, and never once a redirect has been followed.
-	// Any failure that cannot be classified is not retried. RetryPolicy
-	// still sets the attempt count and backoff. The zero value keeps the
-	// default behaviour: retry network errors, 429 and 5xx.
-	//
-	// Classification assumes that the ClientFactory's transport does not
-	// retry requests or follow redirects itself, and that it reports a *net.OpError with Op
-	// "dial" only before any byte of the request is sent.
-	RetryOnlyIfUnsent bool
-}
+// waitBeforeRetry blocks for the backoff delay that follows attempt, or until
+// ctx ends. It returns ctx.Err() if the context has ended.
+func (w *Wrapper) waitBeforeRetry(ctx context.Context, attempt int) error
 ```
 
-Additive: `RetryPolicy`, `Sender` and every other provider are unchanged. Only unkeyed
-`transport.Request{...}` literals would stop compiling. `providers/apprise` sets the field to
-`true`, unconditionally.
+- Return `ctx.Err()` immediately if already done.
+- Delay and jitter computation unchanged.
+- **Seam**: keep `sleep func(time.Duration)`, but `NewWrapper` leaves it nil. If set (tests), call it,
+  then return `ctx.Err()`. If nil (production), `time.NewTimer` with `defer timer.Stop()` and a
+  `select` on `ctx.Done()` and `timer.C`; return `ctx.Err()` after either case, since both can be
+  ready together. Existing `sleep` assignments keep working.
+- **Error**: `fmt.Errorf("outbound request cancelled: %w", ctx.Err())`. `errors.Is` then matches
+  `context.Canceled` or `context.DeadlineExceeded`. Wrapping these standard sentinels leaks nothing;
+  do not wrap `context.Cause`, which is caller-controlled text, or the transport error.
+- **Where it is returned**: when a wait is interrupted, and in the `doErr` branch whenever
+  `ctx.Err() != nil` (after PR 1's `resp != nil` check, before the retry decision), so cancellation
+  during the last attempt, or under `RetryOnlyIfUnsent`, matches the same way.
+- A response already received keeps its own result: 2xx stays success once the body has been read,
+  and a non-retried failure status stays `provider returned status N`.
+- `http.Client.Timeout` does not set `ctx.Err()` and behaves as before. A timeout while reading the
+  body already matches `context.DeadlineExceeded`, so do **not** document a match as meaning the
+  caller's context ended.
+- **Documentation requirement**: the `Send` doc comment and `docs/INTEGRATION.md` must say that a
+  context error does not mean the notification was not delivered.
 
-The guarantee is limited to the Wrapper: it no longer re-sends after an ambiguous failure. It is
-not a promise of single delivery (the transport, a proxy or the caller may still repeat a
-request).
+**Behaviour changes to disclose**
 
-#### Classification (unexported, `transport/retry.go`)
+- Errors caused by the context ending read `outbound request cancelled: ...`.
+- `errors.Is` now matches `context.Canceled` and `context.DeadlineExceeded` for them.
+- When a backoff is interrupted, the retryable status (429, 5xx) or transport reason is replaced by
+  the context error.
+- `Send` returns as soon as the context ends, without the remaining attempts.
 
-With `RetryOnlyIfUnsent` set, nothing is retried if `ctx.Err() != nil` or if a redirect was
-followed during the attempt. Otherwise:
+## 4. PR slicing
 
-- **Transport error**: retry only if `errors.As` finds a `*net.OpError` whose `Op == "dial"` (the
-  first `*net.OpError` in the chain) **and** no request headers were written during the attempt
-  (`net/http/httptrace`, `ClientTrace.WroteHeaders`).
-- **Response**: retry only on 429.
-
-Both facts are per-attempt `atomic.Bool` flags carried in the request context, never stored on the
-`Client` or the `Wrapper` (both may be shared between concurrent sends):
-
-- **wrote**: set by the `WroteHeaders` hook.
-- **redirected**: set by the `CheckRedirect` that `applyRedirectGuard` installs, on entry, before
-  any other check. It reads the flag from `req.Context()`, which `net/http` carries over to
-  redirect requests. This does not depend on the transport firing `httptrace` hooks, so a custom
-  `RoundTripper` stays fail-closed across POST-307 and POST-302-GET chains.
-
-`shouldRetry` stays as it is for the default path.
-
-| Situation | Retried with opt-in | Reason |
+| | PR 1 | PR 2 |
 |---|---|---|
-| Connection refused, DNS failure, unreachable | Yes | `OpError` `dial`, nothing sent |
-| `net.Dialer` timeout | Yes | `OpError` `dial` |
-| `http.Client.Timeout` expiring at any stage, dial included | No | `net/http` flattens the cause to text; unclassifiable |
-| Caller context cancelled or expired | No | `ctx.Err() != nil` check |
-| Any followed redirect (301, 302, 303, 307, 308), whatever fails next, including 429 | No | The first server received the request |
-| HTTP(S) proxy, any connect failure | No | `net/http` reports `Op == "proxyconnect"`; retries are lost, safely |
-| SOCKS proxy, any connect failure | No | `net/http` reports `Op` `"proxyconnect"` (unreachable proxy) or `"socks connect"` (handshake); same trade-off |
-| TLS handshake failure or timeout | No | Not a `dial` error. Nothing was sent, but it is rarely transient |
-| Reset, EOF, broken pipe, response timeout | No | May have reached the server |
-| 429 without a redirect | Yes | Comes from a proxy or rate limiter in front of the server (see R2) |
-| 5xx including 502, 503, 504; 424; other 4xx | No | A gateway error does not show that fan-out did not start |
-| Custom `RoundTripper`/dialer returning other error types | No | Fail closed. This includes a bare `*net.DNSError` not wrapped in an `OpError` |
+| Title | `fix(transport): stop reporting redirected sends as delivered` | `fix(transport): stop retry backoff when the context ends` |
+| Branch | `feat/redirect-method-guard` (exists) | `feat/backoff-context` (create later) |
+| Branched from | `feat/apprise-hardening` (now merged) | tip of PR 1's branch |
+| PR base | `development` | `development` |
+| Closes | #137 (and #135 if commit 5 stays) | #138 |
 
-A custom `RoundTripper` that does not fire `httptrace` hooks is classified by the `OpError` and
-redirect rules, hence the assumption documented on the field.
+- **Order**: PR 1, then PR 2, each merged without squashing.
+- **#136** is merged, so PR 1's dependency is met and its branch needs no rebase. Run `git fetch`
+  before creating `feat/backoff-context` or opening a PR.
+- **Dependency of PR 2 on PR 1**: not logical, only textual. Both edit the `doErr` branch in
+  `transport/wrapper.go`; stacking removes the conflict. If #138 is wanted first, it can be branched
+  from `origin/development`, with a small conflict left for PR 1.
+- **Open PR 1 against `development` now; open PR 2 after PR 1 merges.** `ci.yml`, `codeql.yml` and
+  `security-scan.yml` run `pull_request` only for bases `main`/`development` (CodeQL also
+  `nightly`), so a PR based on a feature branch gets no checks. Opening early against `development`
+  also works for PR 2 but shows PR 1's commits until it merges.
+- If a predecessor is squashed or rebased after all, run
+  `git rebase --onto origin/development <old-predecessor-tip> <branch>` before opening.
+- `docs/reports/qa_report.md` is rewritten by each PR; sequential merging avoids a conflict.
+- **Closing issues**: a PR merged into `development` does not auto-close (the default branch is
+  `main`). Put `Fixes #137` / `Fixes #138` in the commit message and rely on it reaching `main`, or
+  close by hand, as was done for #131 to #133.
+- **This spec** covers both issues. It travels in PR 1 (`dc20a02` plus a follow-up commit for this
+  revision) and reaches PR 2 through the stack. PR 2 does not rewrite it unless its design changes.
 
-#### Alternative: predicate on `RetryPolicy` (suggested in #133)
+## 5. Implementation plan and commit slicing
 
-For example `RetryPolicy.ShouldRetry func(*http.Response, error) bool`. More flexible, but
-`RetryPolicy` belongs to the `Wrapper`, which is usually shared by all providers. Every host would
-have to know about the problem, write the classification and build a second wrapper for Apprise,
-so the duplicate-delivery risk stays on by default. The request flag lets the provider, which knows
-its endpoint is not safe to repeat, set it. A predicate can be added later if a consumer needs one.
+Each commit builds and passes tests. Red tests are written and seen failing first, then committed
+with their fix so history stays bisectable.
 
-#### Caveats to rewrite (`BaseURL` doc comment, `docs/providers/apprise.md`)
+### PR 1
 
-- The Wrapper no longer re-sends an Apprise request after an ambiguous failure (timeout, 5xx and
-  so on).
-- A `ClientFactory` timeout long enough for the whole fan-out is **still required**: otherwise
-  `Send` returns an error although delivery may succeed, and a caller that re-sends it will
-  duplicate notifications.
-- Remove the advice to lower `MaxAttempts`.
+| # | Commit | Files | Gate |
+|---|---|---|---|
+| 1 | `docs: plan redirect and backoff cancellation fixes (#137, #138)` (`dc20a02`) and its revision | this file | none |
+| 2 | `fix(transport): treat 3xx responses as delivery failures` | `transport/wrapper.go`, `wrapper_test.go` | DoD |
+| 3 | `fix(transport): refuse redirects that drop the request body` (`Fixes #137`) | `transport/wrapper.go`, `retry.go`, tests, apprise and pinglet tests | DoD |
+| 4 | `fix(transport): restore the default redirect limit` (droppable) | `transport/wrapper.go`, `wrapper_test.go` | DoD |
+| 5 | `fix(transport): do not modify the ClientFactory's client` (`Fixes #135`, droppable) | `transport/wrapper.go`, `wrapper_test.go` | DoD, `go test -race` |
+| 6 | `docs: document redirect handling` | `README.md`, `SECURITY.md`, `docs/INTEGRATION.md` | docs-site strict build, run locally |
+| 7 | `docs: add QA report for redirect handling` | `docs/reports/qa_report.md` | QA |
 
-## 4. Implementation plan
+`docs.yml` runs only on pushes to `main`, so no PR check builds the docs site; run
+`bash docs-site/scripts/sync-docs.sh && (cd docs-site && zensical build --strict)` locally (both PRs).
+Dropping commit 4 or 5 also drops its mention in the docs and PR body.
 
-Each item is Red first, then Green, within its commit (section 6).
+Red tests (`transport/wrapper_test.go`):
 
-**#132** (`providers/apprise/apprise_test.go`):
+1. Hook returning `ErrUseLastResponse` with 302 and with 307: error containing the status, one attempt.
+2. 3xx without `Location`, and 304: error.
+3. Real server, 301/302/303 to a 200 handler, three attempts allowed: error naming the method change,
+   first handler hit once, target never hit, `Location` absent from the message. Under both policies.
+4. 307 then 302: rejected, one attempt.
+5. Caller hook that sets `req.Method = POST` on a 302: still rejected.
+6. `MaxAttempts: 3`, 302 and 307 to a target the validator rejects (`/x?token=a`): one request,
+   under both policies.
+7. `MaxAttempts: 3`, 302 and 307 with a caller hook that returns an error: one request, under both
+   policies.
+8. Controls (green already): 307 and 308 deliver method and body to the target;
+   `ErrUseLastResponse` is covered by test 1.
 
-1. `TestPayloadKeyAllowlist`: table over `urls`, `attach`, `attachment`, `attachments`, `tags`, an
-   unknown key, `URLS`, `Body` (alongside a valid `body`) and `urls: null`, in both modes. Expect the error and zero requests.
-2. `TestPayloadAllowedKeys`: all six allowed keys are sent unchanged.
-3. `TestConfigTagOverridesTemplateTag` (both modes) and
-   `TestTemplateTagPassesWhenConfigTagEmpty`.
-4. Error text contains the key and not the value.
+In 6 and 7 the default-policy cases are Red; `RetryOnlyIfUnsent` already makes one attempt.
 
-**#133, transport** (`transport/wrapper_test.go`):
+Droppable commits: (4) a 307 loop with a nil `CheckRedirect` and `MaxAttempts: 3` makes exactly 10
+requests (the handler stops redirecting after, say, 50 so a Red run terminates); (5) a factory
+returning one shared client, concurrent sends under `-race`, `CheckRedirect` still nil afterwards.
 
-5. Opt-in: a real refused connection, and a stub `OpError{Op: "dial"}`, use all attempts.
-6. Opt-in: 429 then 200 takes two attempts. Two tests with a `RoundTripper` stub that fires no
-   `httptrace` hooks: 307 then a dial `OpError` takes one attempt; 302 then 429 takes one
-   attempt.
-7. Opt-in: 500, 502, 503, 504, `OpError{Op: "read"}`, `proxyconnect`, a plain error, a client
-   timeout and a TLS failure each take one attempt.
-8. Opt-in: 307 to a closed port (`httptest`) takes one attempt. A dial error with a cancelled
-   context takes one attempt. Concurrent sends on one `Wrapper` are clean under `-race` (the
-   factory returns a new client per call, because `applyRedirectGuard` already mutates the client
-   it is given; that existing behaviour is out of scope).
-9. Zero value: existing tests pass unchanged (500 and timeouts still retry).
+Existing tests:
 
-**#133, apprise**:
+- apprise and pinglet cross-host tests: loop over 307 (and 308); add a 302 case asserting an error
+  and zero hits on the second host; fix the comments.
+- `TestRetryOnlyIfUnsentNeverRetriesAfterRedirect` "302 then 429": use 308, or the 429 stub is never
+  reached and the case stops testing anything.
+- The two `TestWrapperSendRejectsRedirectTarget...` tests still pass (validation runs first).
 
-10. Change `TestStatusBehaviorRetries`: persistent 500 takes one call; 429 then 200 still takes
-    two.
-11. Add: a dial error is retried through `Client.Send`; a response timeout is not.
+### PR 2
 
-**Hardening**: `go build ./...`, `go vet ./...`, `staticcheck ./...`,
-`scripts/test-coverage.sh`, and
-`bash docs-site/scripts/sync-docs.sh && (cd docs-site && zensical build --strict)`.
+| # | Commit | Files | Gate |
+|---|---|---|---|
+| 1 | `fix(transport): stop retry backoff when the context ends (#138)` (`Fixes #138`) | `transport/wrapper.go`, `wrapper_test.go` | DoD, `go test -race` |
+| 2 | `docs: document cancellation behaviour` | `README.md`, `docs/INTEGRATION.md` | docs-site strict build |
+| 3 | `docs: add QA report for cancellable backoff` | `docs/reports/qa_report.md` | QA |
 
-## 5. Acceptance criteria
+Red tests use hour-long delays, set `w.sleep = nil` explicitly (the real timer path; except test 4)
+and cancel from a seam or stub, never from a second goroutine on a timer. Each has a test-level
+guard so a regression fails instead of hanging.
 
-- [ ] No `"and not"` tag example remains outside `docs/plans/`.
-- [ ] In both modes, a rendered key outside the allowlist fails `Send` with no request made.
-- [ ] A non-empty `Config.Tag` cannot be overridden by a template.
-- [ ] Apprise makes one request on timeout or 5xx, and still retries dial failures and 429,
-      but nothing after a followed redirect.
-- [ ] Other providers' retry behaviour is unchanged.
-- [ ] Build, vet, staticcheck and tests pass; coverage is at least 85% in `transport` and
-      `providers/apprise`; new exported identifiers have doc comments; no Charon import
-      (`github.com/Wikid82/charon` or `github.com/StyxWorks/charon`).
+1. After a 503, `jitterNanos` calls `cancel()`: `errors.Is(err, context.Canceled)`, one request.
+2. `jitterNanos` blocks on `<-ctx.Done()` of a short-deadline context:
+   `errors.Is(err, context.DeadlineExceeded)`, one request.
+3. A stub `RoundTripper` cancels and returns an error, with `MaxAttempts: 1` and under
+   `RetryOnlyIfUnsent`: `errors.Is` matches.
+4. `sleep` seam calls `cancel()`: no further request.
+5. Context cancelled before `Send`, stub returns `req.Context().Err()`: the stub is called exactly
+   once and `errors.Is` matches.
+6. Controls (green already): a stub that cancels and returns 400 still reports status 400;
+   uncancelled retries behave as before.
 
-## 6. Commit slicing strategy
+Existing tests: `TestWaitBeforeRetryBasic`, `ClampedToMax` and `Defaults` gain a `context` argument.
+`sleep` assignments are unchanged.
 
-One PR, each commit building and passing on its own.
+## 6. Acceptance criteria (each PR)
 
-| # | Commit | Files | Depends on | Gate |
-|---|---|---|---|---|
-| 1 | `docs: correct Apprise tag expression syntax (#131)` | `providers/apprise/apprise.go` (comment), `docs/providers/apprise.md` | none | build, vet, docs-site build |
-| 2 | `fix(apprise): reject unexpected payload keys (#132)` | `providers/apprise/apprise.go`, `apprise_test.go`, `docs/providers/apprise.md` | none | full DoD |
-| 3 | `fix(transport): add Request.RetryOnlyIfUnsent` | `transport/wrapper.go`, `retry.go`, `wrapper_test.go`, `README.md` (retry section) | none | full DoD, `go test -race ./transport/...` |
-| 4 | `fix(apprise): do not retry requests that may have been delivered (#133)` | `providers/apprise/apprise.go`, `apprise_test.go`, `docs/providers/apprise.md`, `docs/INTEGRATION.md` (Apprise note) | 3 | full DoD |
+- `go build ./...`, `go vet ./...`, `staticcheck ./...` clean.
+- `go test ./...` passes; `transport` and touched providers at 85% or more
+  (`scripts/test-coverage.sh`); `go test -race ./transport/...` clean.
+- Doc comments updated; no exported signature change; no Charon import.
+- Docs-site strict build passes locally.
+- PR 1: no 3xx yields a nil error; a method-changing redirect with a parseable `Location` is sent exactly once and its target is
+  never contacted; no `CheckRedirect` failure is retried (an unparseable `Location` is not one, and
+  stays retried).
+- PR 2: `Send` returns promptly when the context ends, and `errors.Is` matches the context error.
+- PR body lists that PR's behaviour changes from section 3.
 
-`fix:` triggers a release (expected: 0.6.1); `docs:` does not, so commit 1 ships with the release cut by
-commits 2 to 4.
+**Risks**
 
-The messages of commits 2 and 4, and the PR body, must state each behaviour change:
+- PR 1 can turn previously "successful" sends into errors. Most were lost messages; post/redirect/get
+  endpoints are the exception.
+- Charon should read the release note before bumping: its default client now yields errors on 3xx.
 
-- Commit 2: rendered keys outside the allowlist (including a stateless `urls` override) now fail
-  `Send`; a non-empty `Config.Tag` now overrides a template `tag`.
-- Commit 4: Apprise no longer retries timeouts, 5xx, other ambiguous transport errors, or anything
-  after a redirect.
+## 7. Open decisions (maintainer)
 
-## 7. Maintainer decisions (all recommendations approved)
+| # | Decision | Recommendation |
+|---|---|---|
+| 1 | Treat every 3xx as failure, beyond #137's wording | Yes; without it Charon's default stays broken |
+| 2 | Allow 303 (or 302) for post/redirect/get endpoints | No; delivery cannot be confirmed |
+| 3 | Return the context error for cancellation during an attempt, beyond #138's wording | Yes, for consistency |
+| 4 | Restore the 10-redirect limit in PR 1 (commit 4) | Yes; a redirect loop floods the endpoint |
+| 5 | Bundle #135 into PR 1 (commit 5) | Yes; same lines, small, and it keeps the limit's nil check reliable |
 
-All but the last change behaviour and need explicit approval.
-
-- **D1**: Allowlist payload keys, erroring on others (recommended), or denylist only `urls` and the
-  attach aliases. Either breaks custom templates that render the rejected keys, including stateless
-  templates that override `urls`. Also: keep `template` allowed? Recommended yes, as the doc
-  comment already offers it (see R3); removing it breaks templates that use it.
-- **D2**: `Config.Tag` wins over a template `tag` (recommended), or keep template-wins.
-- **D3**: Apprise stops retrying 5xx, timeouts and other ambiguous failures, with no switch to
-  restore the old behaviour (recommended).
-- **D4**: Approve the exported field `transport.Request.RetryOnlyIfUnsent`.
-- **D5**: Add a `BREAKING CHANGE:` footer for D1 to D3? `release-please-config.json` sets neither
-  `bump-minor-pre-major` nor `bump-patch-for-minor-pre-major`, and the manifest is at `0.6.0`. Under
-  release-please's default, `fix:`/`feat:` without the footer release `0.7.0`, while the footer
-  releases **`1.0.0`**. Recommended: no footer, with the behaviour changes spelled out in the commit
-  messages. To mark them breaking without declaring 1.0, first set `bump-minor-pre-major: true`
-  (a separate `chore:` change).
-
-## 8. Risks
-
-- **R1**: Fewer retries mean some transient failures (proxy connect, 502 before the server was
-  reached) now surface to the caller. Accepted in favour of no duplicates.
-- **R2**: Upstream apprise-api defines a 429 status but never uses it, so a 429 comes from a proxy
-  or limiter in front of the server, which rejects before forwarding. Retrying is justified. A
-  component that returned 429 after forwarding would cause a duplicate.
-- **R3**: An allowed `template` object substitutes `${NAME}` placeholders in a saved configuration.
-  If a configuration puts placeholders in destination URLs, a template author can influence them.
-  Not covered here.
-- **R4**: The upstream findings reflect master on 2026-12-21. Older or newer servers may differ;
-  the allowlist is what protects against new fields.
+Decisions 4 and 5 are separate commits and can each be dropped without affecting the #137 fix. If
+#135 is dropped, the limit still holds on a shared client only through the chain of nested wrappers.
