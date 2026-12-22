@@ -81,8 +81,18 @@ provider still injects `urls` itself from `Config.URLs` in stateless mode, after
 `tag`. With `Config.Tag` empty, a rendered `tag` passes through, including `"all"`.
 
 `CustomTemplate` doc comment must state the allowlist, the `Config.Tag` precedence, and that
-`urls` and attachments cannot be set from a template. `template` stays allowed because the current
-doc comment offers it.
+`urls` and attachments cannot be set from a template. It must also say that when `Config.Tag` is
+empty, the template author chooses the audience.
+
+`template` stays allowed because the `CustomTemplate` doc comment offers it (maintainer decision,
+D1). Two existing statements say the feature is "not exposed" and are stale next to the allowlist:
+the `Config.Template` doc comment (`apprise.go`, about lines 135-139) and the caveat bullet in
+`docs/providers/apprise.md`. Commit 2 corrects both: the package never sets `template` itself, but
+a custom template may render it.
+
+Commit 2 also updates the `tag` precedence wording everywhere it appears: the `Config.Tag` doc
+comment, the `Tag` table row, the "`Tag` is sent in both modes" bullet and the `CustomTemplate`
+table row, each saying that with `Config.Tag` empty the template author chooses the audience.
 
 Alternative: deny only `urls`, `attach`, `attachment`, `attachments`. It breaks fewer templates but
 leaves `tags` (which bypasses the `tag` precedence rule) and every future alias open. Not
@@ -97,11 +107,16 @@ type Request struct {
 	// URL, Headers, Body unchanged.
 
 	// RetryOnlyIfUnsent restricts retries for requests that are not safe to
-	// repeat. When true, Send retries only if the request was certainly not
-	// sent (the connection could not be dialled) or the response was HTTP
-	// 429. Any failure that cannot be classified is not retried. RetryPolicy
+	// repeat. When true, the Wrapper does not re-send after an ambiguous
+	// failure: it retries only if the connection could not be dialled or the
+	// response was HTTP 429, and never once a redirect has been followed.
+	// Any failure that cannot be classified is not retried. RetryPolicy
 	// still sets the attempt count and backoff. The zero value keeps the
 	// default behaviour: retry network errors, 429 and 5xx.
+	//
+	// Classification assumes that the ClientFactory's transport does not
+	// retry requests itself, and that it reports a *net.OpError with Op
+	// "dial" only before any byte of the request is sent.
 	RetryOnlyIfUnsent bool
 }
 ```
@@ -110,15 +125,28 @@ Additive: `RetryPolicy`, `Sender` and every other provider are unchanged. Only u
 `transport.Request{...}` literals would stop compiling. `providers/apprise` sets the field to
 `true`, unconditionally.
 
+The guarantee is limited to the Wrapper: it no longer re-sends after an ambiguous failure. It is
+not a promise of single delivery (the transport, a proxy or the caller may still repeat a
+request).
+
 #### Classification (unexported, `transport/retry.go`)
 
-With `RetryOnlyIfUnsent` set:
+With `RetryOnlyIfUnsent` set, nothing is retried if `ctx.Err() != nil` or if a redirect was
+followed during the attempt. Otherwise:
 
 - **Transport error**: retry only if `errors.As` finds a `*net.OpError` whose `Op == "dial"` (the
-  first `*net.OpError` in the chain) **and** no request headers were written during the attempt.
-  The second condition is tracked per attempt with `net/http/httptrace`
-  (`ClientTrace.WroteHeaders` on the request context).
-- **Response**: retry only on 429, and only if `resp.Request` is nil or its method is POST.
+  first `*net.OpError` in the chain) **and** no request headers were written during the attempt
+  (`net/http/httptrace`, `ClientTrace.WroteHeaders`).
+- **Response**: retry only on 429.
+
+Both facts are per-attempt `atomic.Bool` flags carried in the request context, never stored on the
+`Client` or the `Wrapper` (both may be shared between concurrent sends):
+
+- **wrote**: set by the `WroteHeaders` hook.
+- **redirected**: set by the `CheckRedirect` that `applyRedirectGuard` installs, on entry, before
+  any other check. It reads the flag from `req.Context()`, which `net/http` carries over to
+  redirect requests. This does not depend on the transport firing `httptrace` hooks, so a custom
+  `RoundTripper` stays fail-closed across POST-307 and POST-302-GET chains.
 
 `shouldRetry` stays as it is for the default path.
 
@@ -128,16 +156,17 @@ With `RetryOnlyIfUnsent` set:
 | `net.Dialer` timeout | Yes | `OpError` `dial` |
 | `http.Client.Timeout` expiring at any stage, dial included | No | `net/http` flattens the cause to text; unclassifiable |
 | Caller context cancelled or expired | No | Raw context error |
-| 307/308 followed, then dial to the target fails | No | Headers already written to the first server |
+| Any followed redirect (301, 302, 303, 307, 308), whatever fails next, including 429 | No | The first server received the request |
 | HTTP(S) proxy, any connect failure | No | `net/http` reports `Op == "proxyconnect"`; retries are lost, safely |
+| SOCKS proxy, any connect failure | No | `net/http` reports `Op == "socks connect"`; same trade-off |
 | TLS handshake failure or timeout | No | Not a `dial` error. Nothing was sent, but it is rarely transient |
 | Reset, EOF, broken pipe, response timeout | No | May have reached the server |
-| 429 | Yes | Treated as rejected before processing (assumption, see R2) |
+| 429 without a redirect | Yes | Comes from a proxy or rate limiter in front of the server (see R2) |
 | 5xx including 502, 503, 504; 424; other 4xx | No | A gateway error does not show that fan-out did not start |
 | Custom `RoundTripper`/dialer returning other error types | No | Fail closed. This includes a bare `*net.DNSError` not wrapped in an `OpError` |
 
-A custom `RoundTripper` that does not fire `httptrace` hooks is classified by the `OpError` rule
-alone, so it must use `Op == "dial"` only for errors raised before sending.
+A custom `RoundTripper` that does not fire `httptrace` hooks is classified by the `OpError` and
+redirect rules, hence the assumption documented on the field.
 
 #### Alternative: predicate on `RetryPolicy` (suggested in #133)
 
@@ -149,8 +178,8 @@ its endpoint is not safe to repeat, set it. A predicate can be added later if a 
 
 #### Caveats to rewrite (`BaseURL` doc comment, `docs/providers/apprise.md`)
 
-- Apprise sends are no longer retried after a timeout or a 5xx, so duplicates from transport
-  retries no longer occur.
+- The Wrapper no longer re-sends an Apprise request after an ambiguous failure (timeout, 5xx and
+  so on).
 - A `ClientFactory` timeout long enough for the whole fan-out is **still required**: otherwise
   `Send` returns an error although delivery may succeed, and a caller that re-sends it will
   duplicate notifications.
@@ -163,7 +192,7 @@ Each item is Red first, then Green, within its commit (section 6).
 **#132** (`providers/apprise/apprise_test.go`):
 
 1. `TestPayloadKeyAllowlist`: table over `urls`, `attach`, `attachment`, `attachments`, `tags`, an
-   unknown key and `urls: null`, in both modes. Expect the error and zero requests.
+   unknown key, `URLS`, `Body` (alongside a valid `body`) and `urls: null`, in both modes. Expect the error and zero requests.
 2. `TestPayloadAllowedKeys`: all six allowed keys are sent unchanged.
 3. `TestConfigTagOverridesTemplateTag` (both modes) and
    `TestTemplateTagPassesWhenConfigTagEmpty`.
@@ -172,10 +201,15 @@ Each item is Red first, then Green, within its commit (section 6).
 **#133, transport** (`transport/wrapper_test.go`):
 
 5. Opt-in: a real refused connection, and a stub `OpError{Op: "dial"}`, use all attempts.
-6. Opt-in: 429 then 200 takes two attempts; 429 from a non-POST redirected request takes one.
+6. Opt-in: 429 then 200 takes two attempts. Two tests with a `RoundTripper` stub that fires no
+   `httptrace` hooks: 307 then a dial `OpError` takes one attempt; 302 then 429 takes one
+   attempt.
 7. Opt-in: 500, 502, 503, 504, `OpError{Op: "read"}`, `proxyconnect`, a plain error, a client
    timeout and a TLS failure each take one attempt.
-8. Opt-in: 307 to a closed port (`httptest`) takes one attempt.
+8. Opt-in: 307 to a closed port (`httptest`) takes one attempt. A dial error with a cancelled
+   context takes one attempt. Concurrent sends on one `Wrapper` are clean under `-race` (the
+   factory returns a new client per call, because `applyRedirectGuard` already mutates the client
+   it is given; that existing behaviour is out of scope).
 9. Zero value: existing tests pass unchanged (500 and timeouts still retry).
 
 **#133, apprise**:
@@ -207,11 +241,18 @@ One PR, each commit building and passing on its own.
 |---|---|---|---|---|
 | 1 | `docs: correct Apprise tag expression syntax (#131)` | `providers/apprise/apprise.go` (comment), `docs/providers/apprise.md` | none | build, vet, docs-site build |
 | 2 | `fix(apprise): reject unexpected payload keys (#132)` | `providers/apprise/apprise.go`, `apprise_test.go`, `docs/providers/apprise.md` | none | full DoD |
-| 3 | `feat(transport): add Request.RetryOnlyIfUnsent` | `transport/wrapper.go`, `retry.go`, `wrapper_test.go`, `README.md` (retry section) | none | full DoD |
+| 3 | `feat(transport): add Request.RetryOnlyIfUnsent` | `transport/wrapper.go`, `retry.go`, `wrapper_test.go`, `README.md` (retry section) | none | full DoD, `go test -race ./transport/...` |
 | 4 | `fix(apprise): do not retry requests that may have been delivered (#133)` | `providers/apprise/apprise.go`, `apprise_test.go`, `docs/providers/apprise.md`, `docs/INTEGRATION.md` (Apprise note) | 3 | full DoD |
 
 `fix:` and `feat:` trigger a release; `docs:` does not, so commit 1 ships with the release cut by
 commits 2 to 4.
+
+The messages of commits 2 and 4, and the PR body, must state each behaviour change:
+
+- Commit 2: rendered keys outside the allowlist (including a stateless `urls` override) now fail
+  `Send`; a non-empty `Config.Tag` now overrides a template `tag`.
+- Commit 4: Apprise no longer retries timeouts, 5xx, other ambiguous transport errors, or anything
+  after a redirect.
 
 ## 7. Open decisions for the maintainer
 
@@ -219,20 +260,26 @@ All but the last change behaviour and need explicit approval.
 
 - **D1**: Allowlist payload keys, erroring on others (recommended), or denylist only `urls` and the
   attach aliases. Either breaks custom templates that render the rejected keys, including stateless
-  templates that override `urls`.
+  templates that override `urls`. Also: keep `template` allowed? Recommended yes, as the doc
+  comment already offers it (see R3); removing it breaks templates that use it.
 - **D2**: `Config.Tag` wins over a template `tag` (recommended), or keep template-wins.
 - **D3**: Apprise stops retrying 5xx, timeouts and other ambiguous failures, with no switch to
   restore the old behaviour (recommended).
 - **D4**: Approve the exported field `transport.Request.RetryOnlyIfUnsent`.
-- **D5**: Release marking: plain `fix:`/`feat:` (recommended, as these are hardening fixes), or
-  flag D1 to D3 as breaking.
+- **D5**: Add a `BREAKING CHANGE:` footer for D1 to D3? `release-please-config.json` sets neither
+  `bump-minor-pre-major` nor `bump-patch-for-minor-pre-major`, and the manifest is at `0.6.0`. Under
+  release-please's default, `fix:`/`feat:` without the footer release `0.7.0`, while the footer
+  releases **`1.0.0`**. Recommended: no footer, with the behaviour changes spelled out in the commit
+  messages. To mark them breaking without declaring 1.0, first set `bump-minor-pre-major: true`
+  (a separate `chore:` change).
 
 ## 8. Risks
 
 - **R1**: Fewer retries mean some transient failures (proxy connect, 502 before the server was
   reached) now surface to the caller. Accepted in favour of no duplicates.
-- **R2**: The claim that a 429 means nothing was delivered is not verified against upstream. A
-  proxy or rate limiter normally rejects before processing.
+- **R2**: Upstream apprise-api defines a 429 status but never uses it, so a 429 comes from a proxy
+  or limiter in front of the server, which rejects before forwarding. Retrying is justified. A
+  component that returned 429 after forwarding would cause a duplicate.
 - **R3**: An allowed `template` object substitutes `${NAME}` placeholders in a saved configuration.
   If a configuration puts placeholders in destination URLs, a template author can influence them.
   Not covered here.
