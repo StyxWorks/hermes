@@ -7,6 +7,16 @@ via [GoReleaser](https://goreleaser.com/) on every tagged release.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.6.1](https://github.com/StyxWorks/hermes/compare/v0.6.0...v0.6.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **apprise:** do not retry requests that may have been delivered ([#133](https://github.com/StyxWorks/hermes/issues/133)) ([877fc6f](https://github.com/StyxWorks/hermes/commit/877fc6f98b856cb9dea07bacb379025d65cec808))
+* **apprise:** reject unexpected payload keys ([#132](https://github.com/StyxWorks/hermes/issues/132)) ([d2c42ee](https://github.com/StyxWorks/hermes/commit/d2c42ee26f711078a03de64b131834b2087fbde5))
+* **apprise:** reject unexpected payload keys and stop unsafe retries ([#136](https://github.com/StyxWorks/hermes/issues/136)) ([a5bb960](https://github.com/StyxWorks/hermes/commit/a5bb9600c62a9451a035e8555f9cb48c33fd678d))
+* **transport:** add Request.RetryOnlyIfUnsent ([3f152fd](https://github.com/StyxWorks/hermes/commit/3f152fd823099547ad92b787a95c0fe8c155180d))
+
 ## [0.6.0](https://github.com/StyxWorks/hermes/compare/v0.5.0...v0.6.0) (2026-12-21)
 
 
