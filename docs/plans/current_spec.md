@@ -2,7 +2,9 @@
 
 - **Source**: GitHub issues #131, #132, #133. No new provider, no new dependency, no new DI seam.
 - **Branch**: `feat/apprise-hardening`.
-- **Status**: supervisor approved. Needs maintainer approval (section 7) before implementation.
+- **Status**: approved by the maintainer on 2026-12-21, with every recommendation in section 7 and no
+  `BREAKING CHANGE` footer. The work is treated as a fix (Apprise is new in v0.6.0), so every
+  releasing commit uses `fix:`.
 
 ## 1. Introduction
 
@@ -241,10 +243,10 @@ One PR, each commit building and passing on its own.
 |---|---|---|---|---|
 | 1 | `docs: correct Apprise tag expression syntax (#131)` | `providers/apprise/apprise.go` (comment), `docs/providers/apprise.md` | none | build, vet, docs-site build |
 | 2 | `fix(apprise): reject unexpected payload keys (#132)` | `providers/apprise/apprise.go`, `apprise_test.go`, `docs/providers/apprise.md` | none | full DoD |
-| 3 | `feat(transport): add Request.RetryOnlyIfUnsent` | `transport/wrapper.go`, `retry.go`, `wrapper_test.go`, `README.md` (retry section) | none | full DoD, `go test -race ./transport/...` |
+| 3 | `fix(transport): add Request.RetryOnlyIfUnsent` | `transport/wrapper.go`, `retry.go`, `wrapper_test.go`, `README.md` (retry section) | none | full DoD, `go test -race ./transport/...` |
 | 4 | `fix(apprise): do not retry requests that may have been delivered (#133)` | `providers/apprise/apprise.go`, `apprise_test.go`, `docs/providers/apprise.md`, `docs/INTEGRATION.md` (Apprise note) | 3 | full DoD |
 
-`fix:` and `feat:` trigger a release; `docs:` does not, so commit 1 ships with the release cut by
+`fix:` triggers a release (expected: 0.6.1); `docs:` does not, so commit 1 ships with the release cut by
 commits 2 to 4.
 
 The messages of commits 2 and 4, and the PR body, must state each behaviour change:
@@ -254,7 +256,7 @@ The messages of commits 2 and 4, and the PR body, must state each behaviour chan
 - Commit 4: Apprise no longer retries timeouts, 5xx, other ambiguous transport errors, or anything
   after a redirect.
 
-## 7. Open decisions for the maintainer
+## 7. Maintainer decisions (all recommendations approved)
 
 All but the last change behaviour and need explicit approval.
 
