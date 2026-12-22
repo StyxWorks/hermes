@@ -1,7 +1,7 @@
-# QA / Security Report: redirect handling (#137, #135, redirect limit)
+# QA / Security Report: redirect handling (#137, #135, redirect limit, same origin)
 
-- **Date**: 2026-12-21
-- **Scope**: `git diff origin/development...HEAD` on `feat/redirect-method-guard` (HEAD `c51c50d`):
+- **Date**: 2026-12-22
+- **Scope**: `git diff origin/development...HEAD` on `feat/redirect-method-guard` (HEAD `cbe4663`):
   `transport/{wrapper,retry}.go`, tests (`transport`, `providers/apprise`, `providers/pinglet`) and
   docs. #138 is out of scope.
 - **Reference**: `docs/plans/current_spec.md`, PR 1.
@@ -16,7 +16,7 @@ All test runs were memory-capped (8 GB, no swap) with a 60s test timeout.
 | `gofmt -l .` | PASS (empty) |
 | `go build ./...`, `go vet ./...`, `staticcheck ./...` | PASS |
 | `go test -count=1 ./...` and with `-race` | PASS |
-| `scripts/test-coverage.sh` (minimum 85%) | PASS: total 95.0%, `transport` 94.4%, `apprise` 99.0%, `pinglet` 98.8% |
+| `scripts/test-coverage.sh` (minimum 85%) | PASS: total 95.1%, `transport` 94.9%, `apprise` 99.0%, `pinglet` 98.8% |
 | Docs-site sync and `zensical build --strict` | PASS |
 | Charon import grep (`*.go`, `go.mod`, `go.sum`) | PASS (no hits) |
 | Semgrep 1.190.0 (`p/golang`, `p/secrets`, `docs-site` excluded) | PASS: no findings |
@@ -39,20 +39,18 @@ All test runs were memory-capped (8 GB, no swap) with a 60s test timeout.
 status that caused the hop. Any final status of 300 or above is an error. Every `CheckRedirect`
 failure ends after one attempt. Each target is still re-validated, and `validateDestination` and
 `DefaultURLValidator` are unchanged. A client with a nil `CheckRedirect` stops at 10 requests. The
-factory's client is no longer written to.
+factory's client is no longer written to. Redirects are restricted to the same origin, as documented.
 
 **Secrets.** The new error strings are fixed text plus a status code. `Location` is not included.
 The change adds no logging.
 
-**Tests.** Five mutants on a scratch copy were all detected: status check back to `>= 400`,
-redirect limit removed, 302 allowed, only the method-change error treated as final, and the client
-copy removed (detected by `-race`).
+**Tests.** Mutants on a scratch copy were all detected: five of the status, limit, retry and client
+copy rules, and eight of the same-origin rule. A 30s fuzz run of the origin comparison and probes
+against it found no failure.
 
 ## 3. Findings
 
-No CRITICAL or HIGH findings.
-
-One pre-existing item is left out of this public report and was passed to the maintainer.
+No CRITICAL, HIGH or MEDIUM findings.
 
 ### LOW-1: a rejected redirect reports a misleading reason
 
