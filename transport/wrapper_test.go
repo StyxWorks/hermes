@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -2016,5 +2017,65 @@ func TestWrapperSendReportsRejectedRedirectAfterCancel(t *testing.T) {
 	}
 	if requests != 1 {
 		t.Errorf("requests = %d, want 1", requests)
+	}
+}
+
+// A large attempt number must not overflow the shift and skip the clamp.
+func TestWaitBeforeRetryLargeAttemptSaturates(t *testing.T) {
+	w := newTestWrapper()
+	var slept time.Duration
+	w.sleep = func(d time.Duration) { slept = d }
+	w.jitterNanos = func(int64) int64 { return 0 }
+	w.retryPolicy.BaseDelay = 200 * time.Millisecond
+	w.retryPolicy.MaxDelay = 2 * time.Second
+
+	for _, attempt := range []int{37, 60, 100} {
+		slept = -1
+		if err := w.waitBeforeRetry(context.Background(), attempt); err != nil {
+			t.Fatal(err)
+		}
+		if slept != 2*time.Second {
+			t.Errorf("attempt %d: delay = %v, want 2s", attempt, slept)
+		}
+	}
+}
+
+func TestWaitBeforeRetryZeroDelays(t *testing.T) {
+	cases := map[string]RetryPolicy{
+		"zero base": {BaseDelay: 0, MaxDelay: time.Second},
+		"zero max":  {BaseDelay: time.Second, MaxDelay: 0},
+		"both zero": {},
+	}
+	for name, policy := range cases {
+		for _, attempt := range []int{1, 37, 100} {
+			w := newTestWrapper()
+			slept := time.Duration(-1)
+			w.sleep = func(d time.Duration) { slept = d }
+			w.jitterNanos = func(int64) int64 { return 0 }
+			w.retryPolicy = policy
+
+			if err := w.waitBeforeRetry(context.Background(), attempt); err != nil {
+				t.Fatal(err)
+			}
+			if slept != 0 {
+				t.Errorf("%s attempt %d: delay = %v, want 0", name, attempt, slept)
+			}
+		}
+	}
+}
+
+func TestWaitBeforeRetryJitterDoesNotOverflow(t *testing.T) {
+	w := newTestWrapper()
+	var slept time.Duration
+	w.sleep = func(d time.Duration) { slept = d }
+	w.jitterNanos = func(n int64) int64 { return n - 1 }
+	w.retryPolicy.BaseDelay = time.Second
+	w.retryPolicy.MaxDelay = math.MaxInt64
+
+	if err := w.waitBeforeRetry(context.Background(), 100); err != nil {
+		t.Fatal(err)
+	}
+	if slept != math.MaxInt64 {
+		t.Errorf("delay = %v, want the maximum duration", slept)
 	}
 }
