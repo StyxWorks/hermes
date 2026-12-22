@@ -159,7 +159,7 @@ Both facts are per-attempt `atomic.Bool` flags carried in the request context, n
 | Caller context cancelled or expired | No | `ctx.Err() != nil` check |
 | Any followed redirect (301, 302, 303, 307, 308), whatever fails next, including 429 | No | The first server received the request |
 | HTTP(S) proxy, any connect failure | No | `net/http` reports `Op == "proxyconnect"`; retries are lost, safely |
-| SOCKS proxy, any connect failure | No | `net/http` reports `Op == "socks connect"`; same trade-off |
+| SOCKS proxy, any connect failure | No | `net/http` reports `Op` `"proxyconnect"` (unreachable proxy) or `"socks connect"` (handshake); same trade-off |
 | TLS handshake failure or timeout | No | Not a `dial` error. Nothing was sent, but it is rarely transient |
 | Reset, EOF, broken pipe, response timeout | No | May have reached the server |
 | 429 without a redirect | Yes | Comes from a proxy or rate limiter in front of the server (see R2) |
