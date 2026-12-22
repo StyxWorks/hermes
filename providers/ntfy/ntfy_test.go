@@ -386,6 +386,130 @@ func TestClientSendForwardsAllowedFields(t *testing.T) {
 	assertBody(t, rt, allFieldsSent())
 }
 
+func TestClientSendDropsOverlongLinks(t *testing.T) {
+	const prefix = "https://h/"
+	link := func(n int) string { return prefix + strings.Repeat("a", n-len(prefix)) }
+
+	for _, field := range []string{"click", "icon"} {
+		for name, tc := range map[string]struct {
+			size int
+			kept bool
+		}{
+			"at limit":   {4096, true},
+			"over limit": {4097, false},
+		} {
+			t.Run(field+" "+name, func(t *testing.T) {
+				fields := allFields()
+				fields[field] = link(tc.size)
+				rt := mustSend(t, customConfig(validURL, literalTemplate(t, fields)), notify.Message{})
+
+				want := allFieldsSent()
+				if tc.kept {
+					want[field] = link(tc.size)
+				} else {
+					delete(want, field)
+				}
+				assertBody(t, rt, want)
+			})
+		}
+	}
+}
+
+// configuredQueries maps a configured query to the query that is sent. The
+// message, template and filename parameters ntfy reads act on the request body,
+// so they are always removed. With templating on, so is every parameter whose
+// value holds a placeholder.
+var configuredQueries = map[string]string{
+	"message=cfg":                   "",
+	"message":                       "",
+	"m=cfg&delay=1h":                "delay=1h",
+	"delay=1h&x-message=cfg":        "delay=1h",
+	"%6D=cfg&mess%61ge=cfg&x=1":     "x=1",
+	"x%2Dmessage=cfg":               "",
+	"b=2&message=x&a=%2F+%20&m=y&c": "b=2&a=%2F+%20&c",
+	"message=a&&delay=1h&":          "delay=1h",
+	"template=yes&title={{.title}}&message={{.message}}": "",
+	"x-template=1&delay=1h":                              "delay=1h",
+	"tpl=github":                                         "",
+	"template=no&%74pl=yes":                              "",
+	"template":                                           "",
+	"filename=f.txt":                                     "",
+	"x-filename=a&file=b&f=c&delay=1h&fil%65=d":          "delay=1h",
+	// Templating on: placeholders can no longer be filled in.
+	"template=yes&priority={{if%20.title}}5{{end}}&delay=1h": "delay=1h",
+	"priority=%7B%7B.p%7D%7D&delay=1h&tpl=1":                 "delay=1h",
+	"x-template=github&title=a+{{.x}}&tags=w&icon={{.i}}":    "tags=w",
+	"template=yes&title=%7Bx%7D&tags=%7B%20%7B":              "title=%7Bx%7D&tags=%7B%20%7B",
+	// Templating off: braces stay as written.
+	"title={{.title}}&priority={{.p}}": "title={{.title}}&priority={{.p}}",
+	"template=&title={{.title}}":       "title={{.title}}",
+	"template=+&title={{.title}}":      "title={{.title}}",
+	"Template=yes&title={{.title}}":    "Template=yes&title={{.title}}",
+	// ntfy does not read these, so they stay as written.
+	"Template=1&TPL=2&X-Template=3&templates=4": "Template=1&TPL=2&X-Template=3&templates=4",
+	"Filename=1&F=2&files=3":                    "Filename=1&F=2&files=3",
+	"Message=1&M=2&X-Message=3&msg=4":           "Message=1&M=2&X-Message=3&msg=4",
+	"title=message&&x=m&%zz=1":                  "title=message&&x=m&%zz=1",
+}
+
+func withQuery(rawURL, query string) string {
+	if query == "" {
+		return rawURL
+	}
+	return rawURL + "?" + query
+}
+
+func TestClientSendRemovesConfiguredParamsFromJSONPublish(t *testing.T) {
+	for configured, want := range configuredQueries {
+		t.Run(configured, func(t *testing.T) {
+			rt := mustSend(t, Config{URL: validURL + "?" + configured}, notify.Message{Body: "m"})
+			assertURL(t, rt, withQuery("https://ntfy.sh/", want))
+		})
+	}
+}
+
+func TestClientSendRemovesConfiguredParamsFromPlainPublish(t *testing.T) {
+	message := strings.Repeat("a", 5000)
+	for configured, want := range configuredQueries {
+		t.Run(configured, func(t *testing.T) {
+			rt := mustSend(t, Config{URL: validURL + "?" + configured}, notify.Message{Body: message})
+			assertURL(t, rt, withQuery(validURL, want))
+		})
+	}
+
+	// With generated parameters, nothing is left dangling after them.
+	rt := mustSend(t, Config{URL: validURL + "?message=cfg"}, notify.Message{Title: "T", Body: message})
+	assertURL(t, rt, validURL+"?x-title=T")
+}
+
+// An inline-template URL was a way to get a title and message out of the raw
+// JSON that used to be published to the topic URL.
+func TestClientSendTemplateWorkaroundURL(t *testing.T) {
+	const workaround = validURL + "?template=yes&title={{.title}}&message={{.message}}" +
+		"&priority={{if%20.title}}5{{end}}"
+
+	for name, title := range map[string]string{"title": "T", "no title": ""} {
+		t.Run(name, func(t *testing.T) {
+			rt := mustSend(t, Config{URL: workaround}, notify.Message{Title: title, Body: "m"})
+			assertURL(t, rt, "https://ntfy.sh/")
+			want := map[string]any{"topic": "my-topic", "message": "m"}
+			wantPlain := validURL
+			if title != "" {
+				want["title"] = title
+				wantPlain += "?x-title=" + title
+			}
+			assertBody(t, rt, want)
+
+			message := strings.Repeat("a", 5000)
+			rt = mustSend(t, Config{URL: workaround}, notify.Message{Title: title, Body: message})
+			assertURL(t, rt, wantPlain)
+			if string(rt.lastBody) != message {
+				t.Error("body is not the rendered message")
+			}
+		})
+	}
+}
+
 func TestClientSendForwardsPriorityBounds(t *testing.T) {
 	for name, priority := range map[string]int{"lowest": 1, "highest": 5} {
 		t.Run(name, func(t *testing.T) {

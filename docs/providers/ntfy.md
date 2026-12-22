@@ -43,7 +43,13 @@ sender, err := notify.New("ntfy", map[string]any{
 ## Publish URL
 
 `Send` POSTs JSON to `URL` with the topic segment removed, and puts the topic in the body. A query
-string is kept.
+string is kept, except for parameters that no longer work, which are removed so that the rendered
+message is the one sent:
+
+1. Always: the message (`message`, `m`, `x-message`), template (`template`, `tpl`, `x-template`) and
+   filename (`filename`, `file`, `f`, `x-filename`) parameters.
+2. If the query turns ntfy templating on (a non-empty template parameter): every other parameter
+   whose value contains `{{`.
 
 | Configured `URL` | JSON is POSTed to | Topic |
 |---|---|---|
@@ -70,8 +76,8 @@ Only the fields below are sent. Every other key a template renders (including `t
 | `title` | A string, up to 1024 bytes. | A longer title is cut; a non-string is dropped. |
 | `priority` | An integer from 1 to 5. | Dropped. |
 | `tags` | A list of strings, up to 512 bytes in total. | Non-string and empty elements are removed. The first tag that takes the total past 512 bytes, and every tag after it, is dropped. A non-list is dropped. |
-| `click` | A string. | Dropped. |
-| `icon` | A URL starting with `http://` or `https://` (lowercase). | Dropped. |
+| `click` | A string, up to 4096 bytes. | Dropped. |
+| `icon` | A URL starting with `http://` or `https://` (lowercase), up to 4096 bytes. | Dropped. |
 | `markdown` | A boolean. | Dropped. |
 
 Dropping or cutting an optional field is silent: `Send` still succeeds. To show values from
@@ -99,7 +105,8 @@ they take precedence.
 - A topic on the public `ntfy.sh` service with no `Token` is, by ntfy's own design, readable and
   writable by anyone who knows its name — don't treat the topic name alone as access control.
 - A query string on `URL` can set ntfy options that templates cannot, such as `?delay=` or
-  `?email=`. The `Wrapper` rejects `?auth=`; use `Token`.
+  `?email=`. The `Wrapper` rejects `?auth=`; use `Token`. Some parameters are ignored (see
+  [Publish URL](#publish-url)).
 - A reverse proxy serving ntfy under a sub-path must accept the `POST` on `/push/` itself. A `301`
   redirect is not followed; see [Redirects](../INTEGRATION.md#redirects).
 - A self-hosted ntfy server is commonly on a private network or plain HTTP; use
@@ -122,4 +129,7 @@ following:
 - Only the [template fields](#template-fields) above are sent. If you use `"detailed"` with your own
   `Message.Data`, those values are no longer shown.
 - `message` must be a string or `null`. A number, boolean, object or list now fails the send.
+- Message, template and filename parameters in `URL` (such as `?message=`, `?template=yes` or
+  `?filename=`) are now ignored, and with templating on, so is any parameter containing `{{`. See
+  [Publish URL](#publish-url).
 - An optional field with the wrong type or value is dropped or cut, and the rest is sent.

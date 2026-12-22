@@ -49,8 +49,9 @@ type Config struct {
 	// names none), "title", "priority" (1 to 5), "tags" (a list of strings),
 	// "click", "icon" (an http:// or https:// URL) and "markdown" are sent;
 	// every other key is dropped. An optional value of the wrong type or out
-	// of range is dropped too, a title is cut to 1024 bytes, and tags past
-	// 512 bytes in total are dropped.
+	// of range is dropped too, as is a "click" or "icon" over 4096 bytes; a
+	// title is cut to 1024 bytes, and tags past 512 bytes in total are
+	// dropped.
 	CustomTemplate string
 }
 
@@ -75,6 +76,13 @@ func New(cfg Config, w *transport.Wrapper) *Client {
 // the message is over 4096 bytes, or the JSON over 8192 bytes, it POSTs the
 // message as plain text to the topic URL instead, with the other fields as
 // query parameters, so they can appear in server or proxy access logs.
+//
+// Some query parameters of Config.URL are removed, so that the rendered message
+// is the one sent. The message, template and filename parameters are always
+// removed: "message", "m", "x-message", "template", "tpl", "x-template",
+// "filename", "file", "f" and "x-filename". If the URL turns ntfy templating on
+// (a non-empty template parameter), so is every other parameter whose value
+// contains "{{". The rest are kept as written.
 func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 	rawURL := strings.TrimSpace(c.cfg.URL)
 	if rawURL == "" {
@@ -85,6 +93,7 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 	if err != nil {
 		return err
 	}
+	server.RawQuery = dropIgnoredParams(server.RawQuery)
 
 	tmplStr := render.SelectTemplate(c.cfg.Template, c.cfg.CustomTemplate, render.MinimalTemplate, render.DetailedTemplate)
 	rendered, err := render.Render(tmplStr, render.TemplateData(msg))
@@ -138,6 +147,10 @@ const (
 	maxTagsBytes        = 512
 )
 
+// maxLinkBytes is the longest click or icon forwarded. ntfy sets no limit, but
+// a plain-text publish carries both in the URL, which a server can refuse.
+const maxLinkBytes = 4096
+
 var (
 	// topicPattern is the server's rule for topic names.
 	topicPattern = regexp.MustCompile(`^[-_A-Za-z0-9]{1,64}$`)
@@ -189,6 +202,52 @@ func topicEndpoint(server *url.URL, topic string) *url.URL {
 	return &endpoint
 }
 
+// The query parameters, by the names ntfy reads, that act on the request body.
+// ntfy matches them in lower case only.
+var (
+	templateParams = []string{"x-template", "template", "tpl"}
+	bodyParams     = []string{"x-message", "message", "m", "x-filename", "filename", "file", "f"}
+)
+
+// dropIgnoredParams returns rawQuery without the parameters that no longer work
+// now that the body is not the rendered template: the message, template and
+// filename parameters, and, if rawQuery turns templating on, those holding a
+// placeholder. The other parameters are kept as written.
+func dropIgnoredParams(rawQuery string) string {
+	params := strings.Split(rawQuery, "&")
+	templating := slices.ContainsFunc(params, func(param string) bool {
+		name, value := decodeParam(param)
+		return slices.Contains(templateParams, name) && strings.TrimSpace(value) != ""
+	})
+
+	kept := make([]string, 0, len(params))
+	dropped := false
+	for _, param := range params {
+		name, value := decodeParam(param)
+		switch {
+		case slices.Contains(templateParams, name), slices.Contains(bodyParams, name),
+			templating && strings.Contains(value, "{{"):
+			dropped = true
+		case param != "":
+			kept = append(kept, param)
+		}
+	}
+	if !dropped {
+		return rawQuery
+	}
+	return strings.Join(kept, "&")
+}
+
+// decodeParam splits a query parameter into its decoded name and value. A part
+// that does not decode is "", as ntfy ignores such a parameter.
+func decodeParam(param string) (name, value string) {
+	key, raw, _ := strings.Cut(param, "=")
+	// QueryUnescape returns "" with its error.
+	name, _ = url.QueryUnescape(key)
+	value, _ = url.QueryUnescape(raw)
+	return name, value
+}
+
 // publishPayload holds the ntfy publish fields this provider forwards.
 type publishPayload struct {
 	Topic    string   `json:"topic"`
@@ -232,8 +291,11 @@ func buildPayload(rendered string) (publishPayload, error) {
 	}
 	p.Tags = limitTags(p.Tags)
 	p.Title = cutString(p.Title, maxTitleBytes)
+	if len(p.Click) > maxLinkBytes {
+		p.Click = ""
+	}
 	p.Icon = strings.TrimSpace(p.Icon)
-	if !iconPattern.MatchString(p.Icon) {
+	if !iconPattern.MatchString(p.Icon) || len(p.Icon) > maxLinkBytes {
 		p.Icon = ""
 	}
 	return p, nil
