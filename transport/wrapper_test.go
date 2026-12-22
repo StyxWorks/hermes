@@ -1507,6 +1507,13 @@ func TestWrapperSendFollowsOnlySameOriginRedirects(t *testing.T) {
 		{"http://example.com:8080/a", "https://example.com/a", false},
 		{"http://example.com:8080/a", "https://example.com:8080/a", false},
 		{"http://example.com/a", "https://other.test/a", false},
+		{"https://example.com:80/a", "http://example.com:443/a", false},
+
+		// Unicode case folding must not equate different host names.
+		{"https://slack.test/a", "https://\u017flack.test/a", false},
+		{"https://kube.test/a", "https://\u212aube.test/a", false},
+		{"https://βόλος.test/a", "https://βόλοσ.test/a", false},
+		{"https://βόλος.test/a", "https://βόλος.test/b", true},
 	}
 	for _, tc := range cases {
 		for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
@@ -1595,6 +1602,51 @@ func TestWrapperSendReportsMethodChangeBeforeOrigin(t *testing.T) {
 	_, err := sendToServer(first.URL, nil, false)
 
 	assertMethodChangeRefused(t, err, http.StatusFound)
+	if n := len(second.requests("/target")); n != 0 {
+		t.Errorf("second server hit %d times, want 0", n)
+	}
+}
+
+// Each hop is compared with the one before it, so an upgrade to https cannot
+// be undone by a later hop back to the original http URL.
+func TestWrapperSendRefusesDowngradeAfterUpgrade(t *testing.T) {
+	for _, onlyIfUnsent := range []bool{false, true} {
+		requests := 0
+		rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			requests++
+			switch requests {
+			case 1:
+				return statusResponse(req, http.StatusTemporaryRedirect, "https://example.com/a"), nil
+			case 2:
+				return statusResponse(req, http.StatusPermanentRedirect, "http://example.com/a"), nil
+			}
+			return statusResponse(req, http.StatusOK, ""), nil
+		})
+
+		_, _, err := sendCounted(context.Background(), rt, "http://example.com/a", onlyIfUnsent)
+
+		assertCrossOriginRefused(t, err, http.StatusPermanentRedirect)
+		if requests != 2 {
+			t.Errorf("onlyIfUnsent=%v: requests = %d, want 2", onlyIfUnsent, requests)
+		}
+	}
+}
+
+func TestWrapperSendRefusesHostRewrittenByHook(t *testing.T) {
+	second := newRedirectServer(t, nil)
+	first := newRedirectServer(t, map[string]hop{"/": {http.StatusTemporaryRedirect, "/next"}})
+	other, err := neturl.Parse(strings.Replace(second.URL, "127.0.0.1", "localhost", 1) + "/target")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rewrite := func(req *http.Request, _ []*http.Request) error {
+		req.URL, req.Host = other, ""
+		return nil
+	}
+
+	_, err = sendToServer(first.URL, rewrite, false)
+
+	assertCrossOriginRefused(t, err, http.StatusTemporaryRedirect)
 	if n := len(second.requests("/target")); n != 0 {
 		t.Errorf("second server hit %d times, want 0", n)
 	}

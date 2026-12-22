@@ -16,6 +16,7 @@ import (
 	neturl "net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // MaxRequestBodyBytes is the maximum outbound request payload size accepted
@@ -118,8 +119,8 @@ func WithAllowHTTP(allow bool) Option {
 // value; it is passed through to ClientFactory, whose *http.Client is
 // expected to implement the limit in its CheckRedirect. A client with a nil
 // CheckRedirect stops after 10 redirects, as net/http does. 301, 302 and 303
-// redirects, and redirects that leave the original origin, are never
-// followed, whatever the limit.
+// redirects, and redirects that leave the current origin, are never followed,
+// whatever the limit.
 func WithMaxRedirects(n int) Option {
 	return func(c *wrapperConfig) { c.maxRedirects = n }
 }
@@ -184,8 +185,9 @@ func NewWrapper(opts ...Option) *Wrapper {
 // sizes.
 //
 // Redirects are followed only for 307 and 308, which keep the method and
-// body, and only within the origin of req.URL: the same host name, with the
-// same scheme and port, or an upgrade from http to https on the default ports.
+// body, and only if each hop stays in the origin of the one before it: the
+// same host name, ignoring ASCII case only, with the same scheme and port, or
+// an upgrade from http to https on the default ports.
 // A redirect that is refused, whether because it is a 301, 302 or 303, leaves
 // the origin, fails destination validation or is rejected by the client's
 // CheckRedirect, is not retried. A nil error means the final response status
@@ -354,7 +356,7 @@ const defaultMaxRedirects = 10
 // applyRedirectGuard wraps client's CheckRedirect (preserving any existing
 // policy) so every redirect target is re-validated through the same
 // destination checks as the initial request. Redirects that would drop the
-// request body, or that leave the origin of the first request, are refused.
+// request body, or that leave the origin of the previous request, are refused.
 func (w *Wrapper) applyRedirectGuard(client *http.Client) {
 	if client == nil {
 		return
@@ -390,8 +392,9 @@ func (w *Wrapper) applyRedirectGuard(client *http.Client) {
 			}
 		}
 
-		// Compare with the first request rather than the previous hop.
-		if len(via) > 0 && !sameOrigin(via[0].URL, req.URL) {
+		// Compare with the previous hop, so that an upgrade to https cannot
+		// be undone later in the chain.
+		if len(via) > 0 && !sameOrigin(via[len(via)-1].URL, req.URL) {
 			return errCrossOriginRedirect
 		}
 		return nil
@@ -402,7 +405,10 @@ func (w *Wrapper) applyRedirectGuard(client *http.Client) {
 // same server: an equal host name, and either an equal scheme and port or an
 // upgrade from http to https on the default ports.
 func sameOrigin(origin, target *neturl.URL) bool {
-	if !strings.EqualFold(origin.Hostname(), target.Hostname()) {
+	// strings.EqualFold also folds Unicode, which would equate different host
+	// names, so case is ignored only when both are ASCII.
+	o, t := origin.Hostname(), target.Hostname()
+	if o != t && !(isASCII(o) && isASCII(t) && strings.EqualFold(o, t)) {
 		return false
 	}
 	from, to := effectivePort(origin), effectivePort(target)
@@ -411,6 +417,16 @@ func sameOrigin(origin, target *neturl.URL) bool {
 	}
 	return strings.EqualFold(origin.Scheme, "http") && strings.EqualFold(target.Scheme, "https") &&
 		from == "80" && to == "443"
+}
+
+// isASCII reports whether s contains only ASCII bytes.
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
 
 // effectivePort returns u's port, or the default port of its scheme.
