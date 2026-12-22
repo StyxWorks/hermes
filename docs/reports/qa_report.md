@@ -1,9 +1,10 @@
-# QA / Security Report: cancellable retry backoff (#138)
+# QA / Security Report: context-aware destination validation (#151) and transport follow-ups
 
 - **Date**: 2026-12-22
-- **Scope**: `git diff origin/development...HEAD` on `feat/backoff-context` (HEAD `112e2e1`):
-  `transport/wrapper.go`, `transport/wrapper_test.go`, `README.md`, `docs/INTEGRATION.md`.
-- **Reference**: `docs/plans/current_spec.md`, section 3.3 and section 5, PR 2.
+- **Scope**: `git diff origin/development...HEAD` on `feat/context-url-validator` (HEAD `640f407`).
+  This covers #151 and the stacked `fix/transport-followups` work (PR #153: fixed redirect reason,
+  backoff overflow, test script timeout), which had no separate QA pass.
+- **Reference**: `docs/plans/current_spec.md`.
 - **Verdict: PASS. No blocking findings.** No code was changed by this pass.
 
 ## 1. Gates
@@ -15,72 +16,76 @@ All `go test` and coverage runs were memory-capped (8 GB, no swap) with a test t
 | `gofmt -l .` | PASS (empty) |
 | `go build ./...`, `go vet ./...`, `staticcheck ./...` | PASS |
 | `go test -count=1 ./...` and with `-race` | PASS |
-| `go test -race -count=20 ./transport/` | PASS |
-| `scripts/test-coverage.sh` (minimum 85%) | PASS: total 95.1%, `transport` 95.1% |
-| Docs-site sync and `zensical build --strict` | PASS |
+| `go test -race -count=20 -shuffle=on ./transport/` | PASS |
+| `scripts/test-coverage.sh` (minimum 85%) | PASS: total 95.4%, `transport` 96.1%, lowest package 87.1% |
+| Docs-site sync and `zensical build --strict` (scratch copy) | PASS |
 | Charon import grep (`*.go`, `go.mod`, `go.sum`) | PASS (no hits) |
 | Semgrep 1.190.0 (`p/golang`, `p/secrets`, `docs-site` excluded) | PASS: no findings |
-| Grype (`dir:.`, `docs-site/.venv` excluded) | PASS: no vulnerabilities |
+| Grype 0.124.0 (`dir:.`, `docs-site/.venv` excluded) | PASS: no vulnerabilities |
 | govulncheck v1.11.0, source mode | **No verdict locally** |
 | govulncheck v1.11.0, binary mode | PASS, on a scratch binary importing `providers/all` and `transport` |
 | Trivy | Not run locally |
-| CodeQL | Not run (GitHub Actions only) |
 
 - **govulncheck** source mode fails while loading the Go 1.27.5 standard library ("requires go1.27
-  or later"), also when the tool is built with Go 1.27.5. Binary mode is a weaker substitute, so
-  check the CI job on the PR.
-- **CodeQL**: a green run is not evidence of a clean scan. Check the `autobuild` log for "requires
-  newer Go version" (see `CLAUDE.md`).
-- **Base**: `origin/development` is ahead by the 0.6.2 release commits (`CHANGELOG.md`,
-  `SECURITY.md`, the release manifest). A trial merge is conflict-free, and build, vet and tests
-  pass on the merged tree.
+  or later"). Binary mode is a weaker substitute, so check the CI job on the PR.
+- **CI**: every check on PR #153 (head `28af02e`) passes, including govulncheck and Trivy. The #151
+  commits have no CI run yet.
+- **CodeQL**: the PR #153 run (CodeQL 2.27.7) logs no "requires newer Go version" error and shows
+  type extraction for this module's packages, including `transport`. Repeat the log check on the
+  #151 PR (see `CLAUDE.md`).
 
-## 2. Review of the change
+## 2. Review
 
-**Spec.** The implementation matches section 3.3, and the commits match section 5. No exported
-signature changed. `TestWaitBeforeRetry*` pass a context, as planned.
+**SSRF allow/deny: unchanged.**
 
-**Review fix (`112e2e1`), verified.** Cancellation during a response body read now returns
-`outbound request cancelled: context canceled`, not the caller's context cause. The `Send` comment
-and `docs/INTEGRATION.md` agree with the behaviour.
+- `net.LookupIP` is `DefaultResolver.LookupIPAddr` with a background context, keeping only the `IP`
+  field. The new code does the same with the caller's context.
+- A differential run of the `origin/development` validator against the new one over 230 scheme,
+  host and `allowHTTP` combinations (IP literals, mapped and zoned addresses, loopback names,
+  unresolvable names) gave identical results and error texts.
+- An ended context only turns a would-be lookup into a refusal. It never allows a destination.
+- Custom validators are called as before. No exported signature changed.
 
-**Cancellation**, probed against real HTTP/1.1 and HTTP/2 servers, under both retry policies, while
-waiting for headers, reading the body and backing off:
+**Context and redirect errors.**
 
-- `Send` returned when the context was cancelled (after 50 ms, with hour-long backoff delays).
-- `errors.Is` matched `context.Canceled` in every case.
-- Neither the context cause nor a token in the URL path appeared in the error.
-- A client timeout during the body read matches `context.DeadlineExceeded` with a live context, and
-  one while waiting for headers does not, as documented.
+- With the real Go resolver, both cancellation and a deadline during the lookup return at once,
+  match with `errors.Is`, and do not name the host.
+- A rejected redirect reports a fixed reason. No redirect probe (HTTP/1.1 and HTTP/2, both retry
+  policies) put `Location` text in an error.
+- A lookup failure unrelated to the context keeps the validation error.
 
-**Timer.** The timer is stopped on return, and the context is checked again after either `select`
-case. 500 sends cancelled in backoff left no extra goroutines.
+**Secrets.** Cancellation errors wrap only the standard context sentinel. The change adds no
+logging, and the new test fixtures hold placeholders only.
 
-**Providers.** Every provider that uses the `Wrapper` wraps its error with `%w` (by inspection), so
-`errors.Is` works through them.
+**Backoff arithmetic.** `backoffDelay` matched an arbitrary-precision reference on 2,000,000 random
+non-negative policies and attempts 1 to 200. Jitter addition saturates instead of wrapping. Zero
+and negative delays do not produce a long wait. The retry count is still bounded by `MaxAttempts`.
 
-**Secrets.** `cancelledError` wraps only `ctx.Err()`. The change adds no logging.
+**Test script.** The timeout variable is quoted and defaults to 60s.
 
-**Tests.** Ten mutants on a scratch copy, nine detected. The survivor is LOW-1.
+**Tests.** Sixteen mutants on a scratch copy, fourteen detected. Both survivors are equivalent at
+the public surface:
+
+- Returning the lookup error instead of the context error: the `Wrapper` still maps it to the same
+  cancellation text.
+- Removing `delay > p.MaxDelay` in `backoffDelay`: the first guard already covers every
+  non-negative policy.
 
 ## 3. Findings
 
-No CRITICAL, HIGH or MEDIUM findings in the change. One LOW observation about code outside this
-change was reported to the maintainer directly.
+No CRITICAL, HIGH or MEDIUM findings.
 
-### LOW-1: no test guards against a context cause on the transport-error path
+### LOW-1: the coverage script gates the total, not each package
 
-Replacing `cancelledError(ctxErr)` with `cancelledError(context.Cause(ctx))` in the `doErr` branch
-passes the `transport` tests. The body-read path is covered. The current code is correct.
-**Status**: closed after this pass by a `context.WithCancelCause` case in
-`TestWrapperSendReportsCancellationDuringAttempt`, which fails under that change.
-
-### LOW-2: URL validation does not observe the context
-
-`URLValidator` takes no context, and `DefaultURLValidator` resolves names with `net.LookupIP`, so a
-slow DNS lookup can hold `Send` after the context has ended (by inspection; not introduced here).
-**Status**: open, tracked in #151.
+`scripts/test-coverage.sh` says it enforces the threshold on every package, but compares only the
+total (not introduced here). Every package is above 85% today.
+**Remediation**: check each `coverage:` line, or correct the header comment.
 
 ### Info
 
-- No code was changed by this pass.
+- `Send` with a nil context and a host name now panics with the built-in validator, where it
+  returned `net/http: nil Context` before. A nil context breaks the Go `context` contract.
+- A caller's `CheckRedirect` that returns the context error after the context has ended now reports
+  cancellation. The spec records this; the `Send` doc comment does not.
+- #151 is addressed for the built-in validator. Supplied validators still take no context, as
+  documented.

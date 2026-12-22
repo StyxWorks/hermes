@@ -38,7 +38,8 @@ type ClientFactory func(allowHTTP bool, maxRedirects int) *http.Client
 // returning the (possibly normalized) URL or an error if the destination is
 // disallowed. Implementations are expected to enforce the host
 // application's SSRF policy in full: scheme allowlisting, host/IP-literal
-// checks, and DNS-resolved IP checks.
+// checks, and DNS-resolved IP checks. It receives no context, so
+// implementations should bound their own lookups with a timeout.
 type URLValidator func(rawURL string, allowHTTP bool) (string, error)
 
 // Request is a single outbound notification dispatch request.
@@ -98,7 +99,10 @@ func WithClientFactory(f ClientFactory) Option {
 }
 
 // WithURLValidator overrides the destination URL validator. If never
-// supplied, NewWrapper falls back to DefaultURLValidator.
+// supplied, or if v is nil, NewWrapper falls back to DefaultURLValidator, whose
+// DNS lookup then stops when the context passed to Send ends. A supplied
+// validator is not interrupted, and that includes DefaultURLValidator itself:
+// omit the option to keep context awareness.
 func WithURLValidator(v URLValidator) Option {
 	return func(c *wrapperConfig) { c.urlValidator = v }
 }
@@ -135,6 +139,11 @@ type Wrapper struct {
 	allowHTTP     bool
 	maxRedirects  int
 
+	// useDefaultValidator is set when the caller supplied no validator, so the
+	// built-in checks can run with a context. Function values cannot be
+	// compared, so this is recorded at construction.
+	useDefaultValidator bool
+
 	// sleep and jitterNanos are test seams; production callers never set
 	// them and get a context-aware timer and crypto/rand-backed jitter.
 	sleep       func(time.Duration)
@@ -157,7 +166,6 @@ func defaultClientFactory(bool, int) *http.Client {
 func NewWrapper(opts ...Option) *Wrapper {
 	cfg := wrapperConfig{
 		clientFactory: defaultClientFactory,
-		urlValidator:  DefaultURLValidator,
 		retryPolicy: RetryPolicy{
 			MaxAttempts: 3,
 			BaseDelay:   200 * time.Millisecond,
@@ -167,7 +175,8 @@ func NewWrapper(opts ...Option) *Wrapper {
 	for _, opt := range opts {
 		opt(&cfg)
 	}
-	if cfg.urlValidator == nil {
+	useDefaultValidator := cfg.urlValidator == nil
+	if useDefaultValidator {
 		cfg.urlValidator = DefaultURLValidator
 	}
 
@@ -177,6 +186,8 @@ func NewWrapper(opts ...Option) *Wrapper {
 		retryPolicy:   cfg.retryPolicy,
 		allowHTTP:     cfg.allowHTTP,
 		maxRedirects:  cfg.maxRedirects,
+
+		useDefaultValidator: useDefaultValidator,
 	}
 }
 
@@ -196,17 +207,24 @@ func NewWrapper(opts ...Option) *Wrapper {
 // Send stops waiting and retrying once ctx ends. A wait that is interrupted, or
 // an attempt that fails, including while the response body is being read, after
 // ctx has ended returns an error that errors.Is matches to context.Canceled or
-// context.DeadlineExceeded. A refused redirect keeps its own error, and a
-// response whose body has been read keeps its own result unless a retry was
-// about to wait. A context error does not mean the notification was not
-// delivered. Such a match does not always mean ctx ended: a client timeout while
-// the response body is being read matches context.DeadlineExceeded too.
+// context.DeadlineExceeded. A refused redirect keeps its own error, except that
+// when ctx has ended before the built-in validator can resolve the target's
+// host name, Send reports the cancellation instead. A response whose body has
+// been read keeps its own result unless a retry was about to wait.
+//
+// The built-in validator's DNS lookup, for the destination or a redirect
+// target, stops when ctx ends. A validator supplied with WithURLValidator is
+// not interrupted, so Send waits for it to return.
+//
+// A context error does not mean the notification was not delivered. Such a match
+// does not always mean ctx ended: a client timeout while the response body is
+// being read matches context.DeadlineExceeded too.
 func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 	if len(req.Body) > MaxRequestBodyBytes {
 		return nil, fmt.Errorf("request payload exceeds maximum size")
 	}
 
-	destURL, hostHeader, err := w.validateDestination(req.URL)
+	destURL, hostHeader, err := w.validateDestination(ctx, req.URL)
 	if err != nil {
 		return nil, err
 	}
@@ -250,6 +268,11 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 			// CheckRedirect failed, which is final. The body is already
 			// closed, and Location may carry secrets so is never reported.
 			if resp != nil {
+				// The redirect guard was interrupted. doErr quotes Location,
+				// so it is not wrapped.
+				if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(doErr, ctxErr) {
+					return nil, cancelledError(ctxErr)
+				}
 				if errors.Is(doErr, errMethodChangingRedirect) {
 					return nil, fmt.Errorf("provider returned status %d: %w and was not followed", resp.StatusCode, errMethodChangingRedirect)
 				}
@@ -316,8 +339,9 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 // validateDestination runs rawURL through query-auth-key rejection and the
 // configured URLValidator (which owns all scheme/host/IP-classification
 // SSRF decisions), then rejects userinfo and fragments, which are generic
-// URL-hygiene checks unrelated to any specific SSRF policy.
-func (w *Wrapper) validateDestination(rawURL string) (destURL *neturl.URL, hostHeader string, err error) {
+// URL-hygiene checks unrelated to any specific SSRF policy. ctx bounds the
+// built-in validator's DNS lookup only.
+func (w *Wrapper) validateDestination(ctx context.Context, rawURL string) (destURL *neturl.URL, hostHeader string, err error) {
 	parsedURL, err := neturl.Parse(rawURL)
 	if err != nil {
 		return nil, "", fmt.Errorf("invalid destination URL")
@@ -331,8 +355,17 @@ func (w *Wrapper) validateDestination(rawURL string) (destURL *neturl.URL, hostH
 		return nil, "", fmt.Errorf("no URL validator configured")
 	}
 
-	validatedURL, validateErr := w.urlValidator(rawURL, w.allowHTTP)
+	var validatedURL string
+	var validateErr error
+	if w.useDefaultValidator {
+		validatedURL, validateErr = validateDefaultURL(ctx, rawURL, w.allowHTTP)
+	} else {
+		validatedURL, validateErr = w.urlValidator(rawURL, w.allowHTTP)
+	}
 	if validateErr != nil {
+		if ctxErr := ctx.Err(); w.useDefaultValidator && ctxErr != nil && errors.Is(validateErr, ctxErr) {
+			return nil, "", cancelledError(ctxErr)
+		}
 		return nil, "", fmt.Errorf("destination URL validation failed")
 	}
 
@@ -399,7 +432,7 @@ func (w *Wrapper) applyRedirectGuard(client *http.Client) {
 			return fmt.Errorf("destination URL validation failed")
 		}
 
-		if _, _, err := w.validateDestination(req.URL.String()); err != nil {
+		if _, _, err := w.validateDestination(req.Context(), req.URL.String()); err != nil {
 			return err
 		}
 

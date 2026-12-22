@@ -203,6 +203,13 @@ if err != nil {
 ends, including in the middle of a backoff delay. `providers/email` passes `ctx` to your `Mailer`,
 which decides how to honor it.
 
+The destination is validated before anything is sent, and each redirect target again. The built-in
+validator's DNS lookup stops when `ctx` ends. A validator you supply with
+`transport.WithURLValidator` receives no context, so `Send` waits for it to return: bound its
+lookups with your own timeout. That includes `transport.DefaultURLValidator` passed explicitly; omit
+the option to keep the context-aware behavior. Your client's `Timeout` does not bound the validation
+lookup, only `ctx` does.
+
 ```go
 ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 defer cancel()
@@ -218,11 +225,15 @@ if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) 
   [Apprise](providers/apprise.md), which may still be fanning it out.
 - **A match does not always mean your `ctx` ended.** A client timeout while the response body is
   being read matches `context.DeadlineExceeded` too. Check `ctx.Err()` if you need to know.
-- An interrupted backoff, or a failure to get a response or to read its body after `ctx` has ended,
+- An interrupted backoff or built-in validator lookup, or a failure to get a response or to read its body after `ctx` has ended,
   reads `outbound request cancelled: ...` (behind the provider's own prefix). It replaces the
   `429`/`5xx` status or transport reason that was about to be retried.
-- Not every failure after `ctx` ends reads that way. A refused redirect keeps its own error, and a
-  response that has been read and is not retried keeps its own result: success, or its status error.
+- Not every failure after `ctx` ends reads that way. A refused redirect keeps its own error (except
+  as below), and a response that has been read and is not retried keeps its own result: success, or
+  its status error.
+- With the built-in validator and an already-ended `ctx`, a host name is not looked up, so one that
+  would have been rejected (unresolvable or disallowed), as destination or redirect target, reports
+  cancellation instead. It is still not sent to.
 
 ### Redirects
 
