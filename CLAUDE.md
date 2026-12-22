@@ -152,8 +152,8 @@ systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 go test -timeou
 systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 bash scripts/test-coverage.sh
 ```
 
-**Why:** on 2026-12-21 a mutation test removed the HTTP redirect cap, a test server redirected
-forever, and `transport.test` grew to about 51 GB. The system's OOM protection then killed the
+**Why:** on 2026-12-21 a mutation test disabled the check that stopped a redirect, a test stub
+redirected forever, and `transport.test` grew to about 51 GB. The system's OOM protection then killed the
 maintainer's editors and other apps.
 
 **Rules:**
