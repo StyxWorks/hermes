@@ -218,12 +218,11 @@ if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) 
   [Apprise](providers/apprise.md), which may still be fanning it out.
 - **A match does not always mean your `ctx` ended.** A client timeout while the response body is
   being read matches `context.DeadlineExceeded` too. Check `ctx.Err()` if you need to know.
-- An interrupted backoff, or a failure to get a response after `ctx` has ended, reads
-  `outbound request cancelled: ...` (behind the provider's own prefix). It replaces the `429`/`5xx`
-  status or transport reason that was about to be retried.
-- Not every failure after `ctx` ends reads that way. Cancellation while the response body is being
-  read reads `read response body: ...`, a refused redirect keeps its own error, and a response that
-  is not retried keeps its own result: success, or its status error.
+- An interrupted backoff, or a failure to get a response or to read its body after `ctx` has ended,
+  reads `outbound request cancelled: ...` (behind the provider's own prefix). It replaces the
+  `429`/`5xx` status or transport reason that was about to be retried.
+- Not every failure after `ctx` ends reads that way. A refused redirect keeps its own error, and a
+  response that has been read and is not retried keeps its own result: success, or its status error.
 
 ### Redirects
 

@@ -1861,14 +1861,141 @@ func TestWrapperSendKeepsReceivedResultAfterCancel(t *testing.T) {
 func TestWrapperSendRetriesAfterTimerExpires(t *testing.T) {
 	requests := 0
 	w := newBackoffWrapper(countingStatus(&requests, http.StatusServiceUnavailable), 3)
-	w.retryPolicy.BaseDelay, w.retryPolicy.MaxDelay = time.Millisecond, time.Millisecond
+	const delay = 10 * time.Millisecond
+	w.retryPolicy.BaseDelay, w.retryPolicy.MaxDelay = delay, delay
 
+	start := time.Now()
 	_, err := sendGuarded(context.Background(), t, w, false)
+	// Jitter only adds to the delay, so two waits take at least twice as long.
+	if elapsed := time.Since(start); elapsed < 2*delay {
+		t.Errorf("elapsed = %v, want at least %v", elapsed, 2*delay)
+	}
 
 	if err == nil || err.Error() != "provider returned status 503" {
 		t.Fatalf("err = %v, want status 503", err)
 	}
 	if requests != 3 {
 		t.Errorf("requests = %d, want 3", requests)
+	}
+}
+
+// readFunc adapts a function to a response body.
+type readFunc func([]byte) (int, error)
+
+func (f readFunc) Read(p []byte) (int, error) { return f(p) }
+
+// bodyStub returns a stub that answers 200 with a body read through read.
+func bodyStub(read readFunc) roundTripFunc {
+	return func(req *http.Request) (*http.Response, error) {
+		res := statusResponse(req, http.StatusOK, "")
+		res.Body = io.NopCloser(read)
+		return res, nil
+	}
+}
+
+func TestWrapperSendReportsCancellationDuringBodyRead(t *testing.T) {
+	cause := errors.New("secret-cause")
+	tests := map[string]struct {
+		newContext func() (context.Context, func())
+		want       error
+	}{
+		"cancel with cause": {
+			newContext: func() (context.Context, func()) {
+				ctx, cancel := context.WithCancelCause(context.Background())
+				return ctx, func() { cancel(cause) }
+			},
+			want: context.Canceled,
+		},
+		"deadline with cause": {
+			newContext: func() (context.Context, func()) {
+				ctx, cancel := context.WithTimeoutCause(context.Background(), 200*time.Millisecond, cause)
+				t.Cleanup(cancel)
+				return ctx, func() { <-ctx.Done() }
+			},
+			want: context.DeadlineExceeded,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx, end := tc.newContext()
+			w := newBackoffWrapper(bodyStub(func([]byte) (int, error) {
+				end()
+				return 0, context.Cause(ctx)
+			}), 3)
+
+			_, err := sendGuarded(ctx, t, w, false)
+
+			assertCancelled(t, err, tc.want)
+			if strings.Contains(err.Error(), cause.Error()) || errors.Is(err, cause) {
+				t.Errorf("err = %q leaks the context cause", err)
+			}
+		})
+	}
+}
+
+func TestWrapperSendKeepsBodyReadErrorWithLiveContext(t *testing.T) {
+	// A client timeout ends the body read while the caller's context is live.
+	w := newBackoffWrapper(bodyStub(func([]byte) (int, error) {
+		return 0, context.DeadlineExceeded
+	}), 3)
+
+	_, err := sendGuarded(context.Background(), t, w, false)
+
+	if !errors.Is(err, context.DeadlineExceeded) || err.Error() != "read response body: context deadline exceeded" {
+		t.Fatalf("err = %v, want the body read error", err)
+	}
+}
+
+func TestWrapperSendCancelInterruptsBackoffAfterTransportError(t *testing.T) {
+	for name, onlyIfUnsent := range map[string]bool{"default": false, "retry only if unsent": true} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			requests := 0
+			w := newBackoffWrapper(roundTripFunc(func(*http.Request) (*http.Response, error) {
+				requests++
+				return nil, dialError()
+			}), 3)
+			w.jitterNanos = func(int64) int64 {
+				cancel()
+				return 0
+			}
+
+			_, err := sendGuarded(ctx, t, w, onlyIfUnsent)
+
+			assertCancelled(t, err, context.Canceled)
+			if requests != 1 {
+				t.Errorf("requests = %d, want 1", requests)
+			}
+		})
+	}
+}
+
+func TestWrapperSendReportsRejectedRedirectAfterCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	requests := 0
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		requests++
+		return statusResponse(req, http.StatusTemporaryRedirect, "/next"), nil
+	})
+	w := newBackoffWrapper(rt, 3)
+	w.clientFactory = func(bool, int) *http.Client {
+		return &http.Client{Transport: rt, CheckRedirect: func(*http.Request, []*http.Request) error {
+			cancel()
+			return errors.New("rejected by policy")
+		}}
+	}
+
+	_, err := sendGuarded(ctx, t, w, false)
+
+	if err == nil || err.Error() != "outbound request failed: connection failed" {
+		t.Fatalf("err = %v, want the redirect error", err)
+	}
+	if errors.Is(err, context.Canceled) || ctx.Err() == nil {
+		t.Errorf("err = %v, ctx.Err() = %v: want an ended context that is not reported", err, ctx.Err())
+	}
+	if requests != 1 {
+		t.Errorf("requests = %d, want 1", requests)
 	}
 }

@@ -193,12 +193,13 @@ func NewWrapper(opts ...Option) *Wrapper {
 // was below 300.
 //
 // Send stops waiting and retrying once ctx ends. A wait that is interrupted, or
-// an attempt that fails after ctx has ended, returns an error that errors.Is
-// matches to context.Canceled or context.DeadlineExceeded. A response already
-// received keeps its own result unless a retry was about to wait. A context
-// error does not mean the notification was not delivered. Such a match does not
-// always mean ctx ended: a client timeout while the response body is being read
-// matches context.DeadlineExceeded too.
+// an attempt that fails, including while the response body is being read, after
+// ctx has ended returns an error that errors.Is matches to context.Canceled or
+// context.DeadlineExceeded. A refused redirect keeps its own error, and a
+// response whose body has been read keeps its own result unless a retry was
+// about to wait. A context error does not mean the notification was not
+// delivered. Such a match does not always mean ctx ended: a client timeout while
+// the response body is being read matches context.DeadlineExceeded too.
 func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 	if len(req.Body) > MaxRequestBodyBytes {
 		return nil, fmt.Errorf("request payload exceeds maximum size")
@@ -272,6 +273,10 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 		body, bodyErr := readCappedResponseBody(resp.Body)
 		closeErr := resp.Body.Close()
 		if bodyErr != nil {
+			// The read error can carry the context cause.
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, cancelledError(ctxErr)
+			}
 			return nil, bodyErr
 		}
 		if closeErr != nil {
