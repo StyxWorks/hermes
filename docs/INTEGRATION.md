@@ -197,6 +197,34 @@ if err != nil {
 }
 ```
 
+### Cancellation and deadlines
+
+`transport.Wrapper.Send`, and so every provider except email, stops waiting and retrying once `ctx`
+ends, including in the middle of a backoff delay. `providers/email` passes `ctx` to your `Mailer`,
+which decides how to honor it.
+
+```go
+ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+defer cancel()
+
+err := sender.Send(ctx, msg)
+if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	// Delivery is unknown: the destination may already have the notification.
+}
+```
+
+- **A context error does not mean the notification was not delivered.** A request may have reached
+  the destination before `ctx` ended, so re-sending can duplicate it, notably with
+  [Apprise](providers/apprise.md), which may still be fanning it out.
+- **A match does not always mean your `ctx` ended.** A client timeout while the response body is
+  being read matches `context.DeadlineExceeded` too. Check `ctx.Err()` if you need to know.
+- An interrupted backoff, or a failure to get a response after `ctx` has ended, reads
+  `outbound request cancelled: ...` (behind the provider's own prefix). It replaces the `429`/`5xx`
+  status or transport reason that was about to be retried.
+- Not every failure after `ctx` ends reads that way. Cancellation while the response body is being
+  read reads `read response body: ...`, a refused redirect keeps its own error, and a response that
+  is not retried keeps its own result: success, or its status error.
+
 ### Redirects
 
 `transport.Wrapper`, and so every provider except email, follows only `307` and `308` redirects,
