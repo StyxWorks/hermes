@@ -386,6 +386,18 @@ func TestClientSendForwardsAllowedFields(t *testing.T) {
 	assertBody(t, rt, allFieldsSent())
 }
 
+func TestClientSendForwardsPriorityBounds(t *testing.T) {
+	for name, priority := range map[string]int{"lowest": 1, "highest": 5} {
+		t.Run(name, func(t *testing.T) {
+			tmpl := literalTemplate(t, map[string]any{"message": "m", "priority": priority})
+			rt := mustSend(t, customConfig(validURL, tmpl), notify.Message{})
+			if got := jsonBody(t, rt)["priority"]; got != float64(priority) {
+				t.Errorf("priority = %v, want %d", got, priority)
+			}
+		})
+	}
+}
+
 func TestClientSendDropsOtherKeys(t *testing.T) {
 	tmpl := `{"message": "m", "email": "a@b.c", "call": "+1", "delay": "1h",
 		"attach": "https://h/f", "actions": [], "filename": "f", "nope": 1}`
