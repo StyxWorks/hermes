@@ -216,9 +216,9 @@ func NewWrapper(opts ...Option) *Wrapper {
 // target, stops when ctx ends. A validator supplied with WithURLValidator is
 // not interrupted, so Send waits for it to return.
 //
-// A context error does not mean the notification was not
-// delivered. Such a match does not always mean ctx ended: a client timeout while
-// the response body is being read matches context.DeadlineExceeded too.
+// A context error does not mean the notification was not delivered. Such a match
+// does not always mean ctx ended: a client timeout while the response body is
+// being read matches context.DeadlineExceeded too.
 func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 	if len(req.Body) > MaxRequestBodyBytes {
 		return nil, fmt.Errorf("request payload exceeds maximum size")

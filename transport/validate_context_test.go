@@ -158,6 +158,37 @@ func TestWrapperSendRejectsEmptyLookupResult(t *testing.T) {
 	}
 }
 
+func TestWrapperSendRejectsAnyDisallowedAddress(t *testing.T) {
+	stubLookup(t, func(context.Context, string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.IPv4(93, 184, 216, 34)}, {IP: net.IPv4(10, 0, 0, 1)}}, nil
+	})
+
+	requests := 0
+	err := send(context.Background(), NewWrapper(countingClient(&requests, okResponse)), "https://mixed.example.test/hook")
+
+	if err == nil || err.Error() != "destination URL validation failed" {
+		t.Errorf("err = %v, want destination URL validation failed", err)
+	}
+	if requests != 0 {
+		t.Errorf("requests = %d, want 0", requests)
+	}
+}
+
+func TestWrapperSendKeepsUnrelatedLookupErrorAfterCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stubLookup(t, func(context.Context, string) ([]net.IPAddr, error) {
+		cancel()
+		return nil, errors.New("no such host")
+	})
+
+	err := send(ctx, NewWrapper(), "https://missing.example.test/hook")
+
+	if err == nil || err.Error() != "destination URL validation failed" {
+		t.Fatalf("err = %v, want destination URL validation failed", err)
+	}
+}
+
 func TestWrapperSendEndedContextBeforeValidation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
