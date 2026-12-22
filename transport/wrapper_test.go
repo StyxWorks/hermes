@@ -1176,3 +1176,53 @@ func TestRetryDefaultUnchangedAfterRedirect(t *testing.T) {
 		t.Fatalf("attempts = %d, want 3 (err=%v)", attempts, err)
 	}
 }
+
+// --- redirect statuses ---
+
+// sendRedirectStatus sends once through a stub that always answers with status
+// and location, using a client with the given CheckRedirect and three attempts
+// available. It returns the number of requests made.
+func sendRedirectStatus(status int, location string, checkRedirect func(*http.Request, []*http.Request) error, onlyIfUnsent bool) (int, *Result, error) {
+	requests := 0
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		requests++
+		return statusResponse(req, status, location), nil
+	})
+	_, res, err := sendCounted(context.Background(), rt, "http://example.com/", onlyIfUnsent,
+		WithClientFactory(func(bool, int) *http.Client {
+			return &http.Client{Transport: rt, CheckRedirect: checkRedirect}
+		}))
+	return requests, res, err
+}
+
+func assertRedirectStatusFails(t *testing.T, status int, location string, checkRedirect func(*http.Request, []*http.Request) error) {
+	t.Helper()
+	want := fmt.Sprintf("provider returned status %d", status)
+	for _, onlyIfUnsent := range []bool{false, true} {
+		requests, res, err := sendRedirectStatus(status, location, checkRedirect, onlyIfUnsent)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("onlyIfUnsent=%v: result = %+v, err = %v, want %q", onlyIfUnsent, res, err, want)
+		}
+		if requests != 1 {
+			t.Errorf("onlyIfUnsent=%v: requests = %d, want 1", onlyIfUnsent, requests)
+		}
+	}
+}
+
+func TestWrapperSendFailsOnUnfollowedRedirect(t *testing.T) {
+	useLastResponse := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			assertRedirectStatusFails(t, status, "http://example.com/moved", useLastResponse)
+		})
+	}
+}
+
+func TestWrapperSendFailsOn3xxThatCannotBeFollowed(t *testing.T) {
+	// 300 and 304-306 are never followed; the rest have no Location header.
+	for _, status := range []int{300, 301, 302, 303, 304, 305, 306, 307, 308} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			assertRedirectStatusFails(t, status, "", nil)
+		})
+	}
+}

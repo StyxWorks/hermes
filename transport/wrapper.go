@@ -178,6 +178,9 @@ func NewWrapper(opts ...Option) *Wrapper {
 // Send dispatches req, validating the destination, retrying transient
 // failures per the configured RetryPolicy, and capping request/response
 // sizes.
+//
+// A nil error means the final response status was below 300. Any other
+// status, including a 3xx redirect that was not followed, is an error.
 func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 	if len(req.Body) > MaxRequestBodyBytes {
 		return nil, fmt.Errorf("request payload exceeds maximum size")
@@ -240,7 +243,7 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 			continue
 		}
 
-		if resp.StatusCode >= http.StatusBadRequest {
+		if resp.StatusCode >= http.StatusMultipleChoices {
 			if hint := extractProviderErrorHint(body); hint != "" {
 				return nil, fmt.Errorf("provider returned status %d: %s", resp.StatusCode, hint)
 			}
