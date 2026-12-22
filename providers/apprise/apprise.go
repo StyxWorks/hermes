@@ -95,8 +95,12 @@ type Config struct {
 	// reasoning.
 	URLs []string
 
-	// Tag is an Apprise tag-expression string (e.g. "devops" or "devops
-	// and not urgent") used to select a subset of destinations by tag.
+	// Tag is an Apprise tag expression used to select a subset of
+	// destinations by tag. A space (or "+", "&") means AND and a comma (or
+	// "|") means OR: "devops urgent" matches destinations with both tags,
+	// "devops, qa" matches either. There is no NOT operator and no
+	// "and"/"or" keyword. "all" is a special tag.
+	//
 	// Sent in BOTH stateless and stateful mode whenever non-empty: the
 	// Apprise server documents "tag" identically for its stateless and
 	// stateful request schemas, and applies tag filtering against
