@@ -117,6 +117,9 @@ func isLocalDestinationHost(host string) bool {
 // dial time, redirect-time re-resolution, etc). Production hosts should
 // supply their own URLValidator via WithURLValidator.
 //
+// Its errors never quote the whole URL. A URL that cannot be parsed reads only
+// "invalid destination URL" and wraps nothing.
+//
 // It takes no context, so nothing cancels its DNS lookup. A Wrapper built
 // without a URLValidator uses the same checks with the context passed to Send
 // bounding the lookup. Passing DefaultURLValidator to WithURLValidator, or
@@ -138,7 +141,8 @@ var lookupIPAddr = func(ctx context.Context, host string) ([]net.IPAddr, error) 
 func validateDefaultURL(ctx context.Context, rawURL string, allowHTTP bool) (string, error) {
 	parsed, err := neturl.Parse(rawURL)
 	if err != nil {
-		return "", fmt.Errorf("invalid destination URL: %w", err)
+		// The parse error quotes rawURL, which may carry secrets.
+		return "", fmt.Errorf("invalid destination URL")
 	}
 
 	switch strings.ToLower(parsed.Scheme) {
