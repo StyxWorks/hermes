@@ -7,6 +7,15 @@ via [GoReleaser](https://goreleaser.com/) on every tagged release.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.6.2](https://github.com/StyxWorks/hermes/compare/v0.6.1...v0.6.2) (2026-12-22)
+
+
+### Bug Fixes
+
+* **transport:** compare redirect host names strictly, hop by hop ([8bba826](https://github.com/StyxWorks/hermes/commit/8bba8265cf817fde8d50e6f994a78daee7f70fe5))
+* **transport:** refuse redirects that leave the original origin ([88aec2d](https://github.com/StyxWorks/hermes/commit/88aec2dbf75d256e659aa53a2c0b9573b369881c))
+* **transport:** stop reporting redirected sends as delivered and restrict redirects ([#146](https://github.com/StyxWorks/hermes/issues/146)) ([6c20e7b](https://github.com/StyxWorks/hermes/commit/6c20e7b11c644cf1ea9098489f45357111f30bed))
+
 ## [0.6.1](https://github.com/StyxWorks/hermes/compare/v0.6.0...v0.6.1) (2026-12-22)
 
 
