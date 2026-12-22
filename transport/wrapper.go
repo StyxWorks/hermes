@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	neturl "net/url"
 	"strings"
@@ -189,8 +190,8 @@ func NewWrapper(opts ...Option) *Wrapper {
 // an upgrade from http to https on the default ports.
 // A redirect that is refused, whether because it is a 301, 302 or 303, leaves
 // the origin, fails destination validation or is rejected by the client's
-// CheckRedirect, is not retried. A nil error means the final response status
-// was below 300.
+// CheckRedirect, is not retried. The error never includes the redirect target.
+// A nil error means the final response status was below 300.
 //
 // Send stops waiting and retrying once ctx ends. A wait that is interrupted, or
 // an attempt that fails, including while the response body is being read, after
@@ -255,7 +256,8 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 				if errors.Is(doErr, errCrossOriginRedirect) {
 					return nil, fmt.Errorf("provider returned status %d: %w was not followed", resp.StatusCode, errCrossOriginRedirect)
 				}
-				return nil, fmt.Errorf("outbound request failed: %s", sanitizeTransportErrorReason(doErr))
+				// doErr quotes Location, so no reason is derived from it.
+				return nil, fmt.Errorf("outbound request failed: redirect was not followed")
 			}
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return nil, cancelledError(ctxErr)
@@ -572,10 +574,7 @@ func (w *Wrapper) waitBeforeRetry(ctx context.Context, attempt int) error {
 		return err
 	}
 
-	delay := w.retryPolicy.BaseDelay << (attempt - 1)
-	if delay > w.retryPolicy.MaxDelay {
-		delay = w.retryPolicy.MaxDelay
-	}
+	delay := backoffDelay(w.retryPolicy, attempt)
 
 	jitterFn := w.jitterNanos
 	if jitterFn == nil {
@@ -583,12 +582,16 @@ func (w *Wrapper) waitBeforeRetry(ctx context.Context, attempt int) error {
 	}
 
 	jitter := time.Duration(jitterFn(int64(delay) / 2))
+	wait := delay + jitter
+	if delay > 0 && jitter > math.MaxInt64-delay {
+		wait = math.MaxInt64
+	}
 	if w.sleep != nil {
-		w.sleep(delay + jitter)
+		w.sleep(wait)
 		return ctx.Err()
 	}
 
-	timer := time.NewTimer(delay + jitter)
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
@@ -596,4 +599,16 @@ func (w *Wrapper) waitBeforeRetry(ctx context.Context, attempt int) error {
 	}
 	// Both can be ready at once, so check the context after either case.
 	return ctx.Err()
+}
+
+// backoffDelay returns BaseDelay doubled for each attempt after the first,
+// capped at MaxDelay. attempt starts at 1.
+func backoffDelay(p RetryPolicy, attempt int) time.Duration {
+	shift := attempt - 1
+	delay := p.BaseDelay << shift
+	// Shifting MaxDelay down cannot overflow, unlike shifting BaseDelay up.
+	if p.BaseDelay > p.MaxDelay>>shift || delay > p.MaxDelay {
+		return p.MaxDelay
+	}
+	return delay
 }
