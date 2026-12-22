@@ -207,9 +207,20 @@ Every local error returns before any request. The retry policy is unchanged.
 
 ### 3.5 Query strings
 
-Keep the configured query on whichever URL is used. It applies at the root just as at the topic URL,
-so this changes nothing, and it remains the operator's way to set options that templates cannot
-(`?delay=`, `?email=`). `?auth=` stays rejected by the `Wrapper`; `Token` is the supported way.
+Keep the configured query on whichever URL is used. It remains the operator's way to set options
+that templates cannot (`?delay=`, `?email=`). `?auth=` stays rejected by the `Wrapper`; `Token` is
+the supported way.
+
+Added during implementation: some parameters worked only because the body was the raw payload, and
+would now replace the message or fail the send. Two rules remove them, on both paths:
+
+1. Always: the message (`message`, `m`, `x-message`), template (`template`, `tpl`, `x-template`)
+   and filename (`filename`, `file`, `f`, `x-filename`) parameters. `?template=yes` returned 400 and
+   a filename 500 once published to the root.
+2. When a template parameter was non-empty: every other parameter whose decoded value contains
+   `{{`. ntfy rejects a placeholder `priority` with 400 and shows a placeholder `title` literally.
+
+A templated `priority` and a configured `filename` are therefore no longer applied.
 
 ### 3.6 Behaviour changes and release note
 
