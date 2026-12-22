@@ -115,9 +115,10 @@ func WithAllowHTTP(allow bool) Option {
 
 // WithMaxRedirects sets the maximum number of redirects the supplied
 // ClientFactory is told to honor. The Wrapper does not itself enforce this
-// limit; it is passed through to ClientFactory, whose *http.Client is
-// expected to implement the limit. 301, 302 and 303 redirects are never
-// followed, whatever the limit.
+// value; it is passed through to ClientFactory, whose *http.Client is
+// expected to implement the limit in its CheckRedirect. A client with a nil
+// CheckRedirect stops after 10 redirects, as net/http does. 301, 302 and 303
+// redirects are never followed, whatever the limit.
 func WithMaxRedirects(n int) Option {
 	return func(c *wrapperConfig) { c.maxRedirects = n }
 }
@@ -334,6 +335,10 @@ func buildSafeRequestURL(destURL *neturl.URL) *neturl.URL {
 	return safe
 }
 
+// defaultMaxRedirects is net/http's limit for a client with no
+// CheckRedirect, which installing the guard would otherwise remove.
+const defaultMaxRedirects = 10
+
 // applyRedirectGuard wraps client's CheckRedirect (preserving any existing
 // policy) so every redirect target is re-validated through the same
 // destination checks as the initial request, and redirects that would drop
@@ -351,6 +356,8 @@ func (w *Wrapper) applyRedirectGuard(client *http.Client) {
 			if err := originalCheckRedirect(req, via); err != nil {
 				return err
 			}
+		} else if len(via) >= defaultMaxRedirects {
+			return fmt.Errorf("stopped after %d redirects", defaultMaxRedirects)
 		}
 
 		if req == nil || req.URL == nil {

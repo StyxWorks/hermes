@@ -1379,3 +1379,26 @@ func TestWrapperSendFollowsBodyPreservingRedirect(t *testing.T) {
 		}
 	}
 }
+
+// A client with no CheckRedirect of its own keeps net/http's limit of 10.
+func TestWrapperSendStopsRedirectLoopWithoutCheckRedirect(t *testing.T) {
+	for _, onlyIfUnsent := range []bool{false, true} {
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Stop redirecting eventually so an unlimited client terminates.
+			if requests.Add(1) < 50 {
+				http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
+			}
+		}))
+
+		_, err := sendToServer(srv.URL, nil, onlyIfUnsent)
+		srv.Close()
+
+		if err == nil || !strings.HasPrefix(err.Error(), "outbound request failed: ") {
+			t.Errorf("onlyIfUnsent=%v: err = %v, want an outbound request failure", onlyIfUnsent, err)
+		}
+		if n := requests.Load(); n != 10 {
+			t.Errorf("onlyIfUnsent=%v: requests = %d, want 10", onlyIfUnsent, n)
+		}
+	}
+}
