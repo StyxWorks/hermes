@@ -10,8 +10,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	notify "github.com/styxworks/hermes"
@@ -39,6 +41,14 @@ var (
 	validNotifyTypes = map[string]bool{"info": true, "success": true, "warning": true, "failure": true}
 	validFormats     = map[string]bool{"text": true, "markdown": true, "html": true}
 )
+
+// allowedPayloadKeys are the only top-level keys a rendered template may
+// produce; allowedPayloadKeyList is their order in the error message.
+var allowedPayloadKeys = map[string]bool{
+	"body": true, "title": true, "type": true, "format": true, "tag": true, "template": true,
+}
+
+const allowedPayloadKeyList = "body, title, type, format, tag, template"
 
 // Config configures an apprise Sender, which forwards notifications to a
 // user-operated Apprise API server (https://github.com/caronc/apprise-api)
@@ -101,6 +111,10 @@ type Config struct {
 	// "devops, qa" matches either. There is no NOT operator and no
 	// "and"/"or" keyword. "all" is a special tag.
 	//
+	// A non-empty Tag always overrides a "tag" key rendered by a custom
+	// template. When Tag is empty, a rendered "tag" is passed through, so
+	// the template author chooses the audience.
+	//
 	// Sent in BOTH stateless and stateful mode whenever non-empty: the
 	// Apprise server documents "tag" identically for its stateless and
 	// stateful request schemas, and applies tag filtering against
@@ -139,18 +153,22 @@ type Config struct {
 	// Hermes's own Go text/template selection for building the outgoing
 	// JSON request — it has nothing to do with Apprise's own "template"
 	// JSON field (server-side ${NAME} substitution into a saved
-	// configuration), which this package does not expose in v1. "minimal"
-	// and "detailed" currently render identically for this provider:
+	// configuration), which this package never sets itself, though a
+	// custom template may render it. "minimal" and "detailed" currently
+	// render identically for this provider:
 	// Apprise's JSON schema has no generic "extra data" field equivalent
 	// to notify.Message.Data, so there is nothing for "detailed" to add.
 	Template string
 
 	// CustomTemplate is a user-supplied Go text/template string, used when
 	// Template is "custom". It must render a JSON object containing
-	// "body". See Template's doc comment for the naming-collision caveat
-	// with Apprise's own "template" field — a CustomTemplate may still
-	// render Apprise's "template" JSON key by hand if the caller wants
-	// that feature; this package just doesn't do it automatically.
+	// "body". The only allowed top-level keys are "body", "title", "type",
+	// "format", "tag" and "template" (Apprise's own field, see Template's
+	// doc comment); any other key makes Send fail without a request. In
+	// particular, "urls" and attachments cannot be set from a template.
+	//
+	// A non-empty Tag overrides a rendered "tag". When Tag is empty, the
+	// template author chooses the audience.
 	CustomTemplate string
 }
 
@@ -238,6 +256,10 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 		return err
 	}
 
+	if err := checkPayloadKeys(payload); err != nil {
+		return err
+	}
+
 	if _, ok := payload["type"]; !ok && notifyType != "" {
 		payload["type"] = notifyType
 	}
@@ -245,14 +267,10 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 		payload["format"] = format
 	}
 	if tag := strings.TrimSpace(c.cfg.Tag); tag != "" {
-		if _, ok := payload["tag"]; !ok {
-			payload["tag"] = tag
-		}
+		payload["tag"] = tag
 	}
 	if !stateful {
-		if _, ok := payload["urls"]; !ok {
-			payload["urls"] = urls
-		}
+		payload["urls"] = urls
 	}
 
 	body, err := json.Marshal(payload)
@@ -311,6 +329,18 @@ func normalizeEnum(field, value string, allowed map[string]bool) (string, error)
 func hasNonEmptyStringField(payload map[string]any, key string) bool {
 	s, ok := payload[key].(string)
 	return ok && s != ""
+}
+
+// checkPayloadKeys rejects any top-level key outside allowedPayloadKeys, so a
+// template cannot set "urls", attachments or other server-side fields. The
+// error names the first such key in sorted order, never its value.
+func checkPayloadKeys(payload map[string]any) error {
+	for _, key := range slices.Sorted(maps.Keys(payload)) {
+		if !allowedPayloadKeys[key] {
+			return fmt.Errorf("apprise payload key %q is not allowed (allowed: %s)", key, allowedPayloadKeyList)
+		}
+	}
+	return nil
 }
 
 // checkPayloadEnum validates a template-produced type/format value.
