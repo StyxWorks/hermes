@@ -1764,25 +1764,30 @@ func TestWrapperSendReportsCancellationDuringAttempt(t *testing.T) {
 	tests := map[string]struct {
 		maxAttempts  int
 		onlyIfUnsent bool
+		cause        error
 	}{
-		"last attempt":         {1, false},
-		"attempts remaining":   {3, false},
-		"retry only if unsent": {3, true},
+		"last attempt":         {1, false, nil},
+		"attempts remaining":   {3, false, nil},
+		"retry only if unsent": {3, true, nil},
+		"cancel with cause":    {3, false, errors.New("secret-cause")},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
+			ctx, cancel := context.WithCancelCause(context.Background())
+			defer cancel(nil)
 			requests := 0
 			w := newBackoffWrapper(roundTripFunc(func(*http.Request) (*http.Response, error) {
 				requests++
-				cancel()
+				cancel(tc.cause)
 				return nil, dialError()
 			}), tc.maxAttempts)
 
 			_, err := sendGuarded(ctx, t, w, tc.onlyIfUnsent)
 
 			assertCancelled(t, err, context.Canceled)
+			if tc.cause != nil && (errors.Is(err, tc.cause) || strings.Contains(err.Error(), tc.cause.Error())) {
+				t.Errorf("err = %q leaks the context cause", err)
+			}
 			if requests != 1 {
 				t.Errorf("requests = %d, want 1", requests)
 			}
