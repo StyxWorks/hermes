@@ -7,6 +7,25 @@ via [GoReleaser](https://goreleaser.com/) on every tagged release.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.6.3](https://github.com/StyxWorks/hermes/compare/v0.6.2...v0.6.3) (2026-12-22)
+
+
+### Bug Fixes
+
+* **transport:** clearer redirect error, safe backoff at high attempt counts ([#153](https://github.com/StyxWorks/hermes/issues/153)) ([c1b3675](https://github.com/StyxWorks/hermes/commit/c1b3675fb9931642c8242d130d5b42867ee6847e))
+* **transport:** keep retry backoff from overflowing at high attempt counts ([36220c5](https://github.com/StyxWorks/hermes/commit/36220c5cd13d79cf9db685c6294137d16dede098))
+* **transport:** keep URL and host words out of the transport error reason ([74a2dc2](https://github.com/StyxWorks/hermes/commit/74a2dc2ae1c02ade7ae54e7fd5cd6d3f6f135a2c)), refs [#156](https://github.com/StyxWorks/hermes/issues/156)
+* **transport:** keep URL and host words out of the transport error reason ([#158](https://github.com/StyxWorks/hermes/issues/158)) ([2ce6120](https://github.com/StyxWorks/hermes/commit/2ce6120b24668d1c5e7d1d4201f10bd06e814b27))
+* **transport:** report a fixed reason for a rejected redirect ([71da712](https://github.com/StyxWorks/hermes/commit/71da71269e8c9a397d6dc4f8a0afab007eefecf9)), refs [#145](https://github.com/StyxWorks/hermes/issues/145)
+* **transport:** report cancellation during a response body read ([112e2e1](https://github.com/StyxWorks/hermes/commit/112e2e179de754e1a3df2af53c4b8039cda248e9))
+* **transport:** return a fixed error for an unparseable destination URL ([ee84f36](https://github.com/StyxWorks/hermes/commit/ee84f3690f26ff7f5e281c12d3154b3dec805bfc))
+* **transport:** stop retry backoff when the context ends ([#138](https://github.com/StyxWorks/hermes/issues/138)) ([0b91d92](https://github.com/StyxWorks/hermes/commit/0b91d92bd5cf0bd680c2d3988da5fadbece7a49c))
+* **transport:** stop retry backoff when the context ends ([#152](https://github.com/StyxWorks/hermes/issues/152)) ([20f3efb](https://github.com/StyxWorks/hermes/commit/20f3efb0e1fe6067a97bcd30e7175059f0f145de))
+* **transport:** stop the default validator's DNS lookup when the context ends ([470c0b4](https://github.com/StyxWorks/hermes/commit/470c0b4fe776244c38e722e859afc9c0a5c2135d)), refs [#151](https://github.com/StyxWorks/hermes/issues/151)
+* **transport:** stop the default validator's DNS lookup when the context ends ([#155](https://github.com/StyxWorks/hermes/issues/155)) ([160710e](https://github.com/StyxWorks/hermes/commit/160710e27c7fc97be7b7627d670e3daf27a827d4))
+* **transport:** tidy two URL error cases ([#157](https://github.com/StyxWorks/hermes/issues/157)) ([84d3ef8](https://github.com/StyxWorks/hermes/commit/84d3ef8fd25610fa4cae8030b6a6ec81d4c71b89))
+* **transport:** treat an unreadable redirect Location as a refused redirect ([ad812c4](https://github.com/StyxWorks/hermes/commit/ad812c426680e91db0c592866a05a6d78653a7dd))
+
 ## [0.6.2](https://github.com/StyxWorks/hermes/compare/v0.6.1...v0.6.2) (2026-12-22)
 
 
