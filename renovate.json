@@ -7,8 +7,8 @@
     "helpers:pinGitHubActionDigests"
   ],
   "baseBranchPatterns": ["development"],
-  "semanticCommitType": "fix(deps)",
-  "semanticCommitScope": null,
+  "semanticCommitType": "fix",
+  "semanticCommitScope": "deps",
   "postUpdateOptions": ["npmDedupe"],
   "skipInstalls": false,
   "timezone": "America/New_York",
