@@ -1393,7 +1393,7 @@ func TestWrapperSendDoesNotRetryRejectedRedirect(t *testing.T) {
 
 					// Exact match: the underlying error quotes Location, which may
 					// carry secrets.
-					want := "outbound request failed: connection failed"
+					want := "outbound request failed: redirect was not followed"
 					if err == nil || err.Error() != want {
 						t.Errorf("err = %v, want %q", err, want)
 					}
@@ -1403,6 +1403,19 @@ func TestWrapperSendDoesNotRetryRejectedRedirect(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// The reason is fixed: it must not be derived from the Location text, which the
+// underlying error quotes.
+func TestWrapperSendRejectedRedirectReasonIgnoresLocation(t *testing.T) {
+	srv := newRedirectServer(t, map[string]hop{"/": {http.StatusTemporaryRedirect, "/tls?token=a"}})
+
+	_, err := sendToServer(srv.URL, nil, false)
+
+	want := "outbound request failed: redirect was not followed"
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q", err, want)
 	}
 }
 
@@ -1434,8 +1447,9 @@ func TestWrapperSendStopsRedirectLoopWithoutCheckRedirect(t *testing.T) {
 		_, err := sendToServer(srv.URL, nil, onlyIfUnsent)
 		srv.Close()
 
-		if err == nil || !strings.HasPrefix(err.Error(), "outbound request failed: ") {
-			t.Errorf("onlyIfUnsent=%v: err = %v, want an outbound request failure", onlyIfUnsent, err)
+		want := "outbound request failed: redirect was not followed"
+		if err == nil || err.Error() != want {
+			t.Errorf("onlyIfUnsent=%v: err = %v, want %q", onlyIfUnsent, err, want)
 		}
 		if n := requests.Load(); n != 10 {
 			t.Errorf("onlyIfUnsent=%v: requests = %d, want 10", onlyIfUnsent, n)
@@ -1994,7 +2008,7 @@ func TestWrapperSendReportsRejectedRedirectAfterCancel(t *testing.T) {
 
 	_, err := sendGuarded(ctx, t, w, false)
 
-	if err == nil || err.Error() != "outbound request failed: connection failed" {
+	if err == nil || err.Error() != "outbound request failed: redirect was not followed" {
 		t.Fatalf("err = %v, want the redirect error", err)
 	}
 	if errors.Is(err, context.Canceled) || ctx.Err() == nil {

@@ -189,8 +189,8 @@ func NewWrapper(opts ...Option) *Wrapper {
 // an upgrade from http to https on the default ports.
 // A redirect that is refused, whether because it is a 301, 302 or 303, leaves
 // the origin, fails destination validation or is rejected by the client's
-// CheckRedirect, is not retried. A nil error means the final response status
-// was below 300.
+// CheckRedirect, is not retried. The error never includes the redirect target.
+// A nil error means the final response status was below 300.
 //
 // Send stops waiting and retrying once ctx ends. A wait that is interrupted, or
 // an attempt that fails, including while the response body is being read, after
@@ -255,7 +255,8 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 				if errors.Is(doErr, errCrossOriginRedirect) {
 					return nil, fmt.Errorf("provider returned status %d: %w was not followed", resp.StatusCode, errCrossOriginRedirect)
 				}
-				return nil, fmt.Errorf("outbound request failed: %s", sanitizeTransportErrorReason(doErr))
+				// doErr quotes Location, so no reason is derived from it.
+				return nil, fmt.Errorf("outbound request failed: redirect was not followed")
 			}
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return nil, cancelledError(ctxErr)
