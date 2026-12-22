@@ -172,8 +172,8 @@ callout here:
 - <a id="pinglet"></a><a id="apprise"></a>**Pinglet** (`providers/pinglet`) and **Apprise**
   (`providers/apprise`) each have provider-specific caveats worth reading before you wire either
   in — namespace/topic validation and the Pinglet Pro `data` field for Pinglet; mutually exclusive
-  `ConfigKey`/`URLs` modes for Apprise, which also does not retry a request that may have reached
-  the server (server-side fan-out), so your client timeout must cover the whole fan-out.
+  `ConfigKey`/`URLs` modes for Apprise, which also does not retry a request that may have been
+  delivered (server-side fan-out), so your client timeout must cover the whole fan-out.
 
 **5. Dispatch a message:**
 
