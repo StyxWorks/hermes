@@ -67,18 +67,18 @@ type Config struct {
 	// providers/ntfy and providers/gotify.
 	//
 	// Caution: the Apprise server blocks on /notify until every
-	// destination in the request's fan-out has been attempted. A
+	// destination in the request's fan-out has been attempted, so this
+	// package sets transport.Request.RetryOnlyIfUnsent: the Wrapper does
+	// not re-send after an ambiguous failure (a timeout, a 5xx and so on).
+	// It retries only if the connection could not be dialled or the
+	// response was HTTP 429, and never after a followed redirect.
+	//
+	// The host's transport.ClientFactory timeout (the default is a plain
+	// 10s *http.Client) must still be long enough for the whole fan-out: a
 	// ConfigKey with many saved destinations, or a large URLs list, can
-	// legitimately take longer than the host's transport.ClientFactory
-	// timeout (the default is a plain 10s *http.Client). transport/
-	// retry.go's shouldRetry treats a client-side timeout as retryable,
-	// so a slow-but-otherwise-healthy fan-out can look like a timeout and
-	// trigger a retry that re-runs the ENTIRE server-side fan-out again —
-	// risking duplicate notifications to every downstream service, not
-	// just a slower retry. Hosts with many-destination configs should
-	// raise their ClientFactory's timeout and/or lower RetryPolicy.
-	// MaxAttempts via the existing transport.Wrapper options; no new seam
-	// is needed for this.
+	// legitimately take longer. Otherwise Send returns an error although
+	// delivery may succeed, and a caller that re-sends it will duplicate
+	// notifications.
 	BaseURL string
 
 	// ConfigKey selects stateful mode: when non-empty, Send POSTs to
@@ -291,6 +291,9 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 		URL:     target,
 		Headers: headers,
 		Body:    body,
+		// The server fans out before responding, so a repeat can
+		// duplicate notifications.
+		RetryOnlyIfUnsent: true,
 	}); err != nil {
 		return fmt.Errorf("failed to send apprise notification: %w", err)
 	}

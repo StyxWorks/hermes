@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -524,8 +525,50 @@ func TestStatusBehaviorRetries(t *testing.T) {
 	if err := New(statelessCfg(), newTestWrapper(rt, 3)).Send(context.Background(), notify.Message{Body: "x"}); err == nil {
 		t.Error("persistent 500 should fail")
 	}
-	if rt.calls != 3 {
-		t.Errorf("500 should retry: calls %d", rt.calls)
+	if rt.calls != 1 {
+		t.Errorf("500 must not retry: calls %d", rt.calls)
+	}
+}
+
+func TestDialErrorIsRetried(t *testing.T) {
+	calls := 0
+	rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		calls++
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+	})
+	err := New(statelessCfg(), newTestWrapper(rt, 3)).Send(context.Background(), notify.Message{Body: "x"})
+	if err == nil || calls != 3 {
+		t.Fatalf("calls = %d, want 3 (err=%v)", calls, err)
+	}
+}
+
+// A response timeout may mean the server is still fanning out, so the request
+// must not be repeated.
+func TestResponseTimeoutIsNotRetried(t *testing.T) {
+	var hits atomic.Int32
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		hits.Add(1)
+		<-release
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	w := transport.NewWrapper(
+		transport.WithURLValidator(passthroughValidator),
+		transport.WithClientFactory(func(bool, int) *http.Client {
+			return &http.Client{Timeout: 100 * time.Millisecond}
+		}),
+		transport.WithRetryPolicy(transport.RetryPolicy{MaxAttempts: 3, BaseDelay: time.Millisecond, MaxDelay: time.Millisecond}),
+	)
+	cfg := statelessCfg()
+	cfg.BaseURL = srv.URL
+	err := New(cfg, w).Send(context.Background(), notify.Message{Body: "x"})
+	if err == nil || !strings.Contains(err.Error(), "request timed out") {
+		t.Fatalf("got %v", err)
+	}
+	if n := hits.Load(); n != 1 {
+		t.Fatalf("server hit %d times, want 1", n)
 	}
 }
 
