@@ -131,5 +131,9 @@ following:
 - `message` must be a string or `null`. A number, boolean, object or list now fails the send.
 - Message, template and filename parameters in `URL` (such as `?message=`, `?template=yes` or
   `?filename=`) are now ignored, and with templating on, so is any parameter containing `{{`. See
-  [Publish URL](#publish-url).
+  [Publish URL](#publish-url). This includes `filename` next to `attach=`: the attachment is then
+  named after the attach URL.
+- If `URL` used ntfy templating to shorten long messages, a message over 4096 bytes now needs
+  attachments enabled on the server. To shorten it instead, render
+  `"message": {{toJSON (printf "%.1000s" .Message)}}` in a custom template.
 - An optional field with the wrong type or value is dropped or cut, and the rest is sent.

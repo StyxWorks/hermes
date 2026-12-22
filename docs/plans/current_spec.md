@@ -397,5 +397,9 @@ All of this is Charon-side work; none of it changes Hermes. Checked against
   manual-testing doc): the URL form, the proxy path (POST to the root or sub-path) and the dropped
   keys. Both template examples in that section set `"topic"`, which is ignored when the URL names a
   topic, so remove the line.
+- **URL parameters** (release note): `message`, `filename` and `template` parameters on an ntfy URL
+  are now ignored, and with templating on so is any parameter containing `{{` (section 3.5). A URL
+  that used templating to shorten long messages now needs attachments enabled on the server, or a
+  custom template that shortens `message`.
 - **Optional:** reject an ntfy URL with no topic on save, while still allowing a root or
   trailing-slash URL with a custom template that sets `topic`.
