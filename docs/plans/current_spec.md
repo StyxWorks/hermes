@@ -2,8 +2,7 @@
 
 - **Source**: GitHub issues #131, #132, #133. No new provider, no new dependency, no new DI seam.
 - **Branch**: `feat/apprise-hardening`.
-- **Status**: draft. Needs supervisor review, then maintainer approval (section 7) before
-  implementation.
+- **Status**: supervisor approved. Needs maintainer approval (section 7) before implementation.
 
 ## 1. Introduction
 
@@ -115,7 +114,7 @@ type Request struct {
 	// default behaviour: retry network errors, 429 and 5xx.
 	//
 	// Classification assumes that the ClientFactory's transport does not
-	// retry requests itself, and that it reports a *net.OpError with Op
+	// retry requests or follow redirects itself, and that it reports a *net.OpError with Op
 	// "dial" only before any byte of the request is sent.
 	RetryOnlyIfUnsent bool
 }
@@ -155,7 +154,7 @@ Both facts are per-attempt `atomic.Bool` flags carried in the request context, n
 | Connection refused, DNS failure, unreachable | Yes | `OpError` `dial`, nothing sent |
 | `net.Dialer` timeout | Yes | `OpError` `dial` |
 | `http.Client.Timeout` expiring at any stage, dial included | No | `net/http` flattens the cause to text; unclassifiable |
-| Caller context cancelled or expired | No | Raw context error |
+| Caller context cancelled or expired | No | `ctx.Err() != nil` check |
 | Any followed redirect (301, 302, 303, 307, 308), whatever fails next, including 429 | No | The first server received the request |
 | HTTP(S) proxy, any connect failure | No | `net/http` reports `Op == "proxyconnect"`; retries are lost, safely |
 | SOCKS proxy, any connect failure | No | `net/http` reports `Op == "socks connect"`; same trade-off |
@@ -227,7 +226,8 @@ Each item is Red first, then Green, within its commit (section 6).
 - [ ] No `"and not"` tag example remains outside `docs/plans/`.
 - [ ] In both modes, a rendered key outside the allowlist fails `Send` with no request made.
 - [ ] A non-empty `Config.Tag` cannot be overridden by a template.
-- [ ] Apprise makes one request on timeout or 5xx, and still retries dial failures and 429.
+- [ ] Apprise makes one request on timeout or 5xx, and still retries dial failures and 429,
+      but nothing after a followed redirect.
 - [ ] Other providers' retry behaviour is unchanged.
 - [ ] Build, vet, staticcheck and tests pass; coverage is at least 85% in `transport` and
       `providers/apprise`; new exported identifiers have doc comments; no Charon import
