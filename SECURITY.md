@@ -6,8 +6,8 @@ Hermes is pre-1.0. Security fixes are released for the latest minor line only.
 
 | Version        | Supported |
 | -------------- | --------- |
-| 0.3.x (latest) | Yes       |
-| < 0.3          | No        |
+| Latest 0.x     | Yes       |
+| Older 0.x      | No        |
 
 ## Reporting a Vulnerability
 
