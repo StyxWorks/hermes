@@ -1,7 +1,7 @@
 # Technical Spec: redirect safety and cancellable backoff (#137, #138)
 
 - **Source**: GitHub issues #137 and #138. No new provider, dependency, DI seam or exported identifier.
-- **Status**: supervisor approved; awaiting maintainer approval (section 7).
+- **Status**: approved by the maintainer on 2026-12-21 with every recommendation in section 7.
 - **Base**: #136 is merged into `development` (merge commit `a5bb960`, all checks passed).
 - **Commits**: `fix:`, no `BREAKING CHANGE` footer (maintainer's choice); behaviour changes are
   disclosed in commit messages and PR bodies.
