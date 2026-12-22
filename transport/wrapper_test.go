@@ -1358,8 +1358,11 @@ func TestWrapperSendDoesNotRetryRejectedRedirect(t *testing.T) {
 
 					_, err := sendToServer(srv.URL, tc.checkRedirect, onlyIfUnsent)
 
-					if err == nil || !strings.HasPrefix(err.Error(), "outbound request failed: ") {
-						t.Errorf("err = %v, want an outbound request failure", err)
+					// Exact match: the underlying error quotes Location, which may
+					// carry secrets.
+					want := "outbound request failed: connection failed"
+					if err == nil || err.Error() != want {
+						t.Errorf("err = %v, want %q", err, want)
 					}
 					if first, target := len(srv.requests("/")), len(srv.requests("/x")); first != 1 || target != 0 {
 						t.Errorf("first = %d, target = %d, want 1 and 0", first, target)
@@ -1404,6 +1407,28 @@ func TestWrapperSendStopsRedirectLoopWithoutCheckRedirect(t *testing.T) {
 		if n := requests.Load(); n != 10 {
 			t.Errorf("onlyIfUnsent=%v: requests = %d, want 10", onlyIfUnsent, n)
 		}
+	}
+}
+
+// A client with its own CheckRedirect sets its own limit, not net/http's 10.
+func TestWrapperSendLeavesRedirectLimitToCheckRedirect(t *testing.T) {
+	permit := func(*http.Request, []*http.Request) error { return nil }
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 15 redirects, then 200.
+		if requests.Add(1) <= 15 {
+			http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
+		}
+	}))
+	defer srv.Close()
+
+	res, err := sendToServer(srv.URL, permit, false)
+
+	if err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("result = %+v, err = %v, want status 200", res, err)
+	}
+	if n := requests.Load(); n != 16 {
+		t.Errorf("requests = %d, want 16", n)
 	}
 }
 
