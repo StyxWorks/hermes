@@ -47,8 +47,11 @@ No exported signature, type or option changes.
 ### `transport/validate_default.go`
 
 ```go
-// lookupIPAddr resolves a host name. It is a variable so tests can supply a resolver.
-var lookupIPAddr = net.DefaultResolver.LookupIPAddr
+// lookupIPAddr resolves a host name. It reads net.DefaultResolver at call time, so a host that
+// replaces that resolver validates with the one it dials with. It is a variable for tests.
+var lookupIPAddr = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+	return net.DefaultResolver.LookupIPAddr(ctx, host)
+}
 
 // validateDefaultURL is DefaultURLValidator with a context that bounds the DNS lookup.
 func validateDefaultURL(ctx context.Context, rawURL string, allowHTTP bool) (string, error)
@@ -56,8 +59,15 @@ func validateDefaultURL(ctx context.Context, rawURL string, allowHTTP bool) (str
 
 - `DefaultURLValidator(rawURL, allowHTTP)` returns `validateDefaultURL(context.Background(), ...)`.
   Its behaviour does not change.
-- If the lookup fails and `ctx.Err() != nil`, return `ctx.Err()` itself, not the `*net.DNSError`,
-  which names the host. Every other error stays as it is.
+- Do not bind the method value (`net.DefaultResolver.LookupIPAddr`): that captures the resolver at
+  package init.
+- Only for hostnames (after the IP-literal branch): if `ctx.Err() != nil`, return it without looking
+  up, so a fast resolver cannot race an ended context.
+- If the lookup fails and `errors.Is(lookupErr, ctx.Err())`, return `ctx.Err()` itself, not the
+  `*net.DNSError`, which names the host. Every other lookup error keeps today's message, including
+  when the context ends just after a genuine failure.
+- Keep the `len(addrs) == 0` rejection, and pass only each `.IP` to `isAllowedIP` (drop `Zone`), as
+  `net.LookupIP` does today.
 
 ### `transport/wrapper.go`
 
@@ -77,10 +87,14 @@ func validateDefaultURL(ctx context.Context, rawURL string, allowHTTP bool) (str
 
 - Interrupted lookup, initial URL or redirect: `outbound request cancelled: context canceled` (or
   `... context deadline exceeded`), matching with `errors.Is`. No request is retried.
-- A policy rejection (scheme, private address, unresolvable host) while the context is alive or done
-  keeps its current error. A refused redirect is still a refusal.
-- A client timeout that expires during a redirect lookup, with `Send`'s context alive, stays a
-  refused redirect.
+- With an already ended context, only rejections made before the lookup keep their own error:
+  scheme, userinfo, missing host name and IP literal (and the `Wrapper`'s query-key check). A
+  hostname that would have been rejected as unresolvable or private reports cancellation, because
+  it is never looked up. The same applies on redirects: a hop that would have been refused for that
+  reason reports cancellation.
+- With the context alive, every rejection keeps its current error.
+- `req.Context()` in `CheckRedirect` does not carry `Client.Timeout`, so the client timeout does not
+  bound the redirect lookup. Only the context passed to `Send` does.
 - A caller's `CheckRedirect` that returns the context's error after the context ended now reports
   cancellation. This is consistent with the `Send` contract.
 - Custom validators behave exactly as before.
@@ -93,6 +107,9 @@ func validateDefaultURL(ctx context.Context, rawURL string, allowHTTP bool) (str
 
 - `Send`: the built-in validator's lookup stops when ctx ends. A validator supplied with
   `WithURLValidator` is not interrupted, so `Send` waits for it to return.
+- `Send`, replacing "A refused redirect keeps its own error": "A refused redirect keeps its own
+  error, except that when ctx has ended before the built-in validator can resolve the target's host
+  name, Send reports the cancellation instead."
 - `URLValidator`: it receives no context, so implementations should bound their own lookups with a
   timeout.
 - `DefaultURLValidator` and `WithURLValidator`: passing `DefaultURLValidator` explicitly loses
@@ -103,18 +120,25 @@ func validateDefaultURL(ctx context.Context, rawURL string, allowHTTP bool) (str
 ### Phase 1: failing tests
 
 The tests replace `lookupIPAddr` with a fake that signals entry and then blocks until its context
-ends (with a safety timeout), restored through `t.Cleanup`. No real DNS and no `t.Parallel`.
+ends (with a safety timeout) and returns `ctx.Err()`, restored through `t.Cleanup`. No real DNS and
+no `t.Parallel`.
 
 1. `Send`, default validator, cancel during the lookup: returns promptly,
    `errors.Is(err, context.Canceled)`, exact error text, client never called.
 2. The same with a deadline: `context.DeadlineExceeded`.
 3. `context.WithCancelCause` with a secret cause: the cause and the host name are not in the text.
 4. 307 to a same-origin hostname URL, cancel during the second lookup: cancellation error,
-   `Location` query secret absent, one request.
+   `Location` query secret absent, one request. Put the secret in `sig=`: `token`, `auth`, `apikey`
+   and `api_key` are rejected before the validator runs.
 5. Lookup fails with the context alive: `destination URL validation failed`.
 6. Context already cancelled and a private IP literal: still `destination URL validation failed`.
+   Context already cancelled and a hostname: cancellation error, and the resolver is not called. Also
+   on a redirect: a fake transport cancels, then returns a 307 to a same-origin hostname.
 7. Custom validator that cancels the context and returns an error: unchanged error.
 8. `NewWrapper(WithURLValidator(nil))` uses the context-aware path.
+9. Resolver swap: without faking `lookupIPAddr`, set `net.DefaultResolver` to a `PreferGo` resolver
+   whose `Dial` records the call and fails (restore in `t.Cleanup`), validate a `.invalid` host name,
+   and assert that `Dial` was called.
 
 Test 4 needs a name that stays in origin: use `http://localhost:<port>` with `WithAllowHTTP(true)`
 and a fake resolver that answers `127.0.0.1` first and blocks second.
@@ -161,8 +185,8 @@ prefix does not affect release-please; the squash or PR title must be `fix:`.
 
 ## 8. Open decisions
 
-1. Close #151 with this PR (recommended), recording custom validators as an accepted limitation, or
-   keep it open for option (b).
+1. Close #151 with this PR (recommended), or keep it open for option (b). Closing it should record
+   that custom validators still take no context, so `Send` waits for them.
 2. If Charon wants cancellable validation, that is a separate request for option (b) together with a
    change to `ValidateExternalURL`.
 3. Option (d) instead, if even the internal change is not wanted.
