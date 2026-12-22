@@ -7,7 +7,7 @@
     "helpers:pinGitHubActionDigests"
   ],
   "baseBranchPatterns": ["development"],
-  "semanticCommitType": "deps",
+  "semanticCommitType": "fix(deps)",
   "semanticCommitScope": null,
   "postUpdateOptions": ["npmDedupe"],
   "skipInstalls": false,
