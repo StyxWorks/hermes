@@ -142,6 +142,29 @@ never arrives on its own.
   have a real result.
 - Never report a task as "running, will report when it lands" and then go idle.
 
+## Execution Discipline: Memory-Capped Test Runs (MANDATORY)
+
+**Every command that runs test binaries** (`go test`, `go run`, `scripts/test-coverage.sh`), by the
+orchestrating session or any subagent, MUST run inside a memory-capped scope with a test timeout:
+
+```bash
+systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 go test -timeout 60s ./...
+systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 bash scripts/test-coverage.sh
+```
+
+**Why:** on 2026-12-21 a mutation test removed the HTTP redirect cap, a test server redirected
+forever, and `transport.test` grew to about 51 GB. The system's OOM protection then killed the
+maintainer's editors and other apps.
+
+**Rules:**
+- **Mutation testing** (deliberately breaking code to see that a test fails) is done only on a
+  scratch copy, always capped. Removing a bound (redirect cap, retry limit, size limit, timeout) is
+  the dangerous case: never run it uncapped.
+- A test that exercises a bound must end on its own when the bound is missing, for example a fake
+  server that stops redirecting after 50 requests.
+- If `systemd-run --user` is unavailable, do not run uncapped: report it and stop.
+- State this rule in every dispatch prompt that involves running tests.
+
 ## CI / Release
 
 - CI (`.github/workflows/ci.yml`): `go build`, `go vet`, `staticcheck`, `go test` + coverage gate,
