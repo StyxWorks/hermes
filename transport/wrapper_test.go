@@ -1030,6 +1030,30 @@ func TestRetryOnlyIfUnsentAmbiguousFailuresNotRetried(t *testing.T) {
 	}
 }
 
+// Each attempt gets its own state: headers written during one attempt must
+// not stop the retry of a later dial failure.
+func TestRetryOnlyIfUnsentStateIsPerAttempt(t *testing.T) {
+	calls := 0
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		switch calls {
+		case 1:
+			if trace := httptrace.ContextClientTrace(req.Context()); trace != nil && trace.WroteHeaders != nil {
+				trace.WroteHeaders()
+			}
+			return statusResponse(req, http.StatusTooManyRequests, ""), nil
+		case 2:
+			return nil, dialError()
+		default:
+			return statusResponse(req, http.StatusOK, ""), nil
+		}
+	})
+	attempts, res, err := sendCounted(context.Background(), rt, "http://example.com/", true)
+	if err != nil || attempts != 3 || res.Attempts != 3 {
+		t.Fatalf("attempts = %d, res = %+v, err = %v", attempts, res, err)
+	}
+}
+
 // http.Client.Timeout flattens the cause to text, even while dialling.
 func TestRetryOnlyIfUnsentClientTimeoutNotRetried(t *testing.T) {
 	release := make(chan struct{})
