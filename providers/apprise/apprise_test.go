@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -523,8 +525,50 @@ func TestStatusBehaviorRetries(t *testing.T) {
 	if err := New(statelessCfg(), newTestWrapper(rt, 3)).Send(context.Background(), notify.Message{Body: "x"}); err == nil {
 		t.Error("persistent 500 should fail")
 	}
-	if rt.calls != 3 {
-		t.Errorf("500 should retry: calls %d", rt.calls)
+	if rt.calls != 1 {
+		t.Errorf("500 must not retry: calls %d", rt.calls)
+	}
+}
+
+func TestDialErrorIsRetried(t *testing.T) {
+	calls := 0
+	rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		calls++
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+	})
+	err := New(statelessCfg(), newTestWrapper(rt, 3)).Send(context.Background(), notify.Message{Body: "x"})
+	if err == nil || calls != 3 {
+		t.Fatalf("calls = %d, want 3 (err=%v)", calls, err)
+	}
+}
+
+// A response timeout may mean the server is still fanning out, so the request
+// must not be repeated.
+func TestResponseTimeoutIsNotRetried(t *testing.T) {
+	var hits atomic.Int32
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		hits.Add(1)
+		<-release
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	w := transport.NewWrapper(
+		transport.WithURLValidator(passthroughValidator),
+		transport.WithClientFactory(func(bool, int) *http.Client {
+			return &http.Client{Timeout: 100 * time.Millisecond}
+		}),
+		transport.WithRetryPolicy(transport.RetryPolicy{MaxAttempts: 3, BaseDelay: time.Millisecond, MaxDelay: time.Millisecond}),
+	)
+	cfg := statelessCfg()
+	cfg.BaseURL = srv.URL
+	err := New(cfg, w).Send(context.Background(), notify.Message{Body: "x"})
+	if err == nil || !strings.Contains(err.Error(), "request timed out") {
+		t.Fatalf("got %v", err)
+	}
+	if n := hits.Load(); n != 1 {
+		t.Fatalf("server hit %d times, want 1", n)
 	}
 }
 
@@ -699,4 +743,121 @@ func TestSuccessBodyNotEchoed(t *testing.T) {
 			t.Errorf("error contains 2xx body text: %v", err)
 		}
 	})
+}
+
+// --- Payload key allowlist (#132) ---
+
+// customCfg returns cfg switched to a custom template.
+func customCfg(cfg Config, tmpl string) Config {
+	cfg.Template = "custom"
+	cfg.CustomTemplate = tmpl
+	return cfg
+}
+
+func modes() map[string]Config {
+	return map[string]Config{"stateless": statelessCfg(), "stateful": statefulCfg()}
+}
+
+func TestPayloadKeyAllowlist(t *testing.T) {
+	tests := []struct {
+		key, tmpl string
+	}{
+		{"urls", `{"body": "b", "urls": ["json://evil.test/"]}`},
+		{"attach", `{"body": "b", "attach": "http://evil.test/x"}`},
+		{"attachment", `{"body": "b", "attachment": "http://evil.test/x"}`},
+		{"attachments", `{"body": "b", "attachments": [{"url": "http://evil.test/x"}]}`},
+		{"tags", `{"body": "b", "tags": "all"}`},
+		{"unknown", `{"body": "b", "unknown": 1}`},
+		{"URLS", `{"body": "b", "URLS": "x"}`},
+		{"Body", `{"body": "b", "Body": "x"}`},
+		{"urls", `{"body": "b", "urls": null}`},
+	}
+	for mode, cfg := range modes() {
+		for _, tt := range tests {
+			t.Run(mode+"/"+tt.tmpl, func(t *testing.T) {
+				rt, err := send(t, customCfg(cfg, tt.tmpl), notify.Message{Body: "x"})
+				want := fmt.Sprintf("apprise payload key %q is not allowed (allowed: body, title, type, format, tag, template)", tt.key)
+				if err == nil || err.Error() != want {
+					t.Errorf("want %q, got %v", want, err)
+				}
+				if rt.calls != 0 {
+					t.Errorf("no request expected, got %d: %s", rt.calls, rt.lastBody)
+				}
+			})
+		}
+	}
+}
+
+func TestPayloadKeyErrorNamesFirstKeyWithoutValue(t *testing.T) {
+	tmpl := `{"body": "b", "zzz": "SENTINEL-Z", "attach": "SENTINEL-A"}`
+	// Repeated because map iteration order is random.
+	for range 20 {
+		_, err := send(t, customCfg(statelessCfg(), tmpl), notify.Message{Body: "x"})
+		if err == nil || !strings.Contains(err.Error(), `"attach"`) {
+			t.Fatalf("want first key in sorted order, got %v", err)
+		}
+		if strings.Contains(err.Error(), "SENTINEL") {
+			t.Fatalf("error contains a value: %v", err)
+		}
+	}
+}
+
+func TestPayloadAllowedKeys(t *testing.T) {
+	tmpl := `{"body": "b", "title": "t", "type": "warning", "format": "html", "tag": "qa", "template": {"NAME": "n"}}`
+	for mode, cfg := range modes() {
+		t.Run(mode, func(t *testing.T) {
+			rt, err := send(t, customCfg(cfg, tmpl), notify.Message{Body: "x"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got, want map[string]any
+			if err := json.Unmarshal(rt.lastBody, &got); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal([]byte(tmpl), &want); err != nil {
+				t.Fatal(err)
+			}
+			// The provider's own urls are injected after the check.
+			if mode == "stateless" {
+				want["urls"] = []any{"json://example.test/"}
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("payload %s", rt.lastBody)
+			}
+		})
+	}
+}
+
+func TestConfigTagOverridesTemplateTag(t *testing.T) {
+	for mode, cfg := range modes() {
+		t.Run(mode, func(t *testing.T) {
+			cfg.Tag = "devops"
+			rt, err := send(t, customCfg(cfg, `{"body": "b", "tag": "all"}`), notify.Message{Body: "x"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got map[string]any
+			_ = json.Unmarshal(rt.lastBody, &got)
+			if got["tag"] != "devops" {
+				t.Errorf("Config.Tag must win: %s", rt.lastBody)
+			}
+		})
+	}
+}
+
+func TestTemplateTagPassesWhenConfigTagEmpty(t *testing.T) {
+	for mode, cfg := range modes() {
+		t.Run(mode, func(t *testing.T) {
+			cfg.Tag = "  "
+			rt, err := send(t, customCfg(cfg, `{"body": "b", "tag": "all"}`), notify.Message{Body: "x"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got map[string]any
+			_ = json.Unmarshal(rt.lastBody, &got)
+			if got["tag"] != "all" {
+				t.Errorf("template tag must pass through: %s", rt.lastBody)
+			}
+		})
+	}
 }

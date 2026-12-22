@@ -1,143 +1,88 @@
-# QA / Security Report — `providers/apprise`
+# QA / Security Report: Apprise provider hardening (#131, #132, #133)
 
-- **Scope**: `providers/apprise` (new package), `providers/all` wiring. Branch
-  `feat/apprise-provider`, 4 commits ahead of `development`
-  (`85800f7` docs spec, `aa1d15e`/`3d6a6b2`/`789d0da` feat implementation).
-  `git diff development...HEAD` touches exactly: `docs/plans/current_spec.md`,
-  `providers/all/all.go`, `providers/all/all_test.go`,
-  `providers/apprise/{apprise.go,apprise_test.go,register.go,register_test.go}`.
-  No `transport/` changes — confirmed by the diff itself, consistent with spec §3.9.
-- **Reference**: `docs/plans/current_spec.md`. A `supervisor` implementation review
-  already ran and approved with zero blocking findings; this report is the
-  independent lint/coverage/security gate plus security-specific behavioral review,
-  not a repeat of that code review.
-- **Verdict: PASS. No blocking findings. Clear to proceed to the docs-only commit.**
+- **Date**: 2026-12-21
+- **Scope**: `git diff development...HEAD` on `feat/apprise-hardening` (HEAD `f04d06b`):
+  `providers/apprise`, `transport/{wrapper,retry}.go`, tests and docs.
+- **Reference**: `docs/plans/current_spec.md`.
+- **Verdict: PASS. No blocking findings.** No code was changed by this pass.
 
-## 1. Gate results
+## 1. Gates
 
-| # | Gate | Result |
+| Gate | Result |
+|---|---|
+| `gofmt -l .` | PASS (empty) |
+| `go build ./...`, `go vet ./...`, `staticcheck ./...` | PASS |
+| `go test -count=1 ./...` and `go test -race -count=1 ./...` | PASS |
+| `scripts/test-coverage.sh` (minimum 85%) | PASS: total 94.9%, `providers/apprise` 99.0%, `transport` 94.1% |
+| Docs-site sync and `zensical build --strict` | PASS |
+| Charon import grep (`Wikid82`, `StyxWorks`, `styxworks`) | PASS (no hits) |
+| Semgrep 1.190.0 (`p/golang`, `p/secrets`) | PASS: 0 findings |
+| Grype 0.124.0 (`dir:.`) | PASS with `docs-site/.venv` excluded. Without the exclusion it lists Medium/Low advisories for the local, untracked venv's `pip` |
+| Trivy 0.77.0 (CI-pinned image, `fs`, vuln and secret) | PASS: 0 vulnerabilities |
+| govulncheck v1.11.0, source mode | **No verdict locally** (see below) |
+| govulncheck v1.11.0, binary mode | PASS: no vulnerabilities, on a scratch binary importing `providers/all` and `transport` |
+| CodeQL | Not run (GitHub Actions only) |
+
+**govulncheck.** Source mode fails while loading the Go 1.27.5 standard library ("requires go1.27
+or later"), also when rebuilt with that toolchain and with a newer `golang.org/x/tools`. The cause
+was not identified. The CI `govulncheck` job succeeded on the latest `development` push, so this
+looks local. Binary mode is a weaker substitute. Check the CI job on the PR.
+
+**CodeQL.** A green run is not evidence of a clean scan here. Check the `autobuild` log for
+"requires newer Go version" (see `CLAUDE.md`).
+
+## 2. Review of the change
+
+Checked with a throwaway module outside the repository, against local test servers.
+
+**Retry with `RetryOnlyIfUnsent`** (server hits, opt-in versus default):
+
+| Case | Opt-in | Default |
 |---|---|---|
-| 1 | `go build ./...` | PASS |
-| 2 | `go vet ./...` | PASS |
-| 3 | `staticcheck ./...` | PASS (no output) |
-| 4 | `go test -count=1 ./...` | PASS — all 16 packages |
-| — | `go test -race -count=1 ./...` | PASS — all 16 packages (not in the requested list; run anyway since it was cheap and the provider does its own goroutine-adjacent work via `render.Render`'s exec-timeout goroutine) |
-| 5 | `bash scripts/test-coverage.sh` (≥85%) | PASS — total **94.8%** |
-| 5a | `providers/apprise` package coverage | **98.9%** (`Send` 98.4%, `New`/`resolveBaseURL`/`normalizeEnum`/`hasNonEmptyStringField`/`checkPayloadEnum` all 100%) — exceeds the spec's ≥90% target |
-| 6 | `grep -rn "Wikid82/charon" --include=*.go .` | PASS — **zero hits** (grep exit 1 = no match) |
-| 7 | `gofmt -l .` | PASS — empty output, whole repo |
-| 8 | `govulncheck ./...` | **Could not produce a verdict** — see "Tooling note" below. Not a code finding. |
-| 9a | Semgrep (`p/golang` + `p/secrets`, via the exact image pinned in `security-scan.yml`, run locally with Docker) | PASS — 79 rules run on 101 files, **0 findings** |
-| 9b | Grype (`dir:.` scan, local binary) | PASS — **0 matches** of any severity |
-| 9c | Trivy (`fs --scanners vuln,secret`, local binary) | PASS — 0 language-specific files flagged, no secrets table emitted (0 findings); JSON/SARIF `--output` writes failed silently under this environment's snap confinement (file never materialized outside the snap sandbox) but the table-format run to stdout completed cleanly and is consistent with Grype/Semgrep's results |
-| — | CodeQL | Not run locally (GitHub-Actions-only). Per `CLAUDE.md`'s documented gap, a green CodeQL job is not itself evidence of a clean scan for this repo until the `autobuild` step log is checked for "requires newer Go version" (go1.27.0 directive vs. the bundled extractor). Not evaluated as part of this report; flagging per instructions, not re-litigating it. |
+| Handler aborts after receiving the request (HTTP/1.1, HTTP/2) | 1 | 3 |
+| `Client.Timeout`, `ResponseHeaderTimeout` | 1 | 3 |
+| 502 | 1 | 3 |
+| 429 | 3 | 3 |
+| 301, 302, 303, 307, 308 to a closed port | 1 | 3 |
 
-**Tooling note — govulncheck (local environment, not a code finding):**
-`govulncheck@v1.11.0` is installed and on `PATH`, and was run per the gate instructions, but it failed to load packages:
+An abort on a reused pooled connection was not replayed. Attempts stay bounded by
+`RetryPolicy.MaxAttempts`; the opt-in only narrows what is retried, so it adds no amplification
+path. The default path is unchanged. The per-attempt flags are atomics held in the request
+context, and the race run is clean.
 
-```
-/home/jeremy/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.linux-amd64/src/internal/poll/splice_linux.go:237:21: use of promoted field splicePipeFields.rfd in struct literal of type splicePipe requires go1.27 or later
-/home/jeremy/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.linux-amd64/src/math/rand/v2/rand.go:213:18: generic method requires go1.27 or later
-```
+**SSRF and URL validation.** `validateDestination`, `DefaultURLValidator` and `resolveBaseURL` are
+not changed. The redirect guard only gains `markRedirected`, ahead of the existing checks; redirect
+targets are still re-validated.
 
-This is the *bundled stdlib source* (not this repo's code) failing to parse under whatever
-`go/types`-based analysis `govulncheck`'s `golang.org/x/tools/go/packages` loader uses
-internally — the installed Go toolchain itself is `go1.27.5` (matches `go.mod`'s `go 1.27.5`
-directive) and `go build`/`go vet`/`go test` all succeed normally, so this is specifically a
-case of a third-party analysis tool's bundled syntax/type-checking support trailing the
-`go1.27` language surface — structurally the same category of gap `CLAUDE.md` already documents
-for CodeQL's Go extractor, just manifesting in a second tool. **This is not a vulnerability
-finding and not introduced by this PR** — it is an environment/toolchain compatibility gap that
-predates and is unrelated to the `apprise` provider's code. Worth flagging to the maintainer:
-CI's `govulncheck` job (`.github/workflows/security-scan.yml`) pins the identical
-`GOVULNCHECK_VERSION: v1.11.0` and uses `actions/setup-go` with `go-version-file: go.mod`
-(same `go 1.27.5`), so there is a real possibility the CI job hits the same failure — in which
-case its `Scan (SARIF)` step itself fails (the workflow treats a non-zero scan exit as a failed
-job, not a silent "0 findings" the way CodeQL's extraction gap does), so a red govulncheck job
-would at least be visibly red rather than falsely green. Recommend the maintainer check the
-actual CI run for this branch rather than assume parity with this local result either way.
+**Payload allowlist.** `urls`, `Attach`, `tags` and a unicode-escaped `urls` key were each rejected
+with zero requests made. The check runs on the decoded map and the map is re-marshalled, so the
+server receives only the keys that were checked. The error names the key, not its value. A
+configured `Tag` and the configured `URLs` overwrite anything rendered.
 
-## 2. Security-specific behavioral review
-
-**SSRF boundary — PASS.** Read `Send` end to end (`apprise.go:171-276`): the only value ever
-handed to `wrapper.Send` as `transport.Request.URL` is `target`, built at `apprise.go:211-214`
-as `base + "/notify"` or `base + "/notify/" + url.PathEscape(key)`, where `base` comes only from
-`resolveBaseURL(c.cfg.BaseURL)`. `Config.URLs` is never concatenated into any URL — it is only
-ever assigned into the JSON payload map (`payload["urls"] = urls`, `apprise.go:250`), which
-becomes request *body*, not request URL. `Config.Tag` and `Config.ConfigKey` get the same
-treatment: `Tag` goes into the JSON body only; `ConfigKey` is grammar-checked against
-`^[A-Za-z0-9_-]{1,128}$` *and* `url.PathEscape`'d before being appended as a path segment, so it
-cannot inject an extra path segment, `..` traversal, or a scheme/host override. `resolveBaseURL`
-itself never calls the injected `URLValidator` — that only happens once, inside
-`transport.Wrapper.Send` → `validateDestination` → `w.urlValidator(rawURL, w.allowHTTP)`
-(`wrapper.go:172,262`) — confirmed by `TestSSRFValidatorRejection`, which wires a
-rejecting validator and asserts zero HTTP calls. No bypass found.
-
-**Credential hygiene — PASS, and stronger than "tests happen to pass."** `BasicAuthUser`/
-`BasicAuthPassword` are read in exactly one place in `apprise.go` (`:263-266`), to build the
-`Authorization: Basic ...` header value, and nowhere else. Critically, `render.TemplateData`
-(`providers/internal/render/render.go:83-92`) builds the template-execution data map from
-`notify.Message` alone — `Config` (and therefore the two secret fields) is never passed into
-`render.Render` at all. This means a malformed `CustomTemplate` cannot echo a secret back via a
-parse or exec error (`text/template` error messages only ever quote the *template source text*
-or describe missing/unevaluable fields in the data map — the secrets are structurally absent
-from that data map, not just "not referenced by the built-in templates"). I specifically checked
-the path `TestSecretHygiene` doesn't exercise: a `CustomTemplate` that tries to dereference the
-secret directly (e.g. `{{.BasicAuthUser}}`) — this produces `text/template`'s generic "can't
-evaluate field BasicAuthUser in type map[string]interface {}" error, never the credential value,
-because the field genuinely isn't in the map. I also checked the transport-failure and 4xx-hint
-paths: `sanitizeTransportErrorReason` (`wrapper.go:360-381`) reduces any network error to one of
-six fixed strings (never echoes the original error text, which is where a crafted error message
-like the test's `"dial failed for Basic ..."` would otherwise leak from); `extractProviderErrorHint`
-(`wrapper.go:387-410`) only reads the **response** body's `description`/`message`/`error`/
-`error_description` string keys, capped at 100 chars — it has no access to the request's
-`Authorization` header at all, so even a maximally adversarial Apprise server cannot make this
-path leak the credential it was itself sent (it would have to already know the credential to echo
-it, at which point there's nothing left to leak). No path found, tested or otherwise, where
-either secret field reaches a log, panic, or returned error string.
-
-**`sanitizeOutboundHeaders` allowlists `authorization` — CONFIRMED.** `wrapper.go:336-347`'s
-`allowed` map includes `"authorization": {}`. Correctness-with-a-security-angle check passes:
-the Basic Auth header this provider sets is not silently stripped before send, so auth against a
-server with `APPRISE_AUTH_REQUIRED=yes` will not silently fail. `TestAuthorizationHeaderPresence`
-and `TestRequestShapeStateless`/`Stateful` both assert the header's presence/absence and exact
-value end-to-end through the real `sanitizeOutboundHeaders` call (these tests go through
-`transport.Wrapper.Send`, not a mock of it, so this is exercised for real, not assumed).
-
-**Retry/status mapping — PASS, no new amplification risk.** `transport/retry.go`'s `shouldRetry`
-only retries network errors, HTTP 429, and HTTP ≥500. Every status this provider's spec (§3.5)
-documents — 400, 401, 403, 404, 406, 424, 431 — falls outside that set, and
-`TestStatusBehaviorNonRetryable` confirms exactly one attempt for all of
-`{400,401,403,404,406,424,431}` including 424 specifically (Apprise's own partial-failure
-signal, which per the spec's research is closer to terminal than transient). `429`/`5xx`/network
-errors retry per the host's `RetryPolicy.MaxAttempts`, which is finite and shared, unmodified
-transport behavior — no apprise-specific widening of the retryable set. The one duplicate-send
-risk that exists (a slow server-side fan-out timing out client-side and triggering a retry that
-re-runs the *entire* fan-out) is exactly the risk already disclosed in `Config.BaseURL`'s doc
-comment (`apprise.go:58-71`) and spec §3.2/§3.5 — I did not find anything beyond that already-
-disclosed caveat. In particular: `Config.URLs` and `ConfigKey` do not change the retry *set* at
-all (they only affect payload shape/target path), so there's no new amplification vector from the
-stateless/stateful distinction itself.
-
-**No `github.com/Wikid82/charon` import** — confirmed (gate #6), zero hits, blocking rule satisfied.
+**Secrets.** The change adds no logging and no error that carries a URL, token or credential.
 
 ## 3. Findings
 
-**None, blocking or otherwise, beyond the tooling note in §1.** This is a smaller and cleaner
-surface than most prior providers reviewed in this repo (`providers/pinglet`'s prior QA report,
-for comparison, carried four non-blocking LOW/INFO items); `providers/apprise` has no equivalent
-open item — its test suite already covers injection/enum/empty-element/path-escaping cases inline
-(`TestConfigKeyGrammar`, `TestURLsEmptyElementRejected`, `TestCustomTemplateEnumRejections`) that
-`providers/pinglet` had to flag as a LOW gap to add later.
+No CRITICAL, HIGH or MEDIUM findings.
 
-## 4. Conclusion
+### LOW-1 (pre-existing): a 301/302/303 is reported as success without the POST being delivered
 
-All mandatory gates pass with margin (94.8% total / 98.9% for `providers/apprise`), the
-no-Charon-import rule holds, locally-runnable security scanners (Semgrep, Grype, Trivy) all
-report zero findings, and every security property called out in the task — SSRF-validator
-non-bypass, credential non-echo, `Authorization` header allowlisting, and retry/amplification
-behavior — was independently traced through the actual code paths, not just assumed from the
-existing test names. `govulncheck` could not be made to produce a verdict in this local
-environment for toolchain-compatibility reasons unrelated to this provider's code (see §1); this
-is reported transparently rather than either treated as a pass or allowed to silently block.
-**Cleared to proceed to the `docs:` commit that closes out this feature.**
+With the default client, `POST /` answered by 302 is followed as `GET /x`; a 200 there makes
+`Send` return nil. Reproduced. The body is not re-sent, so a misconfigured or redirecting Apprise
+endpoint can silently drop notifications. Not introduced by this branch.
+**Remediation**: in `applyRedirectGuard`, return an error when `req.Method != via[0].Method`. File
+as a separate issue.
+
+### LOW-2 (pre-existing): backoff ignores context cancellation
+
+`waitBeforeRetry` calls `time.Sleep`, so a cancelled `Send` returns only after the delay.
+Found by reading the code. **Remediation**: wait on a timer and `ctx.Done()`.
+
+### Info
+
+- The `RetryOnlyIfUnsent` doc comment assumes the transport does not retry requests. Go's HTTP/2
+  transport can replay a request the server refused as unprocessed (`GOAWAY`, `REFUSED_STREAM`).
+  That is safe by protocol; not reproduced here. The wording could say so.
+- An allowed `template` object can fill `${NAME}` placeholders in a saved configuration (risk R3 in
+  the spec, accepted).
+- The shared-client race in `applyRedirectGuard` is filed as #135 and was not assessed.

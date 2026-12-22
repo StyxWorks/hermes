@@ -8,8 +8,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	neturl "net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -861,5 +863,316 @@ func TestWrapperSendCanceledContext(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("expected error for canceled context")
+	}
+}
+
+// --- Request.RetryOnlyIfUnsent ---
+
+// sendCounted sends to url through rt with three attempts available and
+// reports how many attempts were made, counted via the backoff sleeps.
+func sendCounted(ctx context.Context, rt http.RoundTripper, url string, onlyIfUnsent bool, opts ...Option) (int, *Result, error) {
+	base := []Option{
+		WithClientFactory(func(bool, int) *http.Client { return &http.Client{Transport: rt} }),
+		WithRetryPolicy(RetryPolicy{MaxAttempts: 3}),
+	}
+	w := newTestWrapper(append(base, opts...)...)
+	attempts := 1
+	w.sleep = func(time.Duration) { attempts++ }
+	res, err := w.Send(ctx, Request{URL: url, Body: []byte(`{}`), RetryOnlyIfUnsent: onlyIfUnsent})
+	return attempts, res, err
+}
+
+func statusResponse(req *http.Request, status int, location string) *http.Response {
+	header := make(http.Header)
+	if location != "" {
+		header.Set("Location", location)
+	}
+	return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader("")), Request: req}
+}
+
+// closedAddr returns a loopback address with nothing listening on it.
+func closedAddr(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return addr
+}
+
+func dialError() error {
+	return &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+}
+
+func TestRetryOnlyIfUnsentRetriesDialFailures(t *testing.T) {
+	tests := map[string]struct {
+		rt  http.RoundTripper
+		url string
+	}{
+		"refused connection": {&http.Transport{}, "http://" + closedAddr(t) + "/"},
+		"dialer timeout": {
+			&http.Transport{DialContext: (&net.Dialer{Timeout: time.Nanosecond}).DialContext},
+			"http://" + closedAddr(t) + "/",
+		},
+		"stub dial OpError": {
+			roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, dialError() }),
+			"http://example.com/",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			attempts, _, err := sendCounted(context.Background(), tt.rt, tt.url, true)
+			if err == nil || attempts != 3 {
+				t.Fatalf("attempts = %d, want 3 (err=%v)", attempts, err)
+			}
+		})
+	}
+}
+
+func TestRetryOnlyIfUnsentRetries429(t *testing.T) {
+	calls := 0
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if calls == 1 {
+			return statusResponse(req, http.StatusTooManyRequests, ""), nil
+		}
+		return statusResponse(req, http.StatusOK, ""), nil
+	})
+	attempts, res, err := sendCounted(context.Background(), rt, "http://example.com/", true)
+	if err != nil || attempts != 2 || res.Attempts != 2 {
+		t.Fatalf("attempts = %d, res = %+v, err = %v", attempts, res, err)
+	}
+}
+
+// The stubs below fire no httptrace hooks, so only the redirect rule stops
+// the retry.
+func TestRetryOnlyIfUnsentNeverRetriesAfterRedirect(t *testing.T) {
+	tests := map[string]struct {
+		status int
+		next   func(*http.Request) (*http.Response, error)
+	}{
+		"307 then dial error": {http.StatusTemporaryRedirect, func(*http.Request) (*http.Response, error) {
+			return nil, dialError()
+		}},
+		"302 then 429": {http.StatusFound, func(req *http.Request) (*http.Response, error) {
+			return statusResponse(req, http.StatusTooManyRequests, ""), nil
+		}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/next" {
+					return tt.next(req)
+				}
+				return statusResponse(req, tt.status, "/next"), nil
+			})
+			attempts, _, err := sendCounted(context.Background(), rt, "http://example.com/", true)
+			if err == nil || attempts != 1 {
+				t.Fatalf("attempts = %d, want 1 (err=%v)", attempts, err)
+			}
+		})
+	}
+}
+
+func TestRetryOnlyIfUnsentAmbiguousFailuresNotRetried(t *testing.T) {
+	stubErr := func(err error) http.RoundTripper {
+		return roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, err })
+	}
+	stubStatus := func(code int) http.RoundTripper {
+		return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return statusResponse(req, code, ""), nil
+		})
+	}
+
+	tlsServer := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer tlsServer.Close()
+
+	proxyURL := func(scheme string) func(*http.Request) (*neturl.URL, error) {
+		return http.ProxyURL(&neturl.URL{Scheme: scheme, Host: closedAddr(t)})
+	}
+
+	const target = "http://example.com/"
+	tests := map[string]struct {
+		rt  http.RoundTripper
+		url string
+	}{
+		"500":                     {stubStatus(500), target},
+		"502":                     {stubStatus(502), target},
+		"503":                     {stubStatus(503), target},
+		"504":                     {stubStatus(504), target},
+		"424":                     {stubStatus(424), target},
+		"read OpError":            {stubErr(&net.OpError{Op: "read", Err: errors.New("connection reset")}), target},
+		"proxyconnect":            {stubErr(&net.OpError{Op: "proxyconnect", Err: dialError()}), target},
+		"socks connect":           {stubErr(&net.OpError{Op: "socks connect", Err: dialError()}), target},
+		"unwrapped DNS error":     {stubErr(&net.DNSError{Err: "no such host"}), target},
+		"plain error":             {stubErr(errors.New("connection timeout")), target},
+		"unreachable HTTP proxy":  {&http.Transport{Proxy: proxyURL("http")}, target},
+		"unreachable SOCKS proxy": {&http.Transport{Proxy: proxyURL("socks5")}, target},
+		"TLS failure":             {&http.Transport{}, tlsServer.URL},
+		"dial error after headers were written": {roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if trace := httptrace.ContextClientTrace(req.Context()); trace != nil && trace.WroteHeaders != nil {
+				trace.WroteHeaders()
+			}
+			return nil, dialError()
+		}), target},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			attempts, _, err := sendCounted(context.Background(), tt.rt, tt.url, true)
+			if err == nil || attempts != 1 {
+				t.Fatalf("attempts = %d, want 1 (err=%v)", attempts, err)
+			}
+		})
+	}
+}
+
+// Each attempt gets its own state: headers written during one attempt must
+// not stop the retry of a later dial failure.
+func TestRetryOnlyIfUnsentStateIsPerAttempt(t *testing.T) {
+	calls := 0
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		switch calls {
+		case 1:
+			if trace := httptrace.ContextClientTrace(req.Context()); trace != nil && trace.WroteHeaders != nil {
+				trace.WroteHeaders()
+			}
+			return statusResponse(req, http.StatusTooManyRequests, ""), nil
+		case 2:
+			return nil, dialError()
+		default:
+			return statusResponse(req, http.StatusOK, ""), nil
+		}
+	})
+	attempts, res, err := sendCounted(context.Background(), rt, "http://example.com/", true)
+	if err != nil || attempts != 3 || res.Attempts != 3 {
+		t.Fatalf("attempts = %d, res = %+v, err = %v", attempts, res, err)
+	}
+}
+
+// http.Client.Timeout flattens the cause to text, even while dialling.
+func TestRetryOnlyIfUnsentClientTimeoutNotRetried(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	defer srv.Close()
+	defer close(release)
+
+	transports := map[string]http.RoundTripper{
+		"awaiting response": &http.Transport{},
+		"while dialling": &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+			<-release
+			return nil, dialError()
+		}},
+	}
+	for name, rt := range transports {
+		t.Run(name, func(t *testing.T) {
+			factory := WithClientFactory(func(bool, int) *http.Client {
+				return &http.Client{Transport: rt, Timeout: 50 * time.Millisecond}
+			})
+			attempts, _, err := sendCounted(context.Background(), nil, srv.URL, true, factory)
+			if err == nil || !strings.Contains(err.Error(), "timed out") || attempts != 1 {
+				t.Fatalf("attempts = %d, want 1 (err=%v)", attempts, err)
+			}
+		})
+	}
+}
+
+func TestRetryOnlyIfUnsentRedirectToClosedPort(t *testing.T) {
+	target := "http://" + closedAddr(t) + "/"
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		http.Redirect(w, r, target, http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+
+	attempts, _, err := sendCounted(context.Background(), &http.Transport{}, srv.URL, true)
+	if err == nil || attempts != 1 || hits.Load() != 1 {
+		t.Fatalf("attempts = %d, hits = %d, want 1 (err=%v)", attempts, hits.Load(), err)
+	}
+}
+
+func TestRetryOnlyIfUnsentCancelledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		cancel()
+		return nil, dialError()
+	})
+	attempts, _, err := sendCounted(ctx, rt, "http://example.com/", true)
+	if err == nil || attempts != 1 {
+		t.Fatalf("attempts = %d, want 1 (err=%v)", attempts, err)
+	}
+}
+
+// Run with -race: the per-attempt flags must not be shared between sends.
+func TestRetryOnlyIfUnsentConcurrentSends(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect" {
+			http.Redirect(w, r, "/limited", http.StatusTemporaryRedirect)
+			return
+		}
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+
+	var redirects, limited atomic.Int32
+	w := newTestWrapper(
+		WithClientFactory(func(bool, int) *http.Client {
+			return &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				switch req.Header.Get("X-Request-ID") {
+				case "redirect":
+					redirects.Add(1)
+				case "limited":
+					limited.Add(1)
+				}
+				return http.DefaultTransport.RoundTrip(req)
+			})}
+		}),
+		WithRetryPolicy(RetryPolicy{MaxAttempts: 3}),
+	)
+	w.sleep = func(time.Duration) {}
+
+	const n = 20
+	var wg sync.WaitGroup
+	for range n {
+		for _, path := range []string{"redirect", "limited"} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, err := w.Send(context.Background(), Request{
+					URL:               srv.URL + "/" + path,
+					Headers:           map[string]string{"X-Request-ID": path},
+					RetryOnlyIfUnsent: true,
+				})
+				if err == nil {
+					t.Error("expected an error")
+				}
+			}()
+		}
+	}
+	wg.Wait()
+
+	// Redirected sends make one attempt of two hops; the others three attempts.
+	if redirects.Load() != 2*n || limited.Load() != 3*n {
+		t.Fatalf("round trips: redirect %d (want %d), limited %d (want %d)", redirects.Load(), 2*n, limited.Load(), 3*n)
+	}
+}
+
+// The zero value keeps retrying after a followed redirect and on 5xx.
+func TestRetryDefaultUnchangedAfterRedirect(t *testing.T) {
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/next" {
+			return statusResponse(req, http.StatusBadGateway, ""), nil
+		}
+		return statusResponse(req, http.StatusTemporaryRedirect, "/next"), nil
+	})
+	attempts, _, err := sendCounted(context.Background(), rt, "http://example.com/", false)
+	if err == nil || attempts != 3 {
+		t.Fatalf("attempts = %d, want 3 (err=%v)", attempts, err)
 	}
 }
