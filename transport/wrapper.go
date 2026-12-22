@@ -8,11 +8,14 @@ package transport
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	neturl "net/url"
 	"strings"
@@ -548,12 +551,32 @@ func sanitizeOutboundHeaders(headers map[string]string) map[string]string {
 	return sanitized
 }
 
+// sanitizeTransportErrorReason maps err to a fixed reason string. It never
+// reads the request URL, and ignores host names where the error's type allows,
+// so that neither can choose the reason.
 func sanitizeTransportErrorReason(err error) string {
 	if err == nil {
 		return "connection failed"
 	}
 
-	errText := strings.ToLower(strings.TrimSpace(err.Error()))
+	// The text of a *url.Error includes the request URL.
+	var urlErr *neturl.Error
+	if errors.As(err, &urlErr) && urlErr.Err != nil {
+		err = urlErr.Err
+	}
+
+	// Certificate errors quote the names in the certificate and the host.
+	if isCertificateError(err) {
+		return "tls handshake failed"
+	}
+
+	errText := err.Error()
+	// A DNS error's text includes the host name; its Err field does not.
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		errText = dnsErr.Err
+	}
+	errText = strings.ToLower(strings.TrimSpace(errText))
 
 	switch {
 	case strings.Contains(errText, "no such host"):
@@ -569,6 +592,18 @@ func sanitizeTransportErrorReason(err error) string {
 	default:
 		return "connection failed"
 	}
+}
+
+// isCertificateError reports whether err is a certificate verification failure.
+func isCertificateError(err error) bool {
+	var (
+		verification     *tls.CertificateVerificationError
+		hostname         x509.HostnameError
+		unknownAuthority x509.UnknownAuthorityError
+		invalid          x509.CertificateInvalidError
+	)
+	return errors.As(err, &verification) || errors.As(err, &hostname) ||
+		errors.As(err, &unknownAuthority) || errors.As(err, &invalid)
 }
 
 // extractProviderErrorHint attempts to extract a short, human-readable
