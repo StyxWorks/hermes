@@ -1,12 +1,15 @@
 package transport
 
 import (
+	"context"
 	crand "crypto/rand"
 	"errors"
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -47,6 +50,52 @@ func shouldRetry(resp *http.Response, err error) bool {
 	}
 
 	return resp.StatusCode >= http.StatusInternalServerError
+}
+
+// attemptState records what happened during one attempt of a request with
+// RetryOnlyIfUnsent set. It travels in the request context, which net/http
+// carries over to redirect requests.
+type attemptState struct {
+	wrote      atomic.Bool // request headers were written
+	redirected atomic.Bool // a redirect was followed
+}
+
+type attemptStateKey struct{}
+
+// withAttemptState returns a context for a single attempt that records into
+// the returned attemptState.
+func withAttemptState(ctx context.Context) (context.Context, *attemptState) {
+	state := &attemptState{}
+	ctx = context.WithValue(ctx, attemptStateKey{}, state)
+	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteHeaders: func() { state.wrote.Store(true) },
+	}), state
+}
+
+// markRedirected records that the attempt owning req followed a redirect.
+func markRedirected(req *http.Request) {
+	if req == nil {
+		return
+	}
+	if state, ok := req.Context().Value(attemptStateKey{}).(*attemptState); ok {
+		state.redirected.Store(true)
+	}
+}
+
+// retryAllowed applies the default retry rule when state is nil, and the
+// RetryOnlyIfUnsent rule otherwise.
+func retryAllowed(ctx context.Context, state *attemptState, resp *http.Response, err error) bool {
+	if state == nil {
+		return shouldRetry(resp, err)
+	}
+	if ctx.Err() != nil || state.redirected.Load() {
+		return false
+	}
+	if err != nil {
+		var opErr *net.OpError
+		return !state.wrote.Load() && errors.As(err, &opErr) && opErr.Op == "dial"
+	}
+	return resp != nil && resp.StatusCode == http.StatusTooManyRequests
 }
 
 // defaultJitterNanos returns a random duration (as nanoseconds) in
