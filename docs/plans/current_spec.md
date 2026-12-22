@@ -140,6 +140,10 @@ install the guard on the copy and use the copy for the send, so the factory's va
 written. This also keeps the nil check above reliable for shared clients. `applyRedirectGuard`
 keeps its current form; the copy is made in `Send`, after a nil check.
 
+**Added to PR 1 at the maintainer's request** (`1b1688d`): redirects are followed only within the
+original origin (same host name, with the same scheme and port, or `http` to `https` on the default
+ports). Others are refused and not retried.
+
 ### 3.3 PR 2 (#138), `transport/wrapper.go`
 
 ```go

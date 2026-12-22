@@ -202,9 +202,12 @@ if err != nil {
 `transport.Wrapper`, and so every provider except email, follows only `307` and `308` redirects,
 which keep the `POST` and its body. A nil error means the final response status was below `300`.
 
+- A redirect is followed only within the origin of the original URL: the same host name, with the
+  same scheme and port, or an upgrade from `http` to `https` on the default ports. Another host name
+  (subdomains included), another port and `https` to `http` are refused. Configure the final URL.
 - `301`, `302` and `303` are never followed, and any other final `3xx` is an error too, including
   one your client leaves unfollowed by returning `http.ErrUseLastResponse`.
-- A refused redirect (those statuses, a target your `URLValidator` rejects, or an error from your
+- A refused redirect (those statuses, a target outside the origin, a target your `URLValidator` rejects, or an error from your
   `CheckRedirect`) is not retried. The one exception is a `3xx` with an unparseable `Location`,
   which is still retried by default (not under `Request.RetryOnlyIfUnsent`).
 - **Post/redirect/get endpoints:** an endpoint that processes the `POST` and then answers `302` or
