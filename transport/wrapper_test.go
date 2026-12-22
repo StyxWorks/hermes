@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -627,12 +628,16 @@ func TestWaitBeforeRetryBasic(t *testing.T) {
 	wrapper.retryPolicy.BaseDelay = 100 * time.Millisecond
 	wrapper.retryPolicy.MaxDelay = 1 * time.Second
 
-	wrapper.waitBeforeRetry(1)
+	if err := wrapper.waitBeforeRetry(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
 	if sleptDuration != 100*time.Millisecond {
 		t.Fatalf("expected 100ms delay for attempt 1, got %v", sleptDuration)
 	}
 
-	wrapper.waitBeforeRetry(2)
+	if err := wrapper.waitBeforeRetry(context.Background(), 2); err != nil {
+		t.Fatal(err)
+	}
 	if sleptDuration != 200*time.Millisecond {
 		t.Fatalf("expected 200ms delay for attempt 2, got %v", sleptDuration)
 	}
@@ -646,7 +651,9 @@ func TestWaitBeforeRetryClampedToMax(t *testing.T) {
 	wrapper.retryPolicy.BaseDelay = 1 * time.Second
 	wrapper.retryPolicy.MaxDelay = 2 * time.Second
 
-	wrapper.waitBeforeRetry(5)
+	if err := wrapper.waitBeforeRetry(context.Background(), 5); err != nil {
+		t.Fatal(err)
+	}
 	if sleptDuration != 2*time.Second {
 		t.Fatalf("expected clamped delay of 2s, got %v", sleptDuration)
 	}
@@ -658,7 +665,20 @@ func TestWaitBeforeRetryDefaults(t *testing.T) {
 	wrapper.sleep = nil
 	wrapper.retryPolicy.BaseDelay = 1 * time.Millisecond
 	wrapper.retryPolicy.MaxDelay = 2 * time.Millisecond
-	wrapper.waitBeforeRetry(1)
+	if err := wrapper.waitBeforeRetry(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWaitBeforeRetryContextAlreadyDone(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	wrapper := newTestWrapper()
+	wrapper.sleep = func(time.Duration) { t.Error("waited although the context had ended") }
+
+	if err := wrapper.waitBeforeRetry(ctx, 1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
 }
 
 func TestWrapperSendExhaustsRetriesOnTransportError(t *testing.T) {
@@ -1374,7 +1394,7 @@ func TestWrapperSendDoesNotRetryRejectedRedirect(t *testing.T) {
 
 					// Exact match: the underlying error quotes Location, which may
 					// carry secrets.
-					want := "outbound request failed: connection failed"
+					want := "outbound request failed: redirect was not followed"
 					if err == nil || err.Error() != want {
 						t.Errorf("err = %v, want %q", err, want)
 					}
@@ -1384,6 +1404,19 @@ func TestWrapperSendDoesNotRetryRejectedRedirect(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// The reason is fixed: it must not be derived from the Location text, which the
+// underlying error quotes.
+func TestWrapperSendRejectedRedirectReasonIgnoresLocation(t *testing.T) {
+	srv := newRedirectServer(t, map[string]hop{"/": {http.StatusTemporaryRedirect, "/tls?token=a"}})
+
+	_, err := sendToServer(srv.URL, nil, false)
+
+	want := "outbound request failed: redirect was not followed"
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q", err, want)
 	}
 }
 
@@ -1415,8 +1448,9 @@ func TestWrapperSendStopsRedirectLoopWithoutCheckRedirect(t *testing.T) {
 		_, err := sendToServer(srv.URL, nil, onlyIfUnsent)
 		srv.Close()
 
-		if err == nil || !strings.HasPrefix(err.Error(), "outbound request failed: ") {
-			t.Errorf("onlyIfUnsent=%v: err = %v, want an outbound request failure", onlyIfUnsent, err)
+		want := "outbound request failed: redirect was not followed"
+		if err == nil || err.Error() != want {
+			t.Errorf("onlyIfUnsent=%v: err = %v, want %q", onlyIfUnsent, err, want)
 		}
 		if n := requests.Load(); n != 10 {
 			t.Errorf("onlyIfUnsent=%v: requests = %d, want 10", onlyIfUnsent, n)
@@ -1649,5 +1683,462 @@ func TestWrapperSendRefusesHostRewrittenByHook(t *testing.T) {
 	assertCrossOriginRefused(t, err, http.StatusTemporaryRedirect)
 	if n := len(second.requests("/target")); n != 0 {
 		t.Errorf("second server hit %d times, want 0", n)
+	}
+}
+
+// --- Cancellable backoff ---
+
+// newBackoffWrapper returns a Wrapper that answers through rt and waits
+// hour-long delays on the real timer, so only the context can end a wait.
+func newBackoffWrapper(rt http.RoundTripper, maxAttempts int) *Wrapper {
+	w := newTestWrapper(
+		WithClientFactory(func(bool, int) *http.Client { return &http.Client{Transport: rt} }),
+		WithRetryPolicy(RetryPolicy{MaxAttempts: maxAttempts, BaseDelay: time.Hour, MaxDelay: time.Hour}),
+	)
+	w.sleep = nil
+	return w
+}
+
+// sendGuarded sends through w and fails the test, rather than hanging, if Send
+// does not return promptly.
+func sendGuarded(ctx context.Context, t *testing.T, w *Wrapper, onlyIfUnsent bool) (*Result, error) {
+	t.Helper()
+	type outcome struct {
+		res *Result
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		res, err := w.Send(ctx, Request{URL: "http://example.com/", Body: []byte(`{}`), RetryOnlyIfUnsent: onlyIfUnsent})
+		done <- outcome{res, err}
+	}()
+	select {
+	case o := <-done:
+		return o.res, o.err
+	case <-time.After(5 * time.Second):
+		t.Fatal("Send did not return after the context ended")
+		return nil, nil
+	}
+}
+
+// countingStatus returns a stub that answers every request with status.
+func countingStatus(requests *int, status int) roundTripFunc {
+	return func(req *http.Request) (*http.Response, error) {
+		*requests++
+		return statusResponse(req, status, ""), nil
+	}
+}
+
+func assertCancelled(t *testing.T, err, want error) {
+	t.Helper()
+	if !errors.Is(err, want) {
+		t.Fatalf("err = %v, want errors.Is %v", err, want)
+	}
+	if got := "outbound request cancelled: " + want.Error(); err.Error() != got {
+		t.Errorf("err = %q, want %q", err, got)
+	}
+}
+
+func TestWrapperSendCancelInterruptsBackoff(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	requests := 0
+	w := newBackoffWrapper(countingStatus(&requests, http.StatusServiceUnavailable), 3)
+	w.jitterNanos = func(int64) int64 {
+		cancel()
+		return 0
+	}
+
+	_, err := sendGuarded(ctx, t, w, false)
+
+	assertCancelled(t, err, context.Canceled)
+	if requests != 1 {
+		t.Errorf("requests = %d, want 1", requests)
+	}
+}
+
+func TestWrapperSendDeadlineInterruptsBackoff(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	requests := 0
+	w := newBackoffWrapper(countingStatus(&requests, http.StatusServiceUnavailable), 3)
+	w.jitterNanos = func(int64) int64 {
+		<-ctx.Done()
+		return 0
+	}
+
+	_, err := sendGuarded(ctx, t, w, false)
+
+	assertCancelled(t, err, context.DeadlineExceeded)
+	if requests != 1 {
+		t.Errorf("requests = %d, want 1", requests)
+	}
+}
+
+func TestWrapperSendReportsCancellationDuringAttempt(t *testing.T) {
+	tests := map[string]struct {
+		maxAttempts  int
+		onlyIfUnsent bool
+		cause        error
+	}{
+		"last attempt":         {1, false, nil},
+		"attempts remaining":   {3, false, nil},
+		"retry only if unsent": {3, true, nil},
+		"cancel with cause":    {3, false, errors.New("secret-cause")},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancelCause(context.Background())
+			defer cancel(nil)
+			requests := 0
+			w := newBackoffWrapper(roundTripFunc(func(*http.Request) (*http.Response, error) {
+				requests++
+				cancel(tc.cause)
+				return nil, dialError()
+			}), tc.maxAttempts)
+
+			_, err := sendGuarded(ctx, t, w, tc.onlyIfUnsent)
+
+			assertCancelled(t, err, context.Canceled)
+			if tc.cause != nil && (errors.Is(err, tc.cause) || strings.Contains(err.Error(), tc.cause.Error())) {
+				t.Errorf("err = %q leaks the context cause", err)
+			}
+			if requests != 1 {
+				t.Errorf("requests = %d, want 1", requests)
+			}
+		})
+	}
+}
+
+func TestWrapperSendStopsAfterSleepSeamCancels(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	requests := 0
+	w := newBackoffWrapper(countingStatus(&requests, http.StatusServiceUnavailable), 3)
+	w.sleep = func(time.Duration) { cancel() }
+
+	_, err := sendGuarded(ctx, t, w, false)
+
+	assertCancelled(t, err, context.Canceled)
+	if requests != 1 {
+		t.Errorf("requests = %d, want 1", requests)
+	}
+}
+
+func TestWrapperSendContextEndedBeforeSend(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	requests := 0
+	w := newBackoffWrapper(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		requests++
+		return nil, req.Context().Err()
+	}), 3)
+
+	_, err := sendGuarded(ctx, t, w, false)
+
+	assertCancelled(t, err, context.Canceled)
+	if requests != 1 {
+		t.Errorf("requests = %d, want 1", requests)
+	}
+}
+
+func TestWrapperSendKeepsReceivedResultAfterCancel(t *testing.T) {
+	tests := map[string]struct {
+		status       int
+		maxAttempts  int
+		onlyIfUnsent bool
+		wantErr      string
+	}{
+		"success":                      {http.StatusOK, 3, false, ""},
+		"not retried":                  {http.StatusBadRequest, 3, false, "provider returned status 400"},
+		"retryable on last attempt":    {http.StatusServiceUnavailable, 1, false, "provider returned status 503"},
+		"429 and retry only if unsent": {http.StatusTooManyRequests, 3, true, "provider returned status 429"},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			w := newBackoffWrapper(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				cancel()
+				return statusResponse(req, tc.status, ""), nil
+			}), tc.maxAttempts)
+
+			res, err := sendGuarded(ctx, t, w, tc.onlyIfUnsent)
+
+			if tc.wantErr == "" {
+				if err != nil || res == nil || res.StatusCode != tc.status {
+					t.Fatalf("result = %+v, err = %v, want status %d", res, err, tc.status)
+				}
+				return
+			}
+			if err == nil || err.Error() != tc.wantErr {
+				t.Fatalf("err = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestWrapperSendRetriesAfterTimerExpires(t *testing.T) {
+	requests := 0
+	w := newBackoffWrapper(countingStatus(&requests, http.StatusServiceUnavailable), 3)
+	const delay = 10 * time.Millisecond
+	w.retryPolicy.BaseDelay, w.retryPolicy.MaxDelay = delay, delay
+
+	start := time.Now()
+	_, err := sendGuarded(context.Background(), t, w, false)
+	// Jitter only adds to the delay, so two waits take at least twice as long.
+	if elapsed := time.Since(start); elapsed < 2*delay {
+		t.Errorf("elapsed = %v, want at least %v", elapsed, 2*delay)
+	}
+
+	if err == nil || err.Error() != "provider returned status 503" {
+		t.Fatalf("err = %v, want status 503", err)
+	}
+	if requests != 3 {
+		t.Errorf("requests = %d, want 3", requests)
+	}
+}
+
+// readFunc adapts a function to a response body.
+type readFunc func([]byte) (int, error)
+
+func (f readFunc) Read(p []byte) (int, error) { return f(p) }
+
+// bodyStub returns a stub that answers 200 with a body read through read.
+func bodyStub(read readFunc) roundTripFunc {
+	return func(req *http.Request) (*http.Response, error) {
+		res := statusResponse(req, http.StatusOK, "")
+		res.Body = io.NopCloser(read)
+		return res, nil
+	}
+}
+
+func TestWrapperSendReportsCancellationDuringBodyRead(t *testing.T) {
+	cause := errors.New("secret-cause")
+	tests := map[string]struct {
+		newContext func() (context.Context, func())
+		want       error
+	}{
+		"cancel with cause": {
+			newContext: func() (context.Context, func()) {
+				ctx, cancel := context.WithCancelCause(context.Background())
+				return ctx, func() { cancel(cause) }
+			},
+			want: context.Canceled,
+		},
+		"deadline with cause": {
+			newContext: func() (context.Context, func()) {
+				ctx, cancel := context.WithTimeoutCause(context.Background(), 200*time.Millisecond, cause)
+				t.Cleanup(cancel)
+				return ctx, func() { <-ctx.Done() }
+			},
+			want: context.DeadlineExceeded,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx, end := tc.newContext()
+			w := newBackoffWrapper(bodyStub(func([]byte) (int, error) {
+				end()
+				return 0, context.Cause(ctx)
+			}), 3)
+
+			_, err := sendGuarded(ctx, t, w, false)
+
+			assertCancelled(t, err, tc.want)
+			if strings.Contains(err.Error(), cause.Error()) || errors.Is(err, cause) {
+				t.Errorf("err = %q leaks the context cause", err)
+			}
+		})
+	}
+}
+
+func TestWrapperSendKeepsBodyReadErrorWithLiveContext(t *testing.T) {
+	// A client timeout ends the body read while the caller's context is live.
+	w := newBackoffWrapper(bodyStub(func([]byte) (int, error) {
+		return 0, context.DeadlineExceeded
+	}), 3)
+
+	_, err := sendGuarded(context.Background(), t, w, false)
+
+	if !errors.Is(err, context.DeadlineExceeded) || err.Error() != "read response body: context deadline exceeded" {
+		t.Fatalf("err = %v, want the body read error", err)
+	}
+}
+
+func TestWrapperSendCancelInterruptsBackoffAfterTransportError(t *testing.T) {
+	for name, onlyIfUnsent := range map[string]bool{"default": false, "retry only if unsent": true} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			requests := 0
+			w := newBackoffWrapper(roundTripFunc(func(*http.Request) (*http.Response, error) {
+				requests++
+				return nil, dialError()
+			}), 3)
+			w.jitterNanos = func(int64) int64 {
+				cancel()
+				return 0
+			}
+
+			_, err := sendGuarded(ctx, t, w, onlyIfUnsent)
+
+			assertCancelled(t, err, context.Canceled)
+			if requests != 1 {
+				t.Errorf("requests = %d, want 1", requests)
+			}
+		})
+	}
+}
+
+func TestWrapperSendReportsRejectedRedirectAfterCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	requests := 0
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		requests++
+		return statusResponse(req, http.StatusTemporaryRedirect, "/next"), nil
+	})
+	w := newBackoffWrapper(rt, 3)
+	w.clientFactory = func(bool, int) *http.Client {
+		return &http.Client{Transport: rt, CheckRedirect: func(*http.Request, []*http.Request) error {
+			cancel()
+			return errors.New("rejected by policy")
+		}}
+	}
+
+	_, err := sendGuarded(ctx, t, w, false)
+
+	if err == nil || err.Error() != "outbound request failed: redirect was not followed" {
+		t.Fatalf("err = %v, want the redirect error", err)
+	}
+	if errors.Is(err, context.Canceled) || ctx.Err() == nil {
+		t.Errorf("err = %v, ctx.Err() = %v: want an ended context that is not reported", err, ctx.Err())
+	}
+	if requests != 1 {
+		t.Errorf("requests = %d, want 1", requests)
+	}
+}
+
+// A large attempt number must not overflow the shift and skip the clamp.
+func TestWaitBeforeRetryLargeAttemptSaturates(t *testing.T) {
+	w := newTestWrapper()
+	var slept time.Duration
+	w.sleep = func(d time.Duration) { slept = d }
+	w.jitterNanos = func(int64) int64 { return 0 }
+	w.retryPolicy.BaseDelay = 200 * time.Millisecond
+	w.retryPolicy.MaxDelay = 2 * time.Second
+
+	for _, attempt := range []int{37, 60, 100} {
+		slept = -1
+		if err := w.waitBeforeRetry(context.Background(), attempt); err != nil {
+			t.Fatal(err)
+		}
+		if slept != 2*time.Second {
+			t.Errorf("attempt %d: delay = %v, want 2s", attempt, slept)
+		}
+	}
+}
+
+func TestWaitBeforeRetryZeroDelays(t *testing.T) {
+	cases := map[string]RetryPolicy{
+		"zero base": {BaseDelay: 0, MaxDelay: time.Second},
+		"zero max":  {BaseDelay: time.Second, MaxDelay: 0},
+		"both zero": {},
+	}
+	for name, policy := range cases {
+		for _, attempt := range []int{1, 37, 100} {
+			w := newTestWrapper()
+			slept := time.Duration(-1)
+			w.sleep = func(d time.Duration) { slept = d }
+			w.jitterNanos = func(int64) int64 { return 0 }
+			w.retryPolicy = policy
+
+			if err := w.waitBeforeRetry(context.Background(), attempt); err != nil {
+				t.Fatal(err)
+			}
+			if slept != 0 {
+				t.Errorf("%s attempt %d: delay = %v, want 0", name, attempt, slept)
+			}
+		}
+	}
+}
+
+func TestWaitBeforeRetryJitterDoesNotOverflow(t *testing.T) {
+	w := newTestWrapper()
+	var slept time.Duration
+	w.sleep = func(d time.Duration) { slept = d }
+	w.jitterNanos = func(n int64) int64 { return n - 1 }
+	w.retryPolicy.BaseDelay = time.Second
+	w.retryPolicy.MaxDelay = math.MaxInt64
+
+	if err := w.waitBeforeRetry(context.Background(), 100); err != nil {
+		t.Fatal(err)
+	}
+	if slept != math.MaxInt64 {
+		t.Errorf("delay = %v, want the maximum duration", slept)
+	}
+}
+
+// badLocation does not parse as a URL. Its text must not choose the error reason.
+const badLocation = "http://[timeout?token=s3cr3t"
+
+const redirectNotFollowed = "outbound request failed: redirect was not followed"
+
+// net/http fails these itself, with no response and without calling
+// CheckRedirect; they are refused redirects all the same.
+func TestWrapperSendRefusesRedirectWithUnparseableLocation(t *testing.T) {
+	statuses := []int{
+		http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect,
+	}
+	for _, status := range statuses {
+		for _, onlyIfUnsent := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d onlyIfUnsent=%v", status, onlyIfUnsent), func(t *testing.T) {
+				requests, _, err := sendRedirectStatus(status, badLocation, nil, onlyIfUnsent)
+
+				if err == nil || err.Error() != redirectNotFollowed {
+					t.Errorf("err = %v, want %q", err, redirectNotFollowed)
+				}
+				if requests != 1 {
+					t.Errorf("requests = %d, want 1", requests)
+				}
+			})
+		}
+	}
+}
+
+// As with other refused redirects, ctx ending does not replace the error.
+func TestWrapperSendUnparseableLocationKeepsItsErrorWhenCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		cancel()
+		return statusResponse(req, http.StatusTemporaryRedirect, badLocation), nil
+	})
+
+	_, _, err := sendCounted(ctx, rt, "http://example.com/", false)
+
+	if err == nil || err.Error() != redirectNotFollowed {
+		t.Fatalf("err = %v, want %q", err, redirectNotFollowed)
+	}
+}
+
+// Only an error that starts as net/http's does counts as a refused redirect.
+func TestWrapperSendRetriesTransportErrorMentioningLocation(t *testing.T) {
+	requests := 0
+	rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		requests++
+		return nil, errors.New("connection reset: failed to parse Location header")
+	})
+
+	_, _, err := sendCounted(context.Background(), rt, "http://example.com/", false)
+
+	want := "outbound request failed: connection failed"
+	if err == nil || err.Error() != want {
+		t.Errorf("err = %v, want %q", err, want)
+	}
+	if requests != 3 {
+		t.Errorf("requests = %d, want 3", requests)
 	}
 }

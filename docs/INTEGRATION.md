@@ -197,6 +197,44 @@ if err != nil {
 }
 ```
 
+### Cancellation and deadlines
+
+`transport.Wrapper.Send`, and so every provider except email, stops waiting and retrying once `ctx`
+ends, including in the middle of a backoff delay. `providers/email` passes `ctx` to your `Mailer`,
+which decides how to honor it.
+
+The destination is validated before anything is sent, and each redirect target again. The built-in
+validator's DNS lookup stops when `ctx` ends. A validator you supply with
+`transport.WithURLValidator` receives no context, so `Send` waits for it to return: bound its
+lookups with your own timeout. That includes `transport.DefaultURLValidator` passed explicitly; omit
+the option to keep the context-aware behavior. Your client's `Timeout` does not bound the validation
+lookup, only `ctx` does.
+
+```go
+ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+defer cancel()
+
+err := sender.Send(ctx, msg)
+if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	// Delivery is unknown: the destination may already have the notification.
+}
+```
+
+- **A context error does not mean the notification was not delivered.** A request may have reached
+  the destination before `ctx` ended, so re-sending can duplicate it, notably with
+  [Apprise](providers/apprise.md), which may still be fanning it out.
+- **A match does not always mean your `ctx` ended.** A client timeout while the response body is
+  being read matches `context.DeadlineExceeded` too. Check `ctx.Err()` if you need to know.
+- An interrupted backoff or built-in validator lookup, or a failure to get a response or to read its body after `ctx` has ended,
+  reads `outbound request cancelled: ...` (behind the provider's own prefix). It replaces the
+  `429`/`5xx` status or transport reason that was about to be retried.
+- Not every failure after `ctx` ends reads that way. A refused redirect keeps its own error (except
+  as below), and a response that has been read and is not retried keeps its own result: success, or
+  its status error.
+- With the built-in validator and an already-ended `ctx`, a host name is not looked up, so one that
+  would have been rejected (unresolvable or disallowed), as destination or redirect target, reports
+  cancellation instead. It is still not sent to.
+
 ### Redirects
 
 `transport.Wrapper`, and so every provider except email, follows only `307` and `308` redirects,
@@ -208,8 +246,7 @@ which keep the `POST` and its body. A nil error means the final response status 
 - `301`, `302` and `303` are never followed, and any other final `3xx` is an error too, including
   one your client leaves unfollowed by returning `http.ErrUseLastResponse`.
 - A refused redirect (those statuses, a target outside the origin, a target your `URLValidator` rejects, or an error from your
-  `CheckRedirect`) is not retried. The one exception is a `3xx` with an unparseable `Location`,
-  which is still retried by default (not under `Request.RetryOnlyIfUnsent`).
+  `CheckRedirect`) is not retried. Neither is a redirect whose `Location` cannot be parsed.
 - **Post/redirect/get endpoints:** an endpoint that processes the `POST` and then answers `302` or
   `303` is reported as failed although it may have delivered. Do not blindly re-send on that error,
   or you may duplicate the notification.

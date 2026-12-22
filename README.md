@@ -152,6 +152,11 @@ through:
   `5xx`, proxy or TLS failures) is returned without a retry. This limits what the `Wrapper`
   re-sends; it does not guarantee single delivery. It assumes your `ClientFactory`'s transport
   does not retry or follow redirects itself.
+- Stops waiting and retrying once the `Send` context ends; `errors.Is` then matches
+  `context.Canceled` or `context.DeadlineExceeded`. The built-in validator's DNS lookup stops too; a
+  validator you supply is not interrupted. A context error does **not** mean the
+  notification was not delivered, so re-sending can duplicate it. See
+  [Cancellation and deadlines](./docs/INTEGRATION.md#cancellation-and-deadlines).
 - Validates the destination URL (and every redirect target) through a pluggable `URLValidator`.
 - Follows only `307` and `308` redirects, which keep the method and body, and only within the
   original origin (or an `http` to `https` upgrade on the default ports, never back). Any final `3xx` is an
@@ -193,6 +198,11 @@ wrapper := transport.NewWrapper(
 	}),
 )
 ```
+
+A `URLValidator` receives no context, so bound its DNS lookups with your own timeout: neither the
+`Send` context nor your client's `Timeout` interrupts it. The same applies if you pass
+`transport.DefaultURLValidator` to `WithURLValidator` (or wrap it); omit the option to keep the
+built-in lookup context-aware.
 
 ## Email
 

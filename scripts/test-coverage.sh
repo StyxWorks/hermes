@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Runs the full test suite with coverage and enforces a minimum coverage
 # threshold on every package that has test files.
+# NOTIFY_MIN_COVERAGE sets the threshold (default 85). NOTIFY_TEST_TIMEOUT sets
+# the go test -timeout for each package's test binary (default 60s).
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -28,7 +30,7 @@ if [[ ${#PKGS_WITH_TESTS[@]} -eq 0 ]]; then
     exit 0
 fi
 
-go test -coverprofile="$COVERAGE_FILE" -covermode=atomic "${PKGS_WITH_TESTS[@]}"
+go test -timeout "${NOTIFY_TEST_TIMEOUT:-60s}" -coverprofile="$COVERAGE_FILE" -covermode=atomic "${PKGS_WITH_TESTS[@]}"
 
 echo ""
 echo "Per-function coverage:"

@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"net"
 	"strings"
 	"testing"
@@ -177,5 +178,18 @@ func TestNewWrapperUsesDefaultURLValidatorEndToEnd(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("expected default validator to reject a private IP destination")
+	}
+}
+
+// A URL may carry a token, so a parse failure must not quote it or wrap the
+// error that does.
+func TestDefaultURLValidatorParseErrorOmitsURL(t *testing.T) {
+	_, err := DefaultURLValidator("https://example.com/hook/s3cr3t%zz?key=s3cr3t", false)
+
+	if err == nil || err.Error() != "invalid destination URL" {
+		t.Fatalf("err = %v, want %q", err, "invalid destination URL")
+	}
+	if wrapped := errors.Unwrap(err); wrapped != nil {
+		t.Fatalf("wrapped error = %v, want none", wrapped)
 	}
 }

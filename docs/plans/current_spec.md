@@ -1,318 +1,192 @@
-# Technical Spec: redirect safety and cancellable backoff (#137, #138)
-
-- **Source**: GitHub issues #137 and #138. No new provider, dependency, DI seam or exported identifier.
-- **Status**: approved by the maintainer on 2026-12-21 with every recommendation in section 7.
-- **Base**: #136 is merged into `development` (merge commit `a5bb960`, all checks passed).
-- **Commits**: `fix:`, no `BREAKING CHANGE` footer (maintainer's choice); behaviour changes are
-  disclosed in commit messages and PR bodies.
-- **Previous spec**: Apprise hardening, preserved in git history and PR #136.
+# Spec: DNS lookup in URL validation observes the context (issue #151)
 
 ## 1. Introduction
 
-| PR | Issue | Gap | Fix |
-|---|---|---|---|
-| 1 | #137 | `Send` can report success for an undelivered notification | Refuse 301/302/303; treat any final status of 300 or above as failure; never retry a failed redirect |
-| 2 | #138 | Backoff ignores `ctx` | Wait on a timer or `ctx.Done()`; return a matchable context error |
+`URLValidator` takes no `context.Context`, so a slow lookup during validation can keep `Send` blocked
+after the context has ended. This is a follow-up to the cancellable backoff in #152.
+
+**Recommendation:** fix the built-in validator internally, document the limitation for custom
+validators, and add no exported API. The delay is bounded by the validator or the system resolver,
+and no consumer has asked for a context-aware validator. That does not justify a second seam.
 
 ## 2. Research findings
 
-Verified against Go 1.27.5 `net/http/client.go`.
+- `transport/validate_default.go` calls `net.LookupIP`, which is
+  `net.DefaultResolver.LookupIPAddr(context.Background(), host)`. `LookupIPAddr` with a real context
+  returns as soon as that context ends. The standard library handles the abandoned lookup.
+- `validateDestination` is called from `Send` (initial URL) and from the redirect guard's
+  `CheckRedirect`, where `req.Context()` is available. `client.Do` calls `CheckRedirect`
+  synchronously, so a cancelled context does not interrupt a validator running there.
+- DNS at dial time already observes cancellation: `http.Transport` dials under a detached context,
+  but `Do` returns when the request context ends. A custom `DialContext` receives a context too.
+  Charon's `safeDialer` passes it on.
+- Charon (`backend/internal/services/notify_client_adapter.go`) supplies its own validator, so the
+  built-in fix does not change it. Its validator uses `context.Background()` with 3s lookup timeouts
+  (`security.ValidateExternalURL`, then `requirePrivateHTTPHost` for plain HTTP), so the delay there
+  is about 6s at most per validated URL.
+- `validateDestination` discards the validator's error text, so nothing from a validator reaches the
+  caller.
 
-### 2.1 Redirects
+## 3. Options
 
-- `redirectBehavior`: 301, 302 and 303 turn a POST into a GET and drop the body. 307 and 308 keep
-  both.
-- `Send` fails only on `StatusCode >= 400`, so every 3xx that reaches it is a success. This happens
-  when:
-  - the caller's `CheckRedirect` returns `http.ErrUseLastResponse`;
-  - a 3xx has no `Location` header;
-  - the status is one `net/http` never follows (300, 304, 305, 306).
-- A 307/308 whose body cannot be replayed is also returned as-is by `net/http`, but **`Send` cannot
-  reach that case**: it builds requests from a `bytes.Reader`, so `GetBody` is always set.
-- **This is Charon's default path.** `network.NewSafeHTTPClient` returns `ErrUseLastResponse` when
-  `MaxRedirects` is 0, and `CHARON_NOTIFY_MAX_REDIRECTS` defaults to 0. So in a default Charon
-  install, any 3xx (307/308 included) is reported as delivered today. The method check alone would
-  not fix that; the status rule does.
-- `CheckRedirect` receives `req.Method` already rewritten to `GET`, and `req.Response` is the 3xx
-  that caused the hop.
-- A `CheckRedirect` error comes back from `Do` as a `*url.Error` with a non-nil response.
-  `*url.Error` satisfies `net.Error`, so `shouldRetry` **retries it**: a rejected redirect would
-  re-POST `MaxAttempts` times.
-- This affects every `CheckRedirect` failure, not only the method change: a 302 to a target that
-  fails validation (`/x?token=a`) was probed at 3 POSTs under the default policy.
-- `Client.Do` documents that a non-nil response with a non-nil error occurs only when
-  `CheckRedirect` fails, so `resp != nil` identifies exactly these cases. `ErrUseLastResponse`
-  returns a nil error and is unaffected.
-- An unparseable `Location` returns a **nil** response and is still retried by the default policy
-  (not under `RetryOnlyIfUnsent`).
-- The guard replaces a nil `CheckRedirect`, which also removes `net/http`'s 10-redirect limit.
-  Probed: 3704 POSTs in 300ms on a 307 loop.
-- Redirects are followed by `http.Client`, not the `RoundTripper`, so the guard also covers custom
-  round trippers. A round tripper that follows redirects itself cannot be detected.
-- No provider here needs 301/302 following. Two existing tests (apprise and pinglet
-  `TestCrossHostRedirectDoesNotForwardAuthorization`) follow a 302 and must change. Charon's
-  pinglet redirect test uses 307.
-
-### 2.2 Backoff
-
-- `waitBeforeRetry` calls `w.sleep`, which `NewWrapper` sets to `time.Sleep`. Tests replace `sleep`
-  and `jitterNanos`.
-- All providers that use the `Wrapper` wrap its error with `%w`, so `errors.Is` propagates.
-- Today a cancelled context yields a sanitised string that matches nothing.
-
-## 3. Technical specification
-
-No exported signature changes. Both changes are behavioural.
-
-### 3.1 PR 1 (#137), `transport/wrapper.go` and `transport/retry.go`
-
-**Guard.** Add an unexported sentinel `errMethodChangingRedirect`. Order inside the closure
-installed by `applyRedirectGuard`:
-
-1. `markRedirected(req)` (unchanged).
-2. Caller's `CheckRedirect`; its error is returned **unwrapped** (`net/http` compares
-   `ErrUseLastResponse` with `==`).
-3. Nil checks and `validateDestination` (unchanged).
-4. If `req.Response != nil` and its status is 301, 302 or 303, return the sentinel.
-
-Test the status, not `req.Method`: a caller hook can rewrite the method after `net/http` has already
-dropped the body. A nil `req.Response` (the direct unit tests) passes. Every hop is checked, so
-307 followed by 302 is rejected.
-
-**Send, error branch.** Before `retryAllowed`: **every `CheckRedirect` failure is final.** If
-`doErr != nil && resp != nil`, return at once with no retry under either policy. This covers the
-sentinel, URL validation, the caller's hook and the redirect limit. Do not read the body (already
-closed).
-
-- Sentinel (`errors.Is(doErr, errMethodChangingRedirect)`):
-  `provider returned status 302: redirect would change the request method and was not followed`.
-- Any other: the existing `outbound request failed: <sanitised reason>` text, unchanged.
-
-Never include the `Location` value, which may carry secrets.
-
-**Known exception.** An unparseable `Location` has a nil `resp` and keeps today's retries. Matching
-it would mean parsing `net/http` error text; not worth it.
-
-**Send, status check.** `resp.StatusCode >= http.StatusBadRequest` becomes
-`>= http.StatusMultipleChoices`, keeping the existing message and provider hint. 3xx is already not
-retried by `shouldRetry` or the `RetryOnlyIfUnsent` rule.
-
-**Contract to document** (on `Send`): redirects are followed only for 307 and 308; a nil error means
-the final response status was below 300.
-
-**`WithMaxRedirects` doc comment**: 301, 302 and 303 are never followed, whatever the limit.
-
-**Edge cases**
-
-| Case | Result |
+| Option | Verdict |
 |---|---|
-| 301/302/303, default client | Error, one attempt, target never contacted |
-| 301/302/303, caller hook returns `ErrUseLastResponse` | `provider returned status 30x`, one attempt |
-| 307/308, hook returns `ErrUseLastResponse` | Same (today: success) |
-| 307/308, followed to 2xx | Success (unchanged) |
-| 3xx without `Location`, or 300/304/305/306 | Error, one attempt |
-| Hop fails URL validation or caller policy (any 3xx status) | Error, one attempt |
-| Unparseable `Location` | Error; still retried by default (known exception) |
+| (a) Built-in validator uses `LookupIPAddr(ctx, ...)` through an unexported path | **Recommended.** Fixes the default, no API change. |
+| (b) `ContextURLValidator` type and `WithContextURLValidator` | Deferred. It is permanent API, and helps Charon only if Charon also threads a context through `ValidateExternalURL`. |
+| (c) Run any validator in a goroutine and abandon it on `ctx.Done()` | Rejected. The validator could still run after `Send` returns, which breaks hosts that use request-scoped state. A panic in it would crash the process instead of reaching the caller's `recover`. Abandoned calls can pile up without limit when DNS is slow. |
+| (d) Documentation only | Acceptable fallback. It leaves a cheap fix to the default undone. |
 
-**Behaviour changes to disclose**
+If (b) is wanted later: `type ContextURLValidator func(ctx context.Context, rawURL string, allowHTTP bool) (string, error)`
+plus `WithContextURLValidator`, where the last of the two validator options applied wins and a nil
+value leaves the default. It is additive on top of this change.
 
-- 301/302/303 are no longer followed. An endpoint that processes the POST and then answers 302 or
-  303 (post/redirect/get; Google Apps Script web apps are, to my knowledge, one example, not
-  verified) now reports failure although it delivered. It is not retried, so no duplicate results
-  from this.
-- Any 3xx is now an error, including under a client that disables redirects. `http` to `https`
-  redirects from a mistyped base URL will start surfacing as errors.
-- `Result.StatusCode` is now always below 300.
-- A redirect rejected by URL validation or by the caller's `CheckRedirect` is no longer retried,
-  including when the validation failure was transient (for example a DNS lookup).
+## 4. Technical specification
 
-### 3.2 PR 1, separately droppable commits
+No exported signature, type or option changes.
 
-**Redirect limit** (decision 4, recommended yes). In the guard, when `originalCheckRedirect == nil`,
-return an error once `len(via) >= 10`, as `net/http`'s default does. Being a `CheckRedirect`
-failure, it is not retried. A caller-supplied hook keeps full control of its own limit.
-
-**Behaviour changes to disclose** (if these commits stay): a client with a nil `CheckRedirect` stops
-after 10 redirects; the factory's client is no longer modified.
-
-**#135** (decision 5, recommended bundle). Shallow-copy the factory's client (`c := *client`),
-install the guard on the copy and use the copy for the send, so the factory's value is never
-written. This also keeps the nil check above reliable for shared clients. `applyRedirectGuard`
-keeps its current form; the copy is made in `Send`, after a nil check.
-
-**Added to PR 1 at the maintainer's request** (`88aec2d`): redirects are followed only within the
-original origin (same host name, with the same scheme and port, or `http` to `https` on the default
-ports). Others are refused and not retried.
-
-### 3.3 PR 2 (#138), `transport/wrapper.go`
+### `transport/validate_default.go`
 
 ```go
-// waitBeforeRetry blocks for the backoff delay that follows attempt, or until
-// ctx ends. It returns ctx.Err() if the context has ended.
-func (w *Wrapper) waitBeforeRetry(ctx context.Context, attempt int) error
+// lookupIPAddr resolves a host name. It reads net.DefaultResolver at call time, so a host that
+// replaces that resolver validates with the one it dials with. It is a variable for tests.
+var lookupIPAddr = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+	return net.DefaultResolver.LookupIPAddr(ctx, host)
+}
+
+// validateDefaultURL is DefaultURLValidator with a context that bounds the DNS lookup.
+func validateDefaultURL(ctx context.Context, rawURL string, allowHTTP bool) (string, error)
 ```
 
-- Return `ctx.Err()` immediately if already done.
-- Delay and jitter computation unchanged.
-- **Seam**: keep `sleep func(time.Duration)`, but `NewWrapper` leaves it nil. If set (tests), call it,
-  then return `ctx.Err()`. If nil (production), `time.NewTimer` with `defer timer.Stop()` and a
-  `select` on `ctx.Done()` and `timer.C`; return `ctx.Err()` after either case, since both can be
-  ready together. Existing `sleep` assignments keep working.
-- **Error**: `fmt.Errorf("outbound request cancelled: %w", ctx.Err())`. `errors.Is` then matches
-  `context.Canceled` or `context.DeadlineExceeded`. Wrapping these standard sentinels leaks nothing;
-  do not wrap `context.Cause`, which is caller-controlled text, or the transport error.
-- **Where it is returned**: when a wait is interrupted, and in the `doErr` branch whenever
-  `ctx.Err() != nil` (after PR 1's `resp != nil` check, before the retry decision), so cancellation
-  during the last attempt, or under `RetryOnlyIfUnsent`, matches the same way.
-- A response already received keeps its own result: 2xx stays success once the body has been read,
-  and a non-retried failure status stays `provider returned status N`.
-- `http.Client.Timeout` does not set `ctx.Err()` and behaves as before. A timeout while reading the
-  body already matches `context.DeadlineExceeded`, so do **not** document a match as meaning the
-  caller's context ended.
-- **Documentation requirement**: the `Send` doc comment and `docs/INTEGRATION.md` must say that a
-  context error does not mean the notification was not delivered.
+- `DefaultURLValidator(rawURL, allowHTTP)` returns `validateDefaultURL(context.Background(), ...)`.
+  Its behaviour does not change.
+- Do not bind the method value (`net.DefaultResolver.LookupIPAddr`): that captures the resolver at
+  package init.
+- Only for hostnames (after the IP-literal branch): if `ctx.Err() != nil`, return it without looking
+  up, so a fast resolver cannot race an ended context.
+- If the lookup fails and `errors.Is(lookupErr, ctx.Err())`, return `ctx.Err()` itself, not the
+  `*net.DNSError`, which names the host. Every other lookup error keeps today's message, including
+  when the context ends just after a genuine failure.
+- Keep the `len(addrs) == 0` rejection, and pass only each `.IP` to `isAllowedIP` (drop `Zone`), as
+  `net.LookupIP` does today.
 
-**Behaviour changes to disclose**
+### `transport/wrapper.go`
 
-- Errors caused by the context ending read `outbound request cancelled: ...`.
-- `errors.Is` now matches `context.Canceled` and `context.DeadlineExceeded` for them.
-- When a backoff is interrupted, the retryable status (429, 5xx) or transport reason is replaced by
-  the context error.
-- `Send` returns as soon as the context ends, without the remaining attempts.
+- Add `useDefaultValidator bool` to `Wrapper`. `NewWrapper` sets it when no non-nil validator was
+  supplied, and still sets `urlValidator = DefaultURLValidator` (existing tests read that field).
+  A `Wrapper` with a nil validator and the flag unset still reports `no URL validator configured`.
+- `validateDestination(ctx context.Context, rawURL string)`: call `validateDefaultURL(ctx, ...)` when
+  the flag is set, else `w.urlValidator(...)`. When the flag is set, `ctx.Err() != nil` and the error
+  matches it with `errors.Is`, return `cancelledError(ctx.Err())`. Otherwise keep
+  `destination URL validation failed`.
+- `Send` passes `ctx`. The redirect guard passes `req.Context()`.
+- In `Send`'s `resp != nil` branch (refused redirect), before the other cases: if `ctx.Err() != nil`
+  and `errors.Is(doErr, ctx.Err())`, return `cancelledError(ctx.Err())`. `doErr` quotes `Location`,
+  so it must not be wrapped.
 
-## 4. PR slicing
+### Behaviour and errors
 
-| | PR 1 | PR 2 |
-|---|---|---|
-| Title | `fix(transport): stop reporting redirected sends as delivered` | `fix(transport): stop retry backoff when the context ends` |
-| Branch | `feat/redirect-method-guard` (exists) | `feat/backoff-context` (create later) |
-| Branched from | `feat/apprise-hardening` (now merged) | tip of PR 1's branch |
-| PR base | `development` | `development` |
-| Closes | #137 (and #135 if commit 5 stays) | #138 |
+- Interrupted lookup, initial URL or redirect: `outbound request cancelled: context canceled` (or
+  `... context deadline exceeded`), matching with `errors.Is`. No request is retried.
+- With an already ended context, only rejections made before the lookup keep their own error:
+  scheme, userinfo, missing host name and IP literal (and the `Wrapper`'s query-key check). A
+  hostname that would have been rejected as unresolvable or private reports cancellation, because
+  it is never looked up. The same applies on redirects: a hop that would have been refused for that
+  reason reports cancellation.
+- With the context alive, every rejection keeps its current error.
+- `req.Context()` in `CheckRedirect` does not carry `Client.Timeout`, so the client timeout does not
+  bound the redirect lookup. Only the context passed to `Send` does.
+- A caller's `CheckRedirect` that returns the context's error after the context ended now reports
+  cancellation. This is consistent with the `Send` contract.
+- Custom validators behave exactly as before.
+- `WithURLValidator(DefaultURLValidator)`, and a custom validator that wraps it, do not observe the
+  context. Function values cannot be compared, so this is documented.
+- `LookupIPAddr` fires `httptrace` DNS hooks carried by the context, so a caller's `ClientTrace` now
+  also sees the validation lookup.
 
-- **Order**: PR 1, then PR 2, each merged without squashing.
-- **#136** is merged, so PR 1's dependency is met and its branch needs no rebase. Run `git fetch`
-  before creating `feat/backoff-context` or opening a PR.
-- **Dependency of PR 2 on PR 1**: not logical, only textual. Both edit the `doErr` branch in
-  `transport/wrapper.go`; stacking removes the conflict. If #138 is wanted first, it can be branched
-  from `origin/development`, with a small conflict left for PR 1.
-- **Open PR 1 against `development` now; open PR 2 after PR 1 merges.** `ci.yml`, `codeql.yml` and
-  `security-scan.yml` run `pull_request` only for bases `main`/`development` (CodeQL also
-  `nightly`), so a PR based on a feature branch gets no checks. Opening early against `development`
-  also works for PR 2 but shows PR 1's commits until it merges.
-- If a predecessor is squashed or rebased after all, run
-  `git rebase --onto origin/development <old-predecessor-tip> <branch>` before opening.
-- `docs/reports/qa_report.md` is rewritten by each PR; sequential merging avoids a conflict.
-- **Closing issues**: a PR merged into `development` does not auto-close (the default branch is
-  `main`). Put `Fixes #137` / `Fixes #138` in the commit message and rely on it reaching `main`, or
-  close by hand, as was done for #131 to #133.
-- **This spec** covers both issues. It travels in PR 1 (`dc20a02` plus a follow-up commit for this
-  revision) and reaches PR 2 through the stack. PR 2 does not rewrite it unless its design changes.
+### Doc comments
 
-## 5. Implementation plan and commit slicing
+- `Send`: the built-in validator's lookup stops when ctx ends. A validator supplied with
+  `WithURLValidator` is not interrupted, so `Send` waits for it to return.
+- `Send`, replacing "A refused redirect keeps its own error": "A refused redirect keeps its own
+  error, except that when ctx has ended before the built-in validator can resolve the target's host
+  name, Send reports the cancellation instead."
+- `URLValidator`: it receives no context, so implementations should bound their own lookups with a
+  timeout.
+- `DefaultURLValidator` and `WithURLValidator`: passing `DefaultURLValidator` explicitly loses
+  context awareness. Omit the option to keep it.
 
-Each commit builds and passes tests. Red tests are written and seen failing first, then committed
-with their fix so history stays bisectable.
+## 5. Implementation plan
 
-### PR 1
+### Phase 1: failing tests
 
-| # | Commit | Files | Gate |
-|---|---|---|---|
-| 1 | `docs: plan redirect and backoff cancellation fixes (#137, #138)` (`dc20a02`) and its revision | this file | none |
-| 2 | `fix(transport): treat 3xx responses as delivery failures` | `transport/wrapper.go`, `wrapper_test.go` | DoD |
-| 3 | `fix(transport): refuse redirects that drop the request body` (`Fixes #137`) | `transport/wrapper.go`, `retry.go`, tests, apprise and pinglet tests | DoD |
-| 4 | `fix(transport): restore the default redirect limit` (droppable) | `transport/wrapper.go`, `wrapper_test.go` | DoD |
-| 5 | `fix(transport): do not modify the ClientFactory's client` (`Fixes #135`, droppable) | `transport/wrapper.go`, `wrapper_test.go` | DoD, `go test -race` |
-| 6 | `docs: document redirect handling` | `README.md`, `SECURITY.md`, `docs/INTEGRATION.md` | docs-site strict build, run locally |
-| 7 | `docs: add QA report for redirect handling` | `docs/reports/qa_report.md` | QA |
+The tests replace `lookupIPAddr` with a fake that signals entry and then blocks until its context
+ends (with a safety timeout) and returns `ctx.Err()`, restored through `t.Cleanup`. No real DNS and
+no `t.Parallel`.
 
-`docs.yml` runs only on pushes to `main`, so no PR check builds the docs site; run
-`bash docs-site/scripts/sync-docs.sh && (cd docs-site && zensical build --strict)` locally (both PRs).
-Dropping commit 4 or 5 also drops its mention in the docs and PR body.
+1. `Send`, default validator, cancel during the lookup: returns promptly,
+   `errors.Is(err, context.Canceled)`, exact error text, client never called.
+2. The same with a deadline: `context.DeadlineExceeded`.
+3. `context.WithCancelCause` with a secret cause: the cause and the host name are not in the text.
+4. 307 to a same-origin hostname URL, cancel during the second lookup: cancellation error,
+   `Location` query secret absent, one request. Put the secret in `sig=`: `token`, `auth`, `apikey`
+   and `api_key` are rejected before the validator runs.
+5. Lookup fails with the context alive: `destination URL validation failed`.
+6. Context already cancelled and a private IP literal: still `destination URL validation failed`.
+   Context already cancelled and a hostname: cancellation error, and the resolver is not called. Also
+   on a redirect: a fake transport cancels, then returns a 307 to a same-origin hostname.
+7. Custom validator that cancels the context and returns an error: unchanged error.
+8. `NewWrapper(WithURLValidator(nil))` uses the context-aware path.
+9. Resolver swap: without faking `lookupIPAddr`, set `net.DefaultResolver` to a `PreferGo` resolver
+   whose `Dial` records the call and fails (restore in `t.Cleanup`), validate a `.invalid` host name,
+   and assert that `Dial` was called.
 
-Red tests (`transport/wrapper_test.go`):
+Test 4 needs a name that stays in origin: use `http://localhost:<port>` with `WithAllowHTTP(true)`
+and a fake resolver that answers `127.0.0.1` first and blocks second.
 
-1. Hook returning `ErrUseLastResponse` with 302 and with 307: error containing the status, one attempt.
-2. 3xx without `Location`, and 304: error.
-3. Real server, 301/302/303 to a 200 handler, three attempts allowed: error naming the method change,
-   first handler hit once, target never hit, `Location` absent from the message. Under both policies.
-4. 307 then 302: rejected, one attempt.
-5. Caller hook that sets `req.Method = POST` on a 302: still rejected.
-6. `MaxAttempts: 3`, 302 and 307 to a target the validator rejects (`/x?token=a`): one request,
-   under both policies.
-7. `MaxAttempts: 3`, 302 and 307 with a caller hook that returns an error: one request, under both
-   policies.
-8. Controls (green already): 307 and 308 deliver method and body to the target;
-   `ErrUseLastResponse` is covered by test 1.
+### Phase 2: implementation
 
-In 6 and 7 the default-policy cases are Red; `RetryOnlyIfUnsent` already makes one attempt.
+As in section 4.
 
-Droppable commits: (4) a 307 loop with a nil `CheckRedirect` and `MaxAttempts: 3` makes exactly 10
-requests (the handler stops redirecting after, say, 50 so a Red run terminates); (5) a factory
-returning one shared client, concurrent sends under `-race`, `CheckRedirect` still nil afterwards.
+### Phase 3: hardening
 
-Existing tests:
+Build, vet, staticcheck, coverage script, and `-race` on `transport`, each test run inside
+`systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0` with `-timeout`.
 
-- apprise and pinglet cross-host tests: loop over 307 (and 308); add a 302 case asserting an error
-  and zero hits on the second host; fix the comments.
-- `TestRetryOnlyIfUnsentNeverRetriesAfterRedirect` "302 then 429": use 308, or the 429 stub is never
-  reached and the case stops testing anything.
-- The two `TestWrapperSendRejectsRedirectTarget...` tests still pass (validation runs first).
+### Phase 4: documentation
 
-### PR 2
+Doc comments above, plus one sentence in the validator section of `docs/INTEGRATION.md` and
+`README.md`. No `SECURITY.md` change: the SSRF checks are the same.
 
-| # | Commit | Files | Gate |
-|---|---|---|---|
-| 1 | `fix(transport): stop retry backoff when the context ends (#138)` (`Fixes #138`) | `transport/wrapper.go`, `wrapper_test.go` | DoD, `go test -race` |
-| 2 | `docs: document cancellation behaviour` | `README.md`, `docs/INTEGRATION.md` | docs-site strict build |
-| 3 | `docs: add QA report for cancellable backoff` | `docs/reports/qa_report.md` | QA |
+## 6. Commit slicing strategy
 
-Red tests use hour-long delays, set `w.sleep = nil` explicitly (the real timer path; except test 4)
-and cancel from a seam or stub, never from a second goroutine on a timer. Each has a test-level
-guard so a regression fails instead of hanging.
+PR #153 (open) edits the same refused-redirect branch and the `Send` doc comment in
+`transport/wrapper.go`, and appends to `transport/wrapper_test.go`. Conflicts are expected. Land #153
+first, then bring `development` into `feat/context-url-validator` before implementing. After #153 the
+fallback message in that branch is `outbound request failed: redirect was not followed`; the new
+context check goes above it.
 
-1. After a 503, `jitterNanos` calls `cancel()`: `errors.Is(err, context.Canceled)`, one request.
-2. `jitterNanos` blocks on `<-ctx.Done()` of a short-deadline context:
-   `errors.Is(err, context.DeadlineExceeded)`, one request.
-3. A stub `RoundTripper` cancels and returns an error, with `MaxAttempts: 1` and under
-   `RetryOnlyIfUnsent`: `errors.Is` matches.
-4. `sleep` seam calls `cancel()`: no further request.
-5. Context cancelled before `Send`, stub returns `req.Context().Err()`: the stub is called exactly
-   once and `errors.Is` matches.
-6. Controls (green already): a stub that cancels and returns 400 still reports status 400;
-   uncancelled retries behave as before.
+| # | Commit | Files | Depends on | Gate |
+|---|---|---|---|---|
+| 1 | `docs: add spec for context-aware default validation` | `docs/plans/current_spec.md` | none | n/a |
+| 2 | `fix(transport): stop the default validator's DNS lookup when the context ends` | `transport/validate_default.go`, `transport/wrapper.go`, their tests, doc comments | 1, #153 | full Definition of Done |
+| 3 | `docs: note how URL validators relate to cancellation` | `README.md`, `docs/INTEGRATION.md` | 2 | docs site strict build |
 
-Existing tests: `TestWaitBeforeRetryBasic`, `ClampedToMax` and `Defaults` gain a `context` argument.
-`sleep` assignments are unchanged.
+The type is `fix:` (patch release): `Send` fails to honour its context, and no API is added. `feat:`
+would bump the minor version and announce a capability that does not exist. The branch name's `feat/`
+prefix does not affect release-please; the squash or PR title must be `fix:`.
 
-## 6. Acceptance criteria (each PR)
+## 7. Acceptance criteria
 
 - `go build ./...`, `go vet ./...`, `staticcheck ./...` clean.
-- `go test ./...` passes; `transport` and touched providers at 85% or more
-  (`scripts/test-coverage.sh`); `go test -race ./transport/...` clean.
-- Doc comments updated; no exported signature change; no Charon import.
-- Docs-site strict build passes locally.
-- PR 1: no 3xx yields a nil error; a method-changing redirect with a parseable `Location` is sent exactly once and its target is
-  never contacted; no `CheckRedirect` failure is retried (an unparseable `Location` is not one, and
-  stays retried).
-- PR 2: `Send` returns promptly when the context ends, and `errors.Is` matches the context error.
-- PR body lists that PR's behaviour changes from section 3.
+- `go test ./...` passes with coverage at or above 85% per package.
+- No exported API change. No `github.com/Wikid82/charon/*` import.
+- A cancelled or expired context interrupts the built-in lookup on the initial URL and on redirects.
+- Doc comments state the custom-validator limitation.
 
-**Risks**
+## 8. Open decisions
 
-- PR 1 can turn previously "successful" sends into errors. Most were lost messages; post/redirect/get
-  endpoints are the exception.
-- Charon should read the release note before bumping: its default client now yields errors on 3xx.
-
-## 7. Open decisions (maintainer)
-
-| # | Decision | Recommendation |
-|---|---|---|
-| 1 | Treat every 3xx as failure, beyond #137's wording | Yes; without it Charon's default stays broken |
-| 2 | Allow 303 (or 302) for post/redirect/get endpoints | No; delivery cannot be confirmed |
-| 3 | Return the context error for cancellation during an attempt, beyond #138's wording | Yes, for consistency |
-| 4 | Restore the 10-redirect limit in PR 1 (commit 4) | Yes; a redirect loop floods the endpoint |
-| 5 | Bundle #135 into PR 1 (commit 5) | Yes; same lines, small, and it keeps the limit's nil check reliable |
-
-Decisions 4 and 5 are separate commits and can each be dropped without affecting the #137 fix. If
-#135 is dropped, the limit still holds on a shared client only through the chain of nested wrappers.
+1. Close #151 with this PR (recommended), or keep it open for option (b). Closing it should record
+   that custom validators still take no context, so `Send` waits for them.
+2. If Charon wants cancellable validation, that is a separate request for option (b) together with a
+   change to `ValidateExternalURL`.
+3. Option (d) instead, if even the internal change is not wanted.

@@ -8,10 +8,14 @@ package transport
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"net"
 	"net/http"
 	neturl "net/url"
 	"strings"
@@ -37,7 +41,8 @@ type ClientFactory func(allowHTTP bool, maxRedirects int) *http.Client
 // returning the (possibly normalized) URL or an error if the destination is
 // disallowed. Implementations are expected to enforce the host
 // application's SSRF policy in full: scheme allowlisting, host/IP-literal
-// checks, and DNS-resolved IP checks.
+// checks, and DNS-resolved IP checks. It receives no context, so
+// implementations should bound their own lookups with a timeout.
 type URLValidator func(rawURL string, allowHTTP bool) (string, error)
 
 // Request is a single outbound notification dispatch request.
@@ -97,7 +102,10 @@ func WithClientFactory(f ClientFactory) Option {
 }
 
 // WithURLValidator overrides the destination URL validator. If never
-// supplied, NewWrapper falls back to DefaultURLValidator.
+// supplied, or if v is nil, NewWrapper falls back to DefaultURLValidator, whose
+// DNS lookup then stops when the context passed to Send ends. A supplied
+// validator is not interrupted, and that includes DefaultURLValidator itself:
+// omit the option to keep context awareness.
 func WithURLValidator(v URLValidator) Option {
 	return func(c *wrapperConfig) { c.urlValidator = v }
 }
@@ -134,8 +142,13 @@ type Wrapper struct {
 	allowHTTP     bool
 	maxRedirects  int
 
+	// useDefaultValidator is set when the caller supplied no validator, so the
+	// built-in checks can run with a context. Function values cannot be
+	// compared, so this is recorded at construction.
+	useDefaultValidator bool
+
 	// sleep and jitterNanos are test seams; production callers never set
-	// them and get the real time.Sleep / crypto/rand-backed jitter.
+	// them and get a context-aware timer and crypto/rand-backed jitter.
 	sleep       func(time.Duration)
 	jitterNanos func(int64) int64
 }
@@ -156,7 +169,6 @@ func defaultClientFactory(bool, int) *http.Client {
 func NewWrapper(opts ...Option) *Wrapper {
 	cfg := wrapperConfig{
 		clientFactory: defaultClientFactory,
-		urlValidator:  DefaultURLValidator,
 		retryPolicy: RetryPolicy{
 			MaxAttempts: 3,
 			BaseDelay:   200 * time.Millisecond,
@@ -166,7 +178,8 @@ func NewWrapper(opts ...Option) *Wrapper {
 	for _, opt := range opts {
 		opt(&cfg)
 	}
-	if cfg.urlValidator == nil {
+	useDefaultValidator := cfg.urlValidator == nil
+	if useDefaultValidator {
 		cfg.urlValidator = DefaultURLValidator
 	}
 
@@ -176,7 +189,8 @@ func NewWrapper(opts ...Option) *Wrapper {
 		retryPolicy:   cfg.retryPolicy,
 		allowHTTP:     cfg.allowHTTP,
 		maxRedirects:  cfg.maxRedirects,
-		sleep:         time.Sleep,
+
+		useDefaultValidator: useDefaultValidator,
 	}
 }
 
@@ -189,15 +203,32 @@ func NewWrapper(opts ...Option) *Wrapper {
 // same host name, ignoring ASCII case only, with the same scheme and port, or
 // an upgrade from http to https on the default ports.
 // A redirect that is refused, whether because it is a 301, 302 or 303, leaves
-// the origin, fails destination validation or is rejected by the client's
-// CheckRedirect, is not retried. A nil error means the final response status
-// was below 300.
+// the origin, fails destination validation, is rejected by the client's
+// CheckRedirect or has a Location that cannot be parsed, is not retried. The
+// error never includes the redirect target.
+// A nil error means the final response status was below 300.
+//
+// Send stops waiting and retrying once ctx ends. A wait that is interrupted, or
+// an attempt that fails, including while the response body is being read, after
+// ctx has ended returns an error that errors.Is matches to context.Canceled or
+// context.DeadlineExceeded. A refused redirect keeps its own error, except that
+// when ctx has ended before the built-in validator can resolve the target's
+// host name, Send reports the cancellation instead. A response whose body has
+// been read keeps its own result unless a retry was about to wait.
+//
+// The built-in validator's DNS lookup, for the destination or a redirect
+// target, stops when ctx ends. A validator supplied with WithURLValidator is
+// not interrupted, so Send waits for it to return.
+//
+// A context error does not mean the notification was not delivered. Such a match
+// does not always mean ctx ended: a client timeout while the response body is
+// being read matches context.DeadlineExceeded too.
 func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 	if len(req.Body) > MaxRequestBodyBytes {
 		return nil, fmt.Errorf("request payload exceeds maximum size")
 	}
 
-	destURL, hostHeader, err := w.validateDestination(req.URL)
+	destURL, hostHeader, err := w.validateDestination(ctx, req.URL)
 	if err != nil {
 		return nil, err
 	}
@@ -241,17 +272,33 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 			// CheckRedirect failed, which is final. The body is already
 			// closed, and Location may carry secrets so is never reported.
 			if resp != nil {
+				// The redirect guard was interrupted. doErr quotes Location,
+				// so it is not wrapped.
+				if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(doErr, ctxErr) {
+					return nil, cancelledError(ctxErr)
+				}
 				if errors.Is(doErr, errMethodChangingRedirect) {
 					return nil, fmt.Errorf("provider returned status %d: %w and was not followed", resp.StatusCode, errMethodChangingRedirect)
 				}
 				if errors.Is(doErr, errCrossOriginRedirect) {
 					return nil, fmt.Errorf("provider returned status %d: %w was not followed", resp.StatusCode, errCrossOriginRedirect)
 				}
-				return nil, fmt.Errorf("outbound request failed: %s", sanitizeTransportErrorReason(doErr))
+				// doErr quotes Location, so no reason is derived from it.
+				return nil, errRedirectNotFollowed
+			}
+			// A refused redirect too, though net/http returns no response. Its
+			// error quotes Location.
+			if isUnparseableLocation(doErr) {
+				return nil, errRedirectNotFollowed
+			}
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, cancelledError(ctxErr)
 			}
 			lastErr = doErr
 			if attempt < w.retryPolicy.MaxAttempts && retryAllowed(ctx, state, nil, doErr) {
-				w.waitBeforeRetry(attempt)
+				if err := w.waitBeforeRetry(ctx, attempt); err != nil {
+					return nil, cancelledError(err)
+				}
 				continue
 			}
 			return nil, fmt.Errorf("outbound request failed: %s", sanitizeTransportErrorReason(doErr))
@@ -260,6 +307,10 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 		body, bodyErr := readCappedResponseBody(resp.Body)
 		closeErr := resp.Body.Close()
 		if bodyErr != nil {
+			// The read error can carry the context cause.
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, cancelledError(ctxErr)
+			}
 			return nil, bodyErr
 		}
 		if closeErr != nil {
@@ -267,7 +318,9 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 		}
 
 		if retryAllowed(ctx, state, resp, nil) && attempt < w.retryPolicy.MaxAttempts {
-			w.waitBeforeRetry(attempt)
+			if err := w.waitBeforeRetry(ctx, attempt); err != nil {
+				return nil, cancelledError(err)
+			}
 			continue
 		}
 
@@ -292,11 +345,26 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 	return nil, fmt.Errorf("provider request failed")
 }
 
+// errRedirectNotFollowed reports a refused redirect with no more specific
+// reason.
+var errRedirectNotFollowed = errors.New("outbound request failed: redirect was not followed")
+
+// isUnparseableLocation reports whether err, returned by (*http.Client).Do, is
+// net/http's failure to parse a redirect's Location header. net/http gives it no
+// type or sentinel, so it is recognized by how its message starts. Only the
+// start is compared, so text quoted later in an error cannot match.
+func isUnparseableLocation(err error) bool {
+	var urlErr *neturl.Error
+	return errors.As(err, &urlErr) && urlErr.Err != nil &&
+		strings.HasPrefix(urlErr.Err.Error(), "failed to parse Location header ")
+}
+
 // validateDestination runs rawURL through query-auth-key rejection and the
 // configured URLValidator (which owns all scheme/host/IP-classification
 // SSRF decisions), then rejects userinfo and fragments, which are generic
-// URL-hygiene checks unrelated to any specific SSRF policy.
-func (w *Wrapper) validateDestination(rawURL string) (destURL *neturl.URL, hostHeader string, err error) {
+// URL-hygiene checks unrelated to any specific SSRF policy. ctx bounds the
+// built-in validator's DNS lookup only.
+func (w *Wrapper) validateDestination(ctx context.Context, rawURL string) (destURL *neturl.URL, hostHeader string, err error) {
 	parsedURL, err := neturl.Parse(rawURL)
 	if err != nil {
 		return nil, "", fmt.Errorf("invalid destination URL")
@@ -310,8 +378,17 @@ func (w *Wrapper) validateDestination(rawURL string) (destURL *neturl.URL, hostH
 		return nil, "", fmt.Errorf("no URL validator configured")
 	}
 
-	validatedURL, validateErr := w.urlValidator(rawURL, w.allowHTTP)
+	var validatedURL string
+	var validateErr error
+	if w.useDefaultValidator {
+		validatedURL, validateErr = validateDefaultURL(ctx, rawURL, w.allowHTTP)
+	} else {
+		validatedURL, validateErr = w.urlValidator(rawURL, w.allowHTTP)
+	}
 	if validateErr != nil {
+		if ctxErr := ctx.Err(); w.useDefaultValidator && ctxErr != nil && errors.Is(validateErr, ctxErr) {
+			return nil, "", cancelledError(ctxErr)
+		}
 		return nil, "", fmt.Errorf("destination URL validation failed")
 	}
 
@@ -378,7 +455,7 @@ func (w *Wrapper) applyRedirectGuard(client *http.Client) {
 			return fmt.Errorf("destination URL validation failed")
 		}
 
-		if _, _, err := w.validateDestination(req.URL.String()); err != nil {
+		if _, _, err := w.validateDestination(req.Context(), req.URL.String()); err != nil {
 			return err
 		}
 
@@ -474,12 +551,32 @@ func sanitizeOutboundHeaders(headers map[string]string) map[string]string {
 	return sanitized
 }
 
+// sanitizeTransportErrorReason maps err to a fixed reason string. It never
+// reads the request URL, and ignores host names where the error's type allows,
+// so that neither can choose the reason.
 func sanitizeTransportErrorReason(err error) string {
 	if err == nil {
 		return "connection failed"
 	}
 
-	errText := strings.ToLower(strings.TrimSpace(err.Error()))
+	// The text of a *url.Error includes the request URL.
+	var urlErr *neturl.Error
+	if errors.As(err, &urlErr) && urlErr.Err != nil {
+		err = urlErr.Err
+	}
+
+	// Certificate errors quote the names in the certificate and the host.
+	if isCertificateError(err) {
+		return "tls handshake failed"
+	}
+
+	errText := err.Error()
+	// A DNS error's text includes the host name; its Err field does not.
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		errText = dnsErr.Err
+	}
+	errText = strings.ToLower(strings.TrimSpace(errText))
 
 	switch {
 	case strings.Contains(errText, "no such host"):
@@ -495,6 +592,18 @@ func sanitizeTransportErrorReason(err error) string {
 	default:
 		return "connection failed"
 	}
+}
+
+// isCertificateError reports whether err is a certificate verification failure.
+func isCertificateError(err error) bool {
+	var (
+		verification     *tls.CertificateVerificationError
+		hostname         x509.HostnameError
+		unknownAuthority x509.UnknownAuthorityError
+		invalid          x509.CertificateInvalidError
+	)
+	return errors.As(err, &verification) || errors.As(err, &hostname) ||
+		errors.As(err, &unknownAuthority) || errors.As(err, &invalid)
 }
 
 // extractProviderErrorHint attempts to extract a short, human-readable
@@ -540,11 +649,20 @@ func readCappedResponseBody(body io.Reader) ([]byte, error) {
 	return content, nil
 }
 
-func (w *Wrapper) waitBeforeRetry(attempt int) {
-	delay := w.retryPolicy.BaseDelay << (attempt - 1)
-	if delay > w.retryPolicy.MaxDelay {
-		delay = w.retryPolicy.MaxDelay
+// cancelledError reports that the context ended. It wraps only the standard
+// context sentinel: the cause and the transport error may carry secrets.
+func cancelledError(ctxErr error) error {
+	return fmt.Errorf("outbound request cancelled: %w", ctxErr)
+}
+
+// waitBeforeRetry blocks for the backoff delay that follows attempt, or until
+// ctx ends. It returns ctx.Err() if the context has ended.
+func (w *Wrapper) waitBeforeRetry(ctx context.Context, attempt int) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
+
+	delay := backoffDelay(w.retryPolicy, attempt)
 
 	jitterFn := w.jitterNanos
 	if jitterFn == nil {
@@ -552,9 +670,33 @@ func (w *Wrapper) waitBeforeRetry(attempt int) {
 	}
 
 	jitter := time.Duration(jitterFn(int64(delay) / 2))
-	sleepFn := w.sleep
-	if sleepFn == nil {
-		sleepFn = time.Sleep
+	wait := delay + jitter
+	if delay > 0 && jitter > math.MaxInt64-delay {
+		wait = math.MaxInt64
 	}
-	sleepFn(delay + jitter)
+	if w.sleep != nil {
+		w.sleep(wait)
+		return ctx.Err()
+	}
+
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+	// Both can be ready at once, so check the context after either case.
+	return ctx.Err()
+}
+
+// backoffDelay returns BaseDelay doubled for each attempt after the first,
+// capped at MaxDelay. attempt starts at 1.
+func backoffDelay(p RetryPolicy, attempt int) time.Duration {
+	shift := attempt - 1
+	delay := p.BaseDelay << shift
+	// Shifting MaxDelay down cannot overflow, unlike shifting BaseDelay up.
+	if p.BaseDelay > p.MaxDelay>>shift || delay > p.MaxDelay {
+		return p.MaxDelay
+	}
+	return delay
 }

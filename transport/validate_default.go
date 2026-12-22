@@ -1,6 +1,8 @@
 package transport
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net"
 	neturl "net/url"
@@ -114,10 +116,33 @@ func isLocalDestinationHost(host string) bool {
 // a host application's own SSRF infrastructure (DNS-rebinding protection at
 // dial time, redirect-time re-resolution, etc). Production hosts should
 // supply their own URLValidator via WithURLValidator.
+//
+// Its errors never quote the whole URL. A URL that cannot be parsed reads only
+// "invalid destination URL" and wraps nothing.
+//
+// It takes no context, so nothing cancels its DNS lookup. A Wrapper built
+// without a URLValidator uses the same checks with the context passed to Send
+// bounding the lookup. Passing DefaultURLValidator to WithURLValidator, or
+// wrapping it in another validator, loses that; omit the option to keep it.
 func DefaultURLValidator(rawURL string, allowHTTP bool) (string, error) {
+	return validateDefaultURL(context.Background(), rawURL, allowHTTP)
+}
+
+// lookupIPAddr resolves a host name. It reads net.DefaultResolver at call
+// time, so a host that replaces that resolver validates with the one it dials
+// with. It is a variable for tests.
+var lookupIPAddr = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+	return net.DefaultResolver.LookupIPAddr(ctx, host)
+}
+
+// validateDefaultURL is DefaultURLValidator with a context that bounds the DNS
+// lookup. A host name is not looked up once ctx has ended, and a lookup that
+// ctx interrupts returns ctx.Err() itself.
+func validateDefaultURL(ctx context.Context, rawURL string, allowHTTP bool) (string, error) {
 	parsed, err := neturl.Parse(rawURL)
 	if err != nil {
-		return "", fmt.Errorf("invalid destination URL: %w", err)
+		// The parse error quotes rawURL, which may carry secrets.
+		return "", fmt.Errorf("invalid destination URL")
 	}
 
 	switch strings.ToLower(parsed.Scheme) {
@@ -147,13 +172,21 @@ func DefaultURLValidator(rawURL string, allowHTTP bool) (string, error) {
 		return rawURL, nil
 	}
 
-	resolvedIPs, lookupErr := net.LookupIP(hostname)
-	if lookupErr != nil || len(resolvedIPs) == 0 {
+	// A fast resolver must not win a race against an ended context.
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	addrs, lookupErr := lookupIPAddr(ctx, hostname)
+	// The lookup error names the host, so report the context error instead.
+	if ctxErr := ctx.Err(); lookupErr != nil && ctxErr != nil && errors.Is(lookupErr, ctxErr) {
+		return "", ctxErr
+	}
+	if lookupErr != nil || len(addrs) == 0 {
 		return "", fmt.Errorf("could not resolve destination hostname %q", hostname)
 	}
 
-	for _, resolvedIP := range resolvedIPs {
-		if !isAllowedIP(hostname, resolvedIP, allowHTTP) {
+	for _, addr := range addrs {
+		if !isAllowedIP(hostname, addr.IP, allowHTTP) {
 			return "", fmt.Errorf("destination hostname %q resolves to a disallowed address", hostname)
 		}
 	}
