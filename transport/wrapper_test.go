@@ -2079,3 +2079,66 @@ func TestWaitBeforeRetryJitterDoesNotOverflow(t *testing.T) {
 		t.Errorf("delay = %v, want the maximum duration", slept)
 	}
 }
+
+// badLocation does not parse as a URL. Its text must not choose the error reason.
+const badLocation = "http://[timeout?token=s3cr3t"
+
+const redirectNotFollowed = "outbound request failed: redirect was not followed"
+
+// net/http fails these itself, with no response and without calling
+// CheckRedirect; they are refused redirects all the same.
+func TestWrapperSendRefusesRedirectWithUnparseableLocation(t *testing.T) {
+	statuses := []int{
+		http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect,
+	}
+	for _, status := range statuses {
+		for _, onlyIfUnsent := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d onlyIfUnsent=%v", status, onlyIfUnsent), func(t *testing.T) {
+				requests, _, err := sendRedirectStatus(status, badLocation, nil, onlyIfUnsent)
+
+				if err == nil || err.Error() != redirectNotFollowed {
+					t.Errorf("err = %v, want %q", err, redirectNotFollowed)
+				}
+				if requests != 1 {
+					t.Errorf("requests = %d, want 1", requests)
+				}
+			})
+		}
+	}
+}
+
+// As with other refused redirects, ctx ending does not replace the error.
+func TestWrapperSendUnparseableLocationKeepsItsErrorWhenCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		cancel()
+		return statusResponse(req, http.StatusTemporaryRedirect, badLocation), nil
+	})
+
+	_, _, err := sendCounted(ctx, rt, "http://example.com/", false)
+
+	if err == nil || err.Error() != redirectNotFollowed {
+		t.Fatalf("err = %v, want %q", err, redirectNotFollowed)
+	}
+}
+
+// Only an error that starts as net/http's does counts as a refused redirect.
+func TestWrapperSendRetriesTransportErrorMentioningLocation(t *testing.T) {
+	requests := 0
+	rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		requests++
+		return nil, errors.New("connection reset: failed to parse Location header")
+	})
+
+	_, _, err := sendCounted(context.Background(), rt, "http://example.com/", false)
+
+	want := "outbound request failed: connection failed"
+	if err == nil || err.Error() != want {
+		t.Errorf("err = %v, want %q", err, want)
+	}
+	if requests != 3 {
+		t.Errorf("requests = %d, want 3", requests)
+	}
+}

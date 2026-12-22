@@ -200,8 +200,9 @@ func NewWrapper(opts ...Option) *Wrapper {
 // same host name, ignoring ASCII case only, with the same scheme and port, or
 // an upgrade from http to https on the default ports.
 // A redirect that is refused, whether because it is a 301, 302 or 303, leaves
-// the origin, fails destination validation or is rejected by the client's
-// CheckRedirect, is not retried. The error never includes the redirect target.
+// the origin, fails destination validation, is rejected by the client's
+// CheckRedirect or has a Location that cannot be parsed, is not retried. The
+// error never includes the redirect target.
 // A nil error means the final response status was below 300.
 //
 // Send stops waiting and retrying once ctx ends. A wait that is interrupted, or
@@ -280,7 +281,12 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 					return nil, fmt.Errorf("provider returned status %d: %w was not followed", resp.StatusCode, errCrossOriginRedirect)
 				}
 				// doErr quotes Location, so no reason is derived from it.
-				return nil, fmt.Errorf("outbound request failed: redirect was not followed")
+				return nil, errRedirectNotFollowed
+			}
+			// A refused redirect too, though net/http returns no response. Its
+			// error quotes Location.
+			if isUnparseableLocation(doErr) {
+				return nil, errRedirectNotFollowed
 			}
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return nil, cancelledError(ctxErr)
@@ -334,6 +340,20 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 	}
 
 	return nil, fmt.Errorf("provider request failed")
+}
+
+// errRedirectNotFollowed reports a refused redirect with no more specific
+// reason.
+var errRedirectNotFollowed = errors.New("outbound request failed: redirect was not followed")
+
+// isUnparseableLocation reports whether err, returned by (*http.Client).Do, is
+// net/http's failure to parse a redirect's Location header. net/http gives it no
+// type or sentinel, so it is recognized by how its message starts. Only the
+// start is compared, so text quoted later in an error cannot match.
+func isUnparseableLocation(err error) bool {
+	var urlErr *neturl.Error
+	return errors.As(err, &urlErr) && urlErr.Err != nil &&
+		strings.HasPrefix(urlErr.Err.Error(), "failed to parse Location header ")
 }
 
 // validateDestination runs rawURL through query-auth-key rejection and the
