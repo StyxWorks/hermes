@@ -958,7 +958,7 @@ func TestRetryOnlyIfUnsentNeverRetriesAfterRedirect(t *testing.T) {
 		"307 then dial error": {http.StatusTemporaryRedirect, func(*http.Request) (*http.Response, error) {
 			return nil, dialError()
 		}},
-		"302 then 429": {http.StatusFound, func(req *http.Request) (*http.Response, error) {
+		"308 then 429": {http.StatusPermanentRedirect, func(req *http.Request) (*http.Response, error) {
 			return statusResponse(req, http.StatusTooManyRequests, ""), nil
 		}},
 	}
@@ -1224,5 +1224,158 @@ func TestWrapperSendFailsOn3xxThatCannotBeFollowed(t *testing.T) {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			assertRedirectStatusFails(t, status, "", nil)
 		})
+	}
+}
+
+// sendToServer posts body to url through a plain client with three attempts
+// available. checkRedirect may be nil.
+func sendToServer(url string, checkRedirect func(*http.Request, []*http.Request) error, onlyIfUnsent bool) (*Result, error) {
+	w := newTestWrapper(
+		WithClientFactory(func(bool, int) *http.Client { return &http.Client{CheckRedirect: checkRedirect} }),
+		WithRetryPolicy(RetryPolicy{MaxAttempts: 3}),
+	)
+	w.sleep = func(time.Duration) {}
+	return w.Send(context.Background(), Request{URL: url, Body: []byte(`{"msg":"x"}`), RetryOnlyIfUnsent: onlyIfUnsent})
+}
+
+// redirectServer redirects each path in hops to its location with its status.
+// Every other path answers 200. It records the requests made to each path.
+type redirectServer struct {
+	*httptest.Server
+	mu   sync.Mutex
+	seen map[string][]string // path -> "METHOD body"
+}
+
+type hop struct {
+	status   int
+	location string
+}
+
+func newRedirectServer(t *testing.T, hops map[string]hop) *redirectServer {
+	t.Helper()
+	s := &redirectServer{seen: map[string][]string{}}
+	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		s.mu.Lock()
+		s.seen[r.URL.Path] = append(s.seen[r.URL.Path], r.Method+" "+string(body))
+		s.mu.Unlock()
+		if h, ok := hops[r.URL.Path]; ok {
+			w.Header().Set("Location", h.location)
+			w.WriteHeader(h.status)
+		}
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+func (s *redirectServer) requests(path string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.seen[path]
+}
+
+func assertMethodChangeRefused(t *testing.T, err error, status int) {
+	t.Helper()
+	want := fmt.Sprintf("provider returned status %d: redirect would change the request method and was not followed", status)
+	if err == nil || err.Error() != want {
+		t.Errorf("err = %v, want %q", err, want)
+	}
+}
+
+func TestWrapperSendRefusesMethodChangingRedirect(t *testing.T) {
+	for _, status := range []int{301, 302, 303} {
+		for _, onlyIfUnsent := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d onlyIfUnsent=%v", status, onlyIfUnsent), func(t *testing.T) {
+				srv := newRedirectServer(t, map[string]hop{"/": {status, "/target?secret=s3cr3t"}})
+
+				_, err := sendToServer(srv.URL, nil, onlyIfUnsent)
+
+				assertMethodChangeRefused(t, err, status)
+				if n := len(srv.requests("/")); n != 1 {
+					t.Errorf("first handler hit %d times, want 1", n)
+				}
+				if n := len(srv.requests("/target")); n != 0 {
+					t.Errorf("target hit %d times, want 0", n)
+				}
+			})
+		}
+	}
+}
+
+func TestWrapperSendRefusesMethodChangeOnLaterHop(t *testing.T) {
+	for _, onlyIfUnsent := range []bool{false, true} {
+		srv := newRedirectServer(t, map[string]hop{
+			"/":       {http.StatusTemporaryRedirect, "/middle"},
+			"/middle": {http.StatusFound, "/target"},
+		})
+
+		_, err := sendToServer(srv.URL, nil, onlyIfUnsent)
+
+		assertMethodChangeRefused(t, err, http.StatusFound)
+		if first, target := len(srv.requests("/")), len(srv.requests("/target")); first != 1 || target != 0 {
+			t.Errorf("onlyIfUnsent=%v: first = %d, target = %d, want 1 and 0", onlyIfUnsent, first, target)
+		}
+	}
+}
+
+func TestWrapperSendRefusesMethodChangeRewrittenByHook(t *testing.T) {
+	srv := newRedirectServer(t, map[string]hop{"/": {http.StatusFound, "/target"}})
+	restorePost := func(req *http.Request, _ []*http.Request) error {
+		req.Method = http.MethodPost
+		return nil
+	}
+
+	_, err := sendToServer(srv.URL, restorePost, false)
+
+	assertMethodChangeRefused(t, err, http.StatusFound)
+	if n := len(srv.requests("/target")); n != 0 {
+		t.Errorf("target hit %d times, want 0", n)
+	}
+}
+
+// Every CheckRedirect failure is final, whatever the redirect status.
+func TestWrapperSendDoesNotRetryRejectedRedirect(t *testing.T) {
+	hookErr := func(*http.Request, []*http.Request) error { return errors.New("redirects forbidden") }
+	cases := map[string]struct {
+		location      string
+		checkRedirect func(*http.Request, []*http.Request) error
+	}{
+		"destination rejected": {"/x?token=a", nil},
+		"caller hook error":    {"/x", hookErr},
+	}
+	for name, tc := range cases {
+		for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
+			for _, onlyIfUnsent := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s %d onlyIfUnsent=%v", name, status, onlyIfUnsent), func(t *testing.T) {
+					srv := newRedirectServer(t, map[string]hop{"/": {status, tc.location}})
+
+					_, err := sendToServer(srv.URL, tc.checkRedirect, onlyIfUnsent)
+
+					if err == nil || !strings.HasPrefix(err.Error(), "outbound request failed: ") {
+						t.Errorf("err = %v, want an outbound request failure", err)
+					}
+					if first, target := len(srv.requests("/")), len(srv.requests("/x")); first != 1 || target != 0 {
+						t.Errorf("first = %d, target = %d, want 1 and 0", first, target)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestWrapperSendFollowsBodyPreservingRedirect(t *testing.T) {
+	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		srv := newRedirectServer(t, map[string]hop{"/": {status, "/target"}})
+
+		if _, err := sendToServer(srv.URL, nil, false); err != nil {
+			t.Fatalf("%d: %v", status, err)
+		}
+		want := `POST {"msg":"x"}`
+		if got := srv.requests("/target"); len(got) != 1 || got[0] != want {
+			t.Errorf("%d: target requests = %q, want [%q]", status, got, want)
+		}
 	}
 }

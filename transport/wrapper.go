@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -115,7 +116,8 @@ func WithAllowHTTP(allow bool) Option {
 // WithMaxRedirects sets the maximum number of redirects the supplied
 // ClientFactory is told to honor. The Wrapper does not itself enforce this
 // limit; it is passed through to ClientFactory, whose *http.Client is
-// expected to implement the limit.
+// expected to implement the limit. 301, 302 and 303 redirects are never
+// followed, whatever the limit.
 func WithMaxRedirects(n int) Option {
 	return func(c *wrapperConfig) { c.maxRedirects = n }
 }
@@ -179,8 +181,10 @@ func NewWrapper(opts ...Option) *Wrapper {
 // failures per the configured RetryPolicy, and capping request/response
 // sizes.
 //
-// A nil error means the final response status was below 300. Any other
-// status, including a 3xx redirect that was not followed, is an error.
+// Redirects are followed only for 307 and 308, which keep the method and
+// body. A redirect that is refused, whether because it is a 301, 302 or 303,
+// fails destination validation or is rejected by the client's CheckRedirect,
+// is not retried. A nil error means the final response status was below 300.
 func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 	if len(req.Body) > MaxRequestBodyBytes {
 		return nil, fmt.Errorf("request payload exceeds maximum size")
@@ -221,6 +225,15 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 
 		resp, doErr := executeRequest(client, httpReq)
 		if doErr != nil {
+			// Do returns a response together with an error only when
+			// CheckRedirect failed, which is final. The body is already
+			// closed, and Location may carry secrets so is never reported.
+			if resp != nil {
+				if errors.Is(doErr, errMethodChangingRedirect) {
+					return nil, fmt.Errorf("provider returned status %d: %w and was not followed", resp.StatusCode, errMethodChangingRedirect)
+				}
+				return nil, fmt.Errorf("outbound request failed: %s", sanitizeTransportErrorReason(doErr))
+			}
 			lastErr = doErr
 			if attempt < w.retryPolicy.MaxAttempts && retryAllowed(ctx, state, nil, doErr) {
 				w.waitBeforeRetry(attempt)
@@ -323,7 +336,8 @@ func buildSafeRequestURL(destURL *neturl.URL) *neturl.URL {
 
 // applyRedirectGuard wraps client's CheckRedirect (preserving any existing
 // policy) so every redirect target is re-validated through the same
-// destination checks as the initial request.
+// destination checks as the initial request, and redirects that would drop
+// the request body are refused.
 func (w *Wrapper) applyRedirectGuard(client *http.Client) {
 	if client == nil {
 		return
@@ -343,8 +357,20 @@ func (w *Wrapper) applyRedirectGuard(client *http.Client) {
 			return fmt.Errorf("destination URL validation failed")
 		}
 
-		_, _, err := w.validateDestination(req.URL.String())
-		return err
+		if _, _, err := w.validateDestination(req.URL.String()); err != nil {
+			return err
+		}
+
+		// Check the status that caused this hop, not req.Method: the
+		// caller's hook may have rewritten the method after net/http had
+		// already dropped the body.
+		if req.Response != nil {
+			switch req.Response.StatusCode {
+			case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther:
+				return errMethodChangingRedirect
+			}
+		}
+		return nil
 	}
 }
 

@@ -52,6 +52,10 @@ func shouldRetry(resp *http.Response, err error) bool {
 	return resp.StatusCode >= http.StatusInternalServerError
 }
 
+// errMethodChangingRedirect marks a redirect refused because following it
+// would turn the POST into a bodyless GET.
+var errMethodChangingRedirect = errors.New("redirect would change the request method")
+
 // attemptState records what happened during one attempt of a request with
 // RetryOnlyIfUnsent set. It travels in the request context, which net/http
 // carries over to redirect requests.

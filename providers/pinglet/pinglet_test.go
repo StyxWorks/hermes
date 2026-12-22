@@ -533,9 +533,10 @@ func TestNamespaceRejectsReservedCharacters(t *testing.T) {
 
 // TestCrossHostRedirectDoesNotForwardAuthorization verifies, with the
 // standard-library client, that the API key is not delivered to a second
-// host after a cross-host redirect (spec section 5 item 9). A 302 on POST
-// becomes a GET in Go; both are followed. A same-host redirect is the
-// control proving the detector sees Authorization when it is forwarded.
+// host after a cross-host redirect (spec section 5 item 9). A 307 or 308 is
+// followed; a 302 would turn the POST into a GET, so it is refused and the
+// second host is never contacted. A same-host redirect is the control
+// proving the detector sees Authorization when it is forwarded.
 func TestCrossHostRedirectDoesNotForwardAuthorization(t *testing.T) {
 	newWrapper := func() *transport.Wrapper {
 		return transport.NewWrapper(
@@ -546,7 +547,7 @@ func TestCrossHostRedirectDoesNotForwardAuthorization(t *testing.T) {
 		)
 	}
 
-	for _, code := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
+	for _, code := range []int{http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
 		var secondHits int32
 		var gotAuth, gotHost atomic.Value
 		second := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
@@ -567,7 +568,13 @@ func TestCrossHostRedirectDoesNotForwardAuthorization(t *testing.T) {
 		first.Close()
 		second.Close()
 
-		if n := atomic.LoadInt32(&secondHits); n != 1 {
+		if code == http.StatusFound {
+			if n := atomic.LoadInt32(&secondHits); err == nil || n != 0 {
+				t.Fatalf("redirect %d: second host hit %d times, want 0 and an error (err=%v)", code, n, err)
+			}
+			continue
+		}
+		if n := atomic.LoadInt32(&secondHits); err != nil || n != 1 {
 			t.Fatalf("redirect %d: second host hit %d times, want 1 (err=%v)", code, n, err)
 		}
 		if a, _ := gotAuth.Load().(string); a != "" {
