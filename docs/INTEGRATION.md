@@ -246,8 +246,7 @@ which keep the `POST` and its body. A nil error means the final response status 
 - `301`, `302` and `303` are never followed, and any other final `3xx` is an error too, including
   one your client leaves unfollowed by returning `http.ErrUseLastResponse`.
 - A refused redirect (those statuses, a target outside the origin, a target your `URLValidator` rejects, or an error from your
-  `CheckRedirect`) is not retried. The one exception is a `3xx` with an unparseable `Location`,
-  which is still retried by default (not under `Request.RetryOnlyIfUnsent`).
+  `CheckRedirect`) is not retried. Neither is a redirect whose `Location` cannot be parsed.
 - **Post/redirect/get endpoints:** an endpoint that processes the `POST` and then answers `302` or
   `303` is reported as failed although it may have delivered. Do not blindly re-send on that error,
   or you may duplicate the notification.
