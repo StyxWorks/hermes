@@ -12,7 +12,7 @@ module other repos `go get`.
 - **Governance**: When this agent file conflicts with `CLAUDE.md`, defer to `CLAUDE.md`.
 - **MANDATORY**: Read `CLAUDE.md` before starting.
 - **Project**: hermes — SSRF-safe outbound HTTP dispatch + retries, per-provider
-  `Sender` interface (Discord, Slack, Gotify, Pushover, Ntfy, webhook, Telegram, email).
+  `Sender` interface (one package per service under `providers/`).
 - **Stack**: Go only, standard library plus what's already in `go.mod` — no new third-party
   runtime dependencies without an explicit ask.
 - **Non-negotiable**: never import `github.com/Wikid82/charon/*`. Every environment-specific need
@@ -55,9 +55,8 @@ module other repos `go get`.
 
 - **NO CHARON IMPORT, EVER**: This is the single hard rule of this repo. If a task seems to need
   one, stop and reconsider the interface seam instead of importing it.
-- **NO NEW PROVIDERS WITHOUT AN EXPLICIT ASK**: The provider list is fixed at what's ported from
-  Charon (Discord, Slack, Gotify, Pushover, Ntfy, webhook, Telegram, email). Do not add Twilio,
-  PagerDuty, Matrix, etc. unprompted.
+- **NO NEW PROVIDERS WITHOUT AN EXPLICIT ASK**: The catalog grows from the roadmap in GitHub issue
+  #116, one requested service at a time. Being listed there is not a request to build it.
 - **NO NEW RUNTIME DEPENDENCIES** without an explicit ask — this module is dependency-free by
   design.
 - **PUBLIC API DISCIPLINE**: `notify.Message`, `notify.Sender`, `transport.Wrapper`, `providers/*`
