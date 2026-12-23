@@ -128,14 +128,12 @@ reported as errors, and re-sending them posts them twice.
   `BaseURL` sends the API key unencrypted. A plain-HTTP or private-network `BaseURL` also
   needs `transport.WithAllowHTTP` and/or `transport.WithURLValidator`: see the README's
   ["Bringing your own SSRF policy"](../../README.md#bringing-your-own-ssrf-policy).
-- **What error redaction covers:** if an error's text contains the key's first 8 characters (in any
-  ASCII case), for example because a server's error message quotes the request URL, `Send` cuts the
-  text there and appends `[redacted]`. Such an error wraps nothing. The guarantee covers those 8
-  characters, not every part of the key:
-    - a server message cut off by the `Wrapper` can end in up to 7 leading characters of the key;
-    - a response that echoes only a later part of the key, or a transformed key, is not detected;
-    - errors matching `context.Canceled` or `context.DeadlineExceeded` are not redacted, so a
-      transport of yours that returns such an error with the URL in its text passes it through.
+- **Errors and the key:** the `Wrapper` keeps request secrets out of the errors it returns. It
+  reports only the status, without the server's error message, when that message repeats 8 or more
+  characters of the key (in any case, plain or percent-encoded), and it gives a fixed reason when a
+  response body cannot be read or closed. A server message can still show up to 7 characters of the
+  key, and a key transformed in some other way is not detected. See `transport.Wrapper.Send` for the
+  limits.
 - **Retries:** to avoid duplicate Discord messages, `Send` sets
   `transport.Request.RetryOnlyIfUnsent`. It retries only if the connection could not be dialled or
   the response was `429`, and never after a followed redirect. After a timeout or a `5xx` the
