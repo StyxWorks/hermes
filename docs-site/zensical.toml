@@ -29,6 +29,7 @@ nav = [
     "providers/discord.md",
     "providers/email.md",
     "providers/gotify.md",
+    "providers/notifiarr.md",
     "providers/ntfy.md",
     "providers/pinglet.md",
     "providers/pushover.md",

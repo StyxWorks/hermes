@@ -23,8 +23,9 @@ re-implementing the same things badly.
 
 - SSRF-safe outbound HTTP dispatch with retry/backoff (`transport.Wrapper`) — destination
   validation, redirect re-validation, request/response size caps.
-- A uniform `Sender` interface across eleven built-in provider types: Apprise, Discord, Slack,
-  Gotify, Pushover, Ntfy, Telegram, Pinglet, generic webhook, email, and direct browser Web Push.
+- A uniform `Sender` interface across twelve built-in provider types: Apprise, Discord, Slack,
+  Gotify, Notifiarr, Pushover, Ntfy, Telegram, Pinglet, generic webhook, email, and direct browser
+  Web Push.
 - JSON payload templating with a shared `text/template` engine plus a `toJSON` helper.
 - A self-registering factory/discovery layer (`notify.Register`/`notify.New`/
   `notify.RegisteredTypes`) for constructing a `Sender` by name at runtime.
@@ -40,8 +41,8 @@ re-implementing the same things badly.
 
 **Reach for it if:**
 
-- You need two or more of {Apprise, Discord, Slack, Gotify, Pushover, Ntfy, Telegram, Pinglet,
-  generic webhook, email, webpush} dispatch.
+- You need two or more of {Apprise, Discord, Slack, Gotify, Notifiarr, Pushover, Ntfy, Telegram,
+  Pinglet, generic webhook, email, webpush} dispatch.
 - You want retry/backoff and SSRF hardening without writing it yourself.
 - You're fine supplying your own HTTP client factory / SSRF policy / SMTP mailer via the module's
   dependency-injection seams (see "Why it's built this way" below).
@@ -160,8 +161,8 @@ Each provider has its own page under `docs/providers/` with the full config-fiel
 worked example in both constructor forms, and provider-specific notes/caveats — start at
 [docs/providers/index.md](providers/index.md) for the full list:
 [Apprise](providers/apprise.md), [Discord](providers/discord.md), [Email](providers/email.md),
-[Gotify](providers/gotify.md), [Ntfy](providers/ntfy.md), [Pinglet](providers/pinglet.md),
-[Pushover](providers/pushover.md), [Slack](providers/slack.md), [Telegram](providers/telegram.md),
+[Gotify](providers/gotify.md), [Notifiarr](providers/notifiarr.md), [Ntfy](providers/ntfy.md),
+[Pinglet](providers/pinglet.md), [Pushover](providers/pushover.md), [Slack](providers/slack.md), [Telegram](providers/telegram.md),
 [generic webhook](providers/webhook.md), and [Web Push](providers/webpush.md). A few are worth a
 callout here:
 
@@ -174,6 +175,10 @@ callout here:
   in — namespace/topic validation and the Pinglet Pro `data` field for Pinglet; mutually exclusive
   `ConfigKey`/`URLs` modes for Apprise, which also does not retry a request that may have been
   delivered (server-side fan-out), so your client timeout must cover the whole fan-out.
+- **Notifiarr** (`providers/notifiarr`) is a hosted service that posts to a Discord channel; the
+  self-hosted Notifiarr client does not relay notifications. The API key is part of the request
+  URL, and its success response has not been confirmed against a live account: see
+  [providers/notifiarr](providers/notifiarr.md) before you wire it in.
 
 **5. Dispatch a message:**
 

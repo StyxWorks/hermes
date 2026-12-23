@@ -9,7 +9,7 @@ merged back to `development` via PR once the pipeline below completes.
 ## Big Picture
 
 A standalone, dependency-free Go module for notification delivery: SSRF-safe outbound HTTP
-dispatch with retries, and a per-provider `Sender` interface (Apprise, Discord, Slack, Gotify,
+dispatch with retries, and a per-provider `Sender` interface (Apprise, Notifiarr, Discord, Slack, Gotify,
 Pushover, Ntfy, Pinglet, webhook, Telegram, email, webpush). Extracted from Charon (`github.com/Wikid82/charon`) so Charon and
 future projects can `go get` it instead of re-implementing notification delivery each time.
 
