@@ -23,9 +23,10 @@ re-implementing the same things badly.
 
 - SSRF-safe outbound HTTP dispatch with retry/backoff (`transport.Wrapper`) — destination
   validation, redirect re-validation, request/response size caps.
-- A uniform `Sender` interface across twelve built-in provider types: Apprise, Discord, Slack,
-  Gotify, Notifiarr, Pushover, Ntfy, Telegram, Pinglet, generic webhook, email, and direct browser
-  Web Push.
+- A uniform `Sender` interface across the built-in providers: Discord, Slack, ntfy, generic
+  webhook, email and more (see the [provider index](providers/index.md)). Email is the exception to
+  the HTTP dispatch above: it hands off to a `Mailer` you supply and does not use
+  `transport.Wrapper`.
 - JSON payload templating with a shared `text/template` engine plus a `toJSON` helper.
 - A self-registering factory/discovery layer (`notify.Register`/`notify.New`/
   `notify.RegisteredTypes`) for constructing a `Sender` by name at runtime.
@@ -41,8 +42,7 @@ re-implementing the same things badly.
 
 **Reach for it if:**
 
-- You need two or more of {Apprise, Discord, Slack, Gotify, Notifiarr, Pushover, Ntfy, Telegram,
-  Pinglet, generic webhook, email, webpush} dispatch.
+- You need two or more of the destinations in the [provider index](providers/index.md).
 - You want retry/backoff and SSRF hardening without writing it yourself.
 - You're fine supplying your own HTTP client factory / SSRF policy / SMTP mailer via the module's
   dependency-injection seams (see "Why it's built this way" below).
@@ -158,13 +158,8 @@ so it goes directly into the registry's config map rather than a string/number �
 [providers/email](providers/email.md).
 
 Each provider has its own page under `docs/providers/` with the full config-field reference, a
-worked example in both constructor forms, and provider-specific notes/caveats — start at
-[docs/providers/index.md](providers/index.md) for the full list:
-[Apprise](providers/apprise.md), [Discord](providers/discord.md), [Email](providers/email.md),
-[Gotify](providers/gotify.md), [Notifiarr](providers/notifiarr.md), [Ntfy](providers/ntfy.md),
-[Pinglet](providers/pinglet.md), [Pushover](providers/pushover.md), [Slack](providers/slack.md), [Telegram](providers/telegram.md),
-[generic webhook](providers/webhook.md), and [Web Push](providers/webpush.md). A few are worth a
-callout here:
+worked example in both constructor forms, and provider-specific notes/caveats — start at the
+[provider index](providers/index.md). A few are worth a callout here:
 
 - **Web Push** (`providers/webpush`) has a different `Config` shape than every other provider: one
   call site per subscriber, fanning a single message out across many `*Client` values that share

@@ -84,6 +84,8 @@ sender, err := notify.New("webpush", map[string]any{
 
 - `VAPIDPrivateKey` never leaves the process and is never logged by this package — but it is a
   credential like any other; don't log it yourself either.
+- `Send` encrypts the rendered payload with the `aes128gcm` content encoding (RFC 8291). It must be
+  valid JSON, but no particular fields are required: the shape is up to your service worker.
 - `New`/`Send` verify that `VAPIDPublicKey`/`VAPIDPrivateKey` are a matching pair before dispatching
   anything, catching a copy-pasted mismatched keypair locally instead of deferring it to an opaque
   remote 401/403 from the push service.
