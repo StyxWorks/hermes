@@ -23,8 +23,8 @@ for the engineers who `go get` and integrate it.
   `notify.New("<name>", map[string]any{...})` registry example, and a notes/caveats section —
   secret handling, SSRF-relevant behavior, anything provider-specific), and Go doc comments on
   exported identifiers themselves.
-- **Adding a new provider's docs**: touch exactly four things, every time — `README.md`'s provider
-  table (only if it's a top/most-used provider; otherwise README doesn't need touching),
+- **Adding a new provider's docs**: touch exactly four things, every time — `README.md`'s "Popular services"
+  list and intro (only if it's a top/most-used provider; otherwise README doesn't need touching),
   `docs/providers/index.md` (always), a new `docs/providers/<name>.md` (always), and
   `docs-site/zensical.toml`'s `nav` list plus `docs-site/scripts/sync-docs.sh` if the provider-page
   sync/nav wiring isn't already generic enough to pick it up automatically (check both before

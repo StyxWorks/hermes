@@ -6,8 +6,10 @@ to it are made deliberately.
 ## Before you start
 
 - **Bugs and features:** open an issue using one of the templates.
-- **New providers:** open an issue and wait for it to be discussed before writing code. The provider
-  list is intentionally limited, and a pull request for an undiscussed provider may be declined.
+- **New providers:** planned services are tracked in
+  [issue #116](https://github.com/StyxWorks/hermes/issues/116). Comment there, or open an issue for a
+  service that is not listed, and wait for it to be discussed before writing code. A pull request for
+  an undiscussed provider may be declined.
 - **Exported API changes:** raise them in an issue first. Changing an exported signature breaks every
   consumer.
 - **Security vulnerabilities:** do not open an issue or pull request. Follow
@@ -81,7 +83,8 @@ credentials). Then document it:
 
 - add `docs/providers/<name>.md` and an entry in [`docs/providers/index.md`](./docs/providers/index.md);
 - add the page to `nav` in `docs-site/zensical.toml`;
-- add it to the supported services list, provider table and introduction in [`README.md`](./README.md).
+- only if it is one of the most popular services, add it to "Popular services" and the introduction in
+  [`README.md`](./README.md). Otherwise the README does not change.
 
 ## Documentation
 
