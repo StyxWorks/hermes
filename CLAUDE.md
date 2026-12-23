@@ -164,6 +164,20 @@ maintainer's editors and other apps.
   server that stops redirecting after 50 requests.
 - If `systemd-run --user` is unavailable, do not run uncapped: report it and stop.
 - State this rule in every dispatch prompt that involves running tests.
+- Every directory with tests has a `TestMain` that calls `testguard.Run(m)`. New providers add it
+  with their first test. `testguard_coverage_test.go` fails when one is missing.
+- Never raise or remove the `testguard` limit to get a test passing. Find out what is using the
+  memory and report it.
+- Every stub or fake server that can repeat (redirects, retries, pagination) stops on its own.
+- Inputs that expand (templates, repeats, random or fuzz cases) are bounded in the test itself.
+- Temporary probe, comparison and mutation tests follow the same rules.
+- `Terminated` or exit 143 from a capped scope likely means the memory cap was hit. Check
+  `journalctl -k` before retrying.
+
+`testguard` (`internal/testguard`, 1 GiB per test binary) is an extra layer, not a replacement for
+the `systemd-run` cap: it does not cover `go run` programs or scratch modules, it counts Go memory
+only (a `-race` process can be about 3 times larger), it samples every 50 ms, and the limit is per
+binary, so several can run at once.
 
 ## CI / Release
 
