@@ -76,7 +76,8 @@ Git hooks are optional and configured in [`lefthook.yml`](./lefthook.yml); they 
 ## Adding an agreed provider
 
 Follow [Adding a new provider](./ARCHITECTURE.md#3-adding-a-new-provider--step-by-step), then
-document it:
+add an `example_test.go` with at least one `Example` function (no network access, fake
+credentials). Then document it:
 
 - add `docs/providers/<name>.md` and an entry in [`docs/providers/index.md`](./docs/providers/index.md);
 - add the page to `nav` in `docs-site/zensical.toml`;

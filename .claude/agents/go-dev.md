@@ -46,6 +46,9 @@ module other repos `go get`.
    - `go test -tags=integration ./...` if the change touches `transport/integration`.
    - Grep for `github.com/Wikid82/charon` across the module — must be zero hits.
    - Every new/changed exported identifier has a doc comment.
+   - A new provider has `providers/<name>/example_test.go` (package `<name>_test`) with at least one
+     `Example` function. No network: an example that would send has no `// Output:` comment. Fake
+     credentials only.
 </workflow>
 
 <constraints>

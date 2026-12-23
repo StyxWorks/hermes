@@ -25,6 +25,8 @@ small, dependency-free Go notification-delivery library.
 1. **Test Analysis**:
    - Review current coverage output (`go tool cover -func`) for the packages touched.
    - Identify untested branches, especially error paths and validator rejections.
+   - For a new provider, confirm `providers/<name>/example_test.go` exists, never reaches the network
+     and uses only fake credentials.
 
 2. **Security Review**:
    - Verify URL validation (`URLValidator` implementations and default) rejects the SSRF-relevant

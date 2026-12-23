@@ -69,6 +69,7 @@ dependency-free Go notification-delivery library.
    - Phase 2: Implementation (Green)
    - Phase 3: Lint/coverage hardening
    - Phase 4: Doc comments and README/INTEGRATION.md updates
+   - For a new provider: `providers/<name>/example_test.go`, in the commit that adds the provider
 5. **Acceptance Criteria** — Definition of Done passes without errors.
 </outline>
 
