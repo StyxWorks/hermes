@@ -504,9 +504,10 @@ func TestSSRFValidatorRejection(t *testing.T) {
 	}
 }
 
-// TestNamespaceRejectsReservedCharacters covers the unreserved-only rule:
-// the transport escapes the request path twice, so anything needing
-// percent-escaping must be rejected before a request is built.
+// TestNamespaceRejectsReservedCharacters covers the unreserved-only rule: a
+// namespace is always one path segment that is sent as written, so anything
+// else is rejected before a request is built. This is a conservative rule of
+// this package; Pinglet's own rule may differ.
 func TestNamespaceRejectsReservedCharacters(t *testing.T) {
 	bad := []string{"a b", "a%b", "a%b?c", "a?b", "a#b", "a/b", "a\tb", "a\nb", "a\x00b", ".", "..", "a\u00e9"}
 	for _, ns := range bad {

@@ -235,6 +235,16 @@ if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) 
   would have been rejected (unresolvable or disallowed), as destination or redirect target, reports
   cancellation instead. It is still not sent to.
 
+### Destination paths
+
+`transport.Wrapper` sends the percent escapes in a URL path as written, and escapes characters such
+as a space or `é`. If a path needs that escaping, the whole path is re-encoded, so `%2F` in it is sent
+as `/`; write such a URL fully escaped.
+
+**Upgrading:** releases up to and including v0.6.4 escaped the path a second time (`%20` arrived as
+`%2520`, and `(` as `%28`). If a server, proxy rule or `URLValidator` was set up to match that form,
+change it to match the URL as configured.
+
 ### Redirects
 
 `transport.Wrapper`, and so every provider except email, follows only `307` and `308` redirects,

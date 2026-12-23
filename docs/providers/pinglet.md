@@ -59,8 +59,7 @@ sender, err := notify.New("pinglet", map[string]any{
 - There is no click-URL or icon field; `notify.Message` has nothing to map to one.
 - `BaseURL` is a test/compatible-host override (default `https://pinglet.dev`); Pinglet documents no
   self-hosted deployment. The resulting URL still goes through your `URLValidator`.
-- `Namespace` is validated to unreserved characters (letters, digits, `.`, `_`, `~`, `-`) because the
-  transport currently escapes the request path twice, so anything needing escaping would reach the
-  wrong path.
+- `Namespace` is validated to unreserved characters (letters, digits, `.`, `_`, `~`, `-`) so that it is
+  always a single path segment sent as written.
 - Redirects to another origin are not followed; see
   [Redirects](../INTEGRATION.md#redirects).
