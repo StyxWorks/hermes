@@ -14,7 +14,8 @@ import (
 // Expected config keys:
 //   - "transport" (required): *transport.Wrapper — the shared dispatch
 //     primitive; see transport.NewWrapper.
-//   - "url" (string): the ntfy topic push endpoint.
+//   - "url" (string): the ntfy topic URL; or, when the template sets
+//     "topic", the server root or a sub-path ending in "/". See Config.URL.
 //   - "token" (string, optional): an ntfy access token.
 //   - "template" (string, optional): "minimal" (default), "detailed", or
 //     "custom".
