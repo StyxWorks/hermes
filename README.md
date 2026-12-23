@@ -6,16 +6,17 @@
 
 # Hermes: Go notification library
 
-[![Go Reference](https://pkg.go.dev/badge/github.com/styxworks/hermes.svg)](https://pkg.go.dev/github.com/styxworks/hermes)
-[![CI](https://github.com/StyxWorks/hermes/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/StyxWorks/hermes/actions/workflows/ci.yml)
-[![Latest release](https://img.shields.io/github/v/release/StyxWorks/hermes)](https://github.com/StyxWorks/hermes/releases/latest)
-[![License: MIT](https://img.shields.io/github/license/StyxWorks/hermes)](./LICENSE)
+<p align="center">
+  <a href="https://pkg.go.dev/github.com/styxworks/hermes"><img src="https://pkg.go.dev/badge/github.com/styxworks/hermes.svg" alt="Go Reference"></a>
+  <a href="https://github.com/StyxWorks/hermes/actions/workflows/ci.yml"><img src="https://github.com/StyxWorks/hermes/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/StyxWorks/hermes/releases/latest"><img src="https://img.shields.io/github/v/release/StyxWorks/hermes" alt="Latest release"></a>
+  <a href="https://github.com/StyxWorks/hermes/blob/main/LICENSE"><img src="https://img.shields.io/github/license/StyxWorks/hermes" alt="License: MIT"></a>
+</p>
 
 Hermes is a dependency-free Go notification library for sending alerts from your application as push
-notifications, chat messages, webhooks or email. It has 12 built-in providers behind one `Sender`
-interface: Discord, Slack, Telegram, Pushover, ntfy, Gotify, Pinglet, Notifiarr, Apprise, generic
-webhooks, email, and browser Web Push. HTTP-based providers share SSRF-checked outbound dispatch
-with retries.
+notifications, chat messages, webhooks or email. Send to Discord, Slack, Telegram, email, ntfy,
+Gotify, Pushover, webhooks and more through one `Sender` interface. HTTP-based providers share
+SSRF-checked outbound dispatch with retries.
 
 ```
 go get github.com/styxworks/hermes
@@ -24,20 +25,15 @@ go get github.com/styxworks/hermes
 Full documentation (this README, the integration guide, and the architecture reference) is published
 at **https://styxworks.github.io/hermes/**.
 
-## Supported services
+## Popular services
 
-- [Apprise](./docs/providers/apprise.md)
-- [Discord](./docs/providers/discord.md)
-- [Email](./docs/providers/email.md)
-- [Gotify](./docs/providers/gotify.md)
-- [Notifiarr](./docs/providers/notifiarr.md)
-- [ntfy](./docs/providers/ntfy.md)
-- [Pinglet](./docs/providers/pinglet.md)
-- [Pushover](./docs/providers/pushover.md)
-- [Slack](./docs/providers/slack.md)
-- [Telegram](./docs/providers/telegram.md)
-- [Webhook](./docs/providers/webhook.md)
-- [Web Push](./docs/providers/webpush.md)
+[Discord](./docs/providers/discord.md) · [Slack](./docs/providers/slack.md) ·
+[Telegram](./docs/providers/telegram.md) · [Email](./docs/providers/email.md) ·
+[ntfy](./docs/providers/ntfy.md) · [Gotify](./docs/providers/gotify.md) ·
+[Pushover](./docs/providers/pushover.md) · [Webhook](./docs/providers/webhook.md)
+
+**[See all built-in providers](./docs/providers/index.md)** ·
+[See planned services](https://github.com/StyxWorks/hermes/issues/116)
 
 ## Why
 
@@ -118,23 +114,9 @@ module has no opinion on your event vocabulary.
 
 ## Provider packages
 
-Each provider has its own page with config fields, examples and caveats in the
-[provider index](./docs/providers/index.md).
-
-| Package | Config fields (beyond `Template`/`CustomTemplate`) | Notes |
-|---|---|---|
-| `providers/apprise` | `BaseURL` (required, no default host), `ConfigKey` **or** `URLs` (mutually exclusive), `Tag`/`NotifyType`/`Format` (optional), `BasicAuthUser`/`BasicAuthPassword` (optional) | Forwards to a self-hosted Apprise API server over `/notify`; does not implement any Apprise URL scheme itself — see [INTEGRATION.md](./docs/INTEGRATION.md#apprise). |
-| `providers/discord` | `WebhookURL` | Validates the URL is a real `discord.com`/`canary.discord.com` webhook. Normalizes payload to `content`/`embeds`. |
-| `providers/slack` | `WebhookURL` | Validates against Slack's `hooks.slack.com/services/T.../B.../...` shape. Normalizes payload to `text`/`blocks`. |
-| `providers/gotify` | `URL`, `Token` | Sends `Token` as `X-Gotify-Key`. |
-| `providers/notifiarr` | `APIKey`, `ChannelID`, `Name`/`Color` (optional), `BaseURL` (optional override) | Posts to a Discord channel through Notifiarr's hosted passthrough integration. The API key is embedded in the URL path. See [the provider page](./docs/providers/notifiarr.md) for caveats. |
-| `providers/pushover` | `UserKey`, `APIToken`, `BaseURL` (optional override) | Injects `token`/`user` into the payload. Rejects emergency priority (2) — not yet supported. |
-| `providers/ntfy` | `URL`, `Token` | Sends `Token` as `Authorization: Bearer <token>`. |
-| `providers/pinglet` | `Namespace`, `Topic`, `APIKey`, `BaseURL` (optional test/compatible-host override), `Priority`/`Level` (optional) | Sends `APIKey` as `Authorization: Bearer <key>`. Hosted service; the topic is auto-created on first publish. The `data` field (sent by the `"detailed"` template) is a Pinglet Pro feature. See [INTEGRATION.md](./docs/INTEGRATION.md#pinglet) for limitations. |
-| `providers/telegram` | `BotToken`, `ChatID`, `BaseURL` (optional override) | Bot token is embedded in the dispatch URL path per Telegram's own API convention; injects `chat_id`. |
-| `providers/webhook` | `URL` | Generic/custom JSON dispatch — no destination allowlist, no payload field requirements. Also exposes `RenderPreview` for validating a custom template without dispatching. |
-| `providers/email` | see below | The one provider not built on `transport.Wrapper` — see [Email](#email). |
-| `providers/webpush` | `VAPIDPublicKey`, `VAPIDPrivateKey`, `VAPIDSubject`, `Endpoint`, `P256dh`, `Auth`, `TTL` (optional), `Urgency`/`Topic` (optional) | Direct browser Web Push delivery (RFC 8030/8291/8292) — no third-party relay. Encrypts the payload per RFC 8291 (`aes128gcm`) and signs an RFC 8292 VAPID JWT per request; no `Config.Message` field requirement, since the payload shape is entirely up to the receiving service worker. |
+Each built-in provider is its own package under `providers/`. The
+[provider index](./docs/providers/index.md) links to a page for each, with its config fields,
+examples and caveats.
 
 Every HTTP-based provider's `Config.Template` selects the JSON payload shape: `"minimal"` (default),
 `"detailed"`, or `"custom"` (uses `Config.CustomTemplate`, a Go `text/template` string with a
@@ -152,7 +134,7 @@ or config file), not hardcoded at compile time.
 ```go
 import (
 	notify "github.com/styxworks/hermes"
-	_ "github.com/styxworks/hermes/providers/all" // registers all 12 built-in providers
+	_ "github.com/styxworks/hermes/providers/all" // registers all built-in providers
 )
 
 wrapper := transport.NewWrapper()
@@ -303,8 +285,10 @@ over your senders).
 
 Hermes is pre-1.0. It was extracted from [Charon](https://github.com/Wikid82/charon)'s notification
 engine, and the long-term direction is an [Apprise](https://github.com/caronc/apprise)-style common
-interface over a larger provider catalog. To propose a new provider, open an issue first.
-(`providers/apprise` is something else: it forwards to an Apprise API server that you run.)
+interface over a larger provider catalog. Planned services are tracked in
+[issue #116](https://github.com/StyxWorks/hermes/issues/116); comment there, or open an issue, before
+writing a new provider. (`providers/apprise` is something else: it forwards to an Apprise API server
+that you run.)
 
 ## Contributing
 

@@ -26,6 +26,6 @@ provider-specific notes/caveats.
 | [Webhook](webhook.md) | Generic/custom JSON dispatch to an arbitrary destination — no host allowlist. |
 | [Web Push](webpush.md) | Direct browser Web Push delivery (RFC 8030/8291/8292) — no relay. |
 
-See the [README](../../README.md)'s provider table for the most commonly used providers at a
-glance, or [ARCHITECTURE.md](../../ARCHITECTURE.md) for how to add a new provider to this module
-itself.
+See the [README](../../README.md#popular-services) for the most popular providers at a glance,
+[issue #116](https://github.com/StyxWorks/hermes/issues/116) for planned services, or
+[ARCHITECTURE.md](../../ARCHITECTURE.md) for how to add a new provider to this module itself.

@@ -14,11 +14,10 @@ Pushover, Ntfy, Pinglet, webhook, Telegram, email, webpush). Extracted from Char
 future projects can `go get` it instead of re-implementing notification delivery each time.
 
 Long-term direction: a Go equivalent of [Apprise](https://github.com/caronc/apprise) — one common
-interface across a large, open-ended catalog of notification services. **Near-term**: while Charon
-and the maintainer's other project are still under active development, the provider list stays
-exactly what's ported from Charon today. Do not add new provider integrations (Twilio, PagerDuty,
-Matrix, etc.) without an explicit ask — the API is designed so that's additive later, not free rein
-now.
+interface across a large, open-ended catalog of notification services. The catalog is meant to grow:
+planned services are tracked in [issue #116](https://github.com/StyxWorks/hermes/issues/116), which
+the maintainer adds to over time. Being listed there is not a request to build it. Add a provider
+only when the maintainer asks for that one, and add each without changing the existing public API.
 
 ## Non-negotiable design rule
 

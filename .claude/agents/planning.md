@@ -14,9 +14,9 @@ dependency-free Go notification-delivery library.
 - **Non-negotiable**: this module never imports `github.com/Wikid82/charon/*`. Every
   environment-specific need is a constructor-injected interface (`ClientFactory`, `URLValidator`,
   `Mailer`, `TemplateRenderer`, ...) supplied by the host application.
-- **Scope discipline**: the provider list is exactly what's ported from Charon today (Discord,
-  Slack, Gotify, Pushover, Ntfy, webhook, Telegram, email). Do not plan a new provider integration
-  without an explicit ask from the user — flag it and stop rather than scoping it unprompted.
+- **Scope discipline**: the provider catalog grows from the roadmap in GitHub issue #116. Being
+  listed there is not a request to build it. Do not plan a new provider integration without an
+  explicit ask from the user — flag it and stop rather than scoping it unprompted.
 - Plans are stored in `docs/plans/`. Current active plan: `docs/plans/current_spec.md`.
 - Source of truth for the original extraction scope: `docs/plans/notifications_extraction_spec.md`
   in the Charon repo (`/projects/Charon`).
@@ -60,8 +60,8 @@ dependency-free Go notification-delivery library.
 
 **Plan Structure**:
 
-1. **Introduction** — Overview, objective, and why it's in scope (cite the extraction spec or the
-   explicit user ask for anything beyond the current provider list).
+1. **Introduction** — Overview, objective, and why it's in scope (for a new provider, cite the
+   explicit user ask and its entry in issue #116, if it has one).
 2. **Research Findings** — Existing code summary, relevant snippets, prior art in `/projects/Charon`.
 3. **Technical Specification** — Exported API additions/changes, DI seams, error handling.
 4. **Implementation Plan**:
