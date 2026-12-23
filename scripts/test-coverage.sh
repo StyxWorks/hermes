@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the full test suite with coverage and enforces a minimum coverage
-# threshold on every package that has test files.
+# threshold on every package.
 # NOTIFY_MIN_COVERAGE sets the threshold (default 85). NOTIFY_TEST_TIMEOUT sets
 # the go test -timeout for each package's test binary (default 60s).
 set -euo pipefail
@@ -13,24 +13,7 @@ COVERAGE_FILE="$ROOT_DIR/coverage.out"
 
 echo "Running tests with coverage (minimum ${MIN_COVERAGE}%)..."
 
-# Only packages with at least one _test.go file are included — packages with
-# no tests (e.g. a pure-interface file) shouldn't fail the gate for lacking
-# coverage they have nothing to cover.
-PKGS_WITH_TESTS=()
-while IFS= read -r pkg; do
-    dir="${pkg#github.com/styxworks/hermes}"
-    dir=".${dir}"
-    if compgen -G "${dir}/*_test.go" > /dev/null 2>&1; then
-        PKGS_WITH_TESTS+=("$pkg")
-    fi
-done < <(go list ./...)
-
-if [[ ${#PKGS_WITH_TESTS[@]} -eq 0 ]]; then
-    echo "No packages with tests found; nothing to check."
-    exit 0
-fi
-
-go test -timeout "${NOTIFY_TEST_TIMEOUT:-60s}" -coverprofile="$COVERAGE_FILE" -covermode=atomic "${PKGS_WITH_TESTS[@]}"
+go test -timeout "${NOTIFY_TEST_TIMEOUT:-60s}" -coverprofile="$COVERAGE_FILE" -covermode=atomic ./...
 
 echo ""
 echo "Per-function coverage:"
@@ -47,17 +30,28 @@ if [[ -z "$TOTAL_PCT" ]]; then
     exit 1
 fi
 
-# Compare using awk for float comparison (bash has no native float compare).
-FAILED=0
-if awk -v cov="$TOTAL_PCT" -v min="$MIN_COVERAGE" 'BEGIN { exit !(cov + 0 < min + 0) }'; then
-    echo ""
-    echo "FAIL: total coverage ${TOTAL_PCT}% is below the minimum ${MIN_COVERAGE}%." >&2
-    FAILED=1
-fi
-
-if [[ "$FAILED" -ne 0 ]]; then
+# Check each package on its own, from the profile: a healthy total can hide a
+# package below the minimum. Profile lines are
+# "<import path>/<file>.go:<range> <statements> <hit count>".
+if ! awk -v min="$MIN_COVERAGE" '
+    NR > 1 {
+        pkg = $1
+        sub(/\/[^\/]*$/, "", pkg)
+        stmts[pkg] += $2
+        if ($3 > 0) hit[pkg] += $2
+    }
+    END {
+        for (pkg in stmts) {
+            if (hit[pkg] * 100 < min * stmts[pkg]) {
+                printf "FAIL: %s coverage %.2f%% is below the minimum %s%%.\n", pkg, hit[pkg] * 100 / stmts[pkg], min
+                failed = 1
+            }
+        }
+        exit failed
+    }
+' "$COVERAGE_FILE" >&2; then
     exit 1
 fi
 
 echo ""
-echo "OK: total coverage ${TOTAL_PCT}% meets the minimum ${MIN_COVERAGE}% threshold."
+echo "OK: every package meets the minimum ${MIN_COVERAGE}% threshold (total ${TOTAL_PCT}%)."
