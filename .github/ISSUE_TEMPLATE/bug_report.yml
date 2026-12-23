@@ -1,0 +1,60 @@
+name: Bug report
+description: Something in Hermes does not work as documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Redact secrets before pasting anything:** webhook URLs (Discord, Slack and others), bot
+        tokens, API keys, passwords, Web Push keys and subscription endpoints, including those that
+        appear inside code, logs and error messages. Issues are public. If you have already posted
+        one, revoke or rotate it.
+
+        For a security vulnerability, do not open an issue. Use
+        [private vulnerability reporting](https://github.com/StyxWorks/hermes/security/advisories/new).
+  - type: input
+    id: version
+    attributes:
+      label: Hermes version
+      description: The version in your go.mod, for example v0.7.2.
+    validations:
+      required: true
+  - type: input
+    id: go-version
+    attributes:
+      label: Go version and platform
+      description: Output of `go version`.
+    validations:
+      required: true
+  - type: input
+    id: provider
+    attributes:
+      label: Provider or package
+      description: For example discord, transport or the registry.
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Code to reproduce
+      description: A minimal example with placeholder credentials.
+      render: go
+  - type: textarea
+    id: logs
+    attributes:
+      label: Errors and logs
+      description: Redact secrets and destination URLs.
+      render: text
+  - type: checkboxes
+    id: redacted
+    attributes:
+      label: Secrets
+      options:
+        - label: I have removed all webhook URLs, tokens and keys from this report.
+          required: true
