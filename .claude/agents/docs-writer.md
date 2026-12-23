@@ -30,7 +30,8 @@ for the engineers who `go get` and integrate it.
   sync/nav wiring isn't already generic enough to pick it up automatically (check both before
   assuming either one needs a per-provider edit). `docs/INTEGRATION.md` should NOT need a
   per-provider edit going forward — that's the point of having moved provider-specific content out
-  of it.
+  of it. The provider also needs `providers/<name>/example_test.go` (normally written by `go-dev`
+  with the provider): check it exists and agrees with the examples on the new page.
 - **Docs-site tooling** (`docs-site/zensical.toml`, `docs-site/scripts/sync-docs.sh`): these control
   what actually gets published, not just the Markdown content. `zensical.toml`'s `nav` is an
   explicit list, not auto-generated from a directory — a new provider page needs its own `nav`

@@ -51,6 +51,10 @@ that's a sign the seam is wrong — stop and reconsider the interface instead.
 3. `go test ./...` passes, coverage ≥ 85% for the package(s) touched.
 4. New/changed exported identifiers have doc comments.
 5. No import of `github.com/Wikid82/charon/*` anywhere in the module (grep to confirm if unsure).
+6. A new provider ships with `providers/<name>/example_test.go` in the same commit: at least one
+   `Example` function in package `<name>_test`, shown on pkg.go.dev. Examples never touch the
+   network (one that would send has no `// Output:` comment, so it is compiled but not run) and
+   use obviously fake credentials.
 
 ## What this repo deliberately does NOT have
 

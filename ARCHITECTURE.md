@@ -75,6 +75,7 @@ providers/<name>/
   register.go       # init()-time notify.Register("<name>", factory) — kept separate from
                      # <name>.go so registry plumbing doesn't clutter the core constructor logic
   register_test.go  # registration round-trip tests
+  example_test.go   # Example functions shown on pkg.go.dev (§3.8)
 ```
 
 `<name>` is lowercase, no underscores (`webpush`, not `web_push`) — see §3.6 on why this matters.
@@ -203,6 +204,9 @@ Every provider package's tests should cover, mirroring the existing providers' p
   constructor).
 - **A missing-required-key test** asserting a config missing `"transport"` (or, for email,
   `"mailer"`) returns an `error`, not a panic.
+- **At least one `Example` function** in `example_test.go`, in package `<name>_test`, so pkg.go.dev
+  shows how to use the provider. It must not touch the network: an example that would send has no
+  `// Output:` comment, so it is compiled but not run. Use obviously fake credentials.
 
 ### 3.9 Config validation/error handling conventions
 
