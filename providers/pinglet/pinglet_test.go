@@ -479,8 +479,8 @@ func TestSuccessBodyNotEchoed(t *testing.T) {
 }
 
 func Test4xxHintHygiene(t *testing.T) {
-	// Provider-supplied hints are surfaced (module does not scrub them,
-	// matching every other provider), but a normal 401 body carries no key.
+	// Provider-supplied hints are surfaced unless they repeat a request
+	// secret (see transport.Wrapper.Send); a normal 401 body carries no key.
 	rt := &capturingRoundTripper{statuses: []int{401}, respBody: `{"message":"invalid key"}`}
 	err := New(validCfg(), newTestWrapper(rt, 1)).Send(context.Background(), notify.Message{Body: "x"})
 	if err == nil || !strings.Contains(err.Error(), "invalid key") {

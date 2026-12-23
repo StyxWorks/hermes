@@ -1962,7 +1962,7 @@ func TestWrapperSendKeepsBodyReadErrorWithLiveContext(t *testing.T) {
 
 	_, err := sendGuarded(context.Background(), t, w, false)
 
-	if !errors.Is(err, context.DeadlineExceeded) || err.Error() != "read response body: context deadline exceeded" {
+	if !errors.Is(err, context.DeadlineExceeded) || err.Error() != "read response body: request timed out" {
 		t.Fatalf("err = %v, want the body read error", err)
 	}
 }

@@ -207,9 +207,28 @@ func NewWrapper(opts ...Option) *Wrapper {
 // an upgrade from http to https on the default ports.
 // A redirect that is refused, whether because it is a 301, 302 or 303, leaves
 // the origin, fails destination validation, is rejected by the client's
-// CheckRedirect or has a Location that cannot be parsed, is not retried. The
-// error never includes the redirect target.
+// CheckRedirect or has a Location that cannot be parsed, is not retried. Redirect
+// errors never include the target.
 // A nil error means the final response status was below 300.
+//
+// A final status of 300 or more is reported as "provider returned status N",
+// followed by ": " and a short excerpt of the response's error message when
+// there is one. The excerpt is left out if it shares a run of 8 or more
+// characters with a secret of the request: a path segment, query value or
+// userinfo of the URL (as given, as validated and, when the response names it,
+// after a redirect), an Authorization or X-Gotify-Key value (for Basic, also
+// the decoded user name and password), or a whitespace-separated word of a
+// string value in a JSON body. The comparison ignores case and also reads the
+// excerpt percent-decoded.
+//
+// This is not a complete guarantee. Not covered are values shorter than 8
+// characters, anything the ClientFactory's client adds, bodies that are not
+// JSON, JSON object keys and all but the last value of a duplicated key, host
+// names, and other transformations such as HTML entities, "+" for a space or a
+// split value. Up to 7 characters of a longer secret can show.
+//
+// A response body that cannot be read or closed is reported with a fixed
+// reason, never the underlying error's text.
 //
 // Send stops waiting and retrying once ctx ends. A wait that is interrupted, or
 // an attempt that fails, including while the response body is being read, after
@@ -317,7 +336,7 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 			return nil, bodyErr
 		}
 		if closeErr != nil {
-			return nil, fmt.Errorf("close response body: %w", closeErr)
+			return nil, newBodyError("close", closeErr)
 		}
 
 		if retryAllowed(ctx, state, resp, nil) && attempt < w.retryPolicy.MaxAttempts {
@@ -328,7 +347,8 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 		}
 
 		if resp.StatusCode >= http.StatusMultipleChoices {
-			if hint := extractProviderErrorHint(body); hint != "" {
+			hint := extractProviderErrorHint(body)
+			if hint != "" && !hintRepeatsSecret(hint, requestSecrets(req.URL, destURL, resp.Request, headers, req.Body)) {
 				return nil, fmt.Errorf("provider returned status %d: %s", resp.StatusCode, hint)
 			}
 			return nil, fmt.Errorf("provider returned status %d", resp.StatusCode)
@@ -644,7 +664,7 @@ func readCappedResponseBody(body io.Reader) ([]byte, error) {
 	limited := io.LimitReader(body, MaxResponseBodyBytes+1)
 	content, err := io.ReadAll(limited)
 	if err != nil {
-		return nil, fmt.Errorf("read response body: %w", err)
+		return nil, newBodyError("read", err)
 	}
 
 	if len(content) > MaxResponseBodyBytes {
@@ -653,6 +673,30 @@ func readCappedResponseBody(body io.Reader) ([]byte, error) {
 
 	return content, nil
 }
+
+// bodyError reports that a response body could not be read or closed. The
+// underlying error can hold any text, so it is not wrapped and only a fixed
+// reason is given.
+type bodyError struct {
+	message string
+	// ctxErr is the context sentinel the underlying error matched, or nil. A
+	// client timeout matches context.DeadlineExceeded.
+	ctxErr error
+}
+
+func newBodyError(operation string, err error) error {
+	e := &bodyError{message: operation + " response body: " + sanitizeTransportErrorReason(err)}
+	for _, sentinel := range []error{context.DeadlineExceeded, context.Canceled} {
+		if errors.Is(err, sentinel) {
+			e.ctxErr = sentinel
+		}
+	}
+	return e
+}
+
+func (e *bodyError) Error() string { return e.message }
+
+func (e *bodyError) Unwrap() error { return e.ctxErr }
 
 // cancelledError reports that the context ended. It wraps only the standard
 // context sentinel: the cause and the transport error may carry secrets.
