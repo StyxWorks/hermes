@@ -107,7 +107,8 @@ module has no opinion on your event vocabulary.
 
 Every HTTP-based provider's `Config.Template` selects the JSON payload shape: `"minimal"` (default),
 `"detailed"`, or `"custom"` (uses `Config.CustomTemplate`, a Go `text/template` string with a
-`toJSON` helper function available, e.g. `{{toJSON .Message}}`).
+`toJSON` helper function available, e.g. `{{toJSON .Message}}`). Rendering has fixed
+[size, step and time limits](./docs/INTEGRATION.md#template-limits).
 
 ## Provider registry
 
