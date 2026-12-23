@@ -7,8 +7,7 @@
 package render
 
 import (
-	"bytes"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"text/template"
@@ -22,8 +21,8 @@ import (
 const MaxTemplateSize = 10 * 1024
 
 // ExecTimeout bounds how long template execution is allowed to run before
-// Render gives up and returns an error. Guards against pathological
-// templates (e.g. deeply nested range/recursion) hanging a dispatch.
+// Render stops it and returns an error. It is checked at each range iteration,
+// template invocation and string-building function call.
 const ExecTimeout = 5 * time.Second
 
 // DefaultUserAgent is the outbound User-Agent every HTTP-based provider
@@ -44,15 +43,6 @@ const MinimalTemplate = `{"message": {{toJSON .Message}}, "title": {{toJSON .Tit
 // field mapping. This is a deliberate, documented payload-shape change
 // from the ported original (spec §3.6 step 5 / §7 risk 1b).
 const DetailedTemplate = `{"title": {{toJSON .Title}}, "message": {{toJSON .Message}}, "time": {{toJSON .Time}}, "event": {{toJSON .EventType}}, "data": {{toJSON .Data}}}`
-
-// funcMap supplies the "toJSON" template helper used by every built-in and
-// custom template.
-var funcMap = template.FuncMap{
-	"toJSON": func(v any) string {
-		b, _ := json.Marshal(v)
-		return string(b)
-	},
-}
 
 // SelectTemplate resolves which template string to use given a selector
 // ("minimal" | "detailed" | "custom" | "" ) and a possibly-empty custom
@@ -93,31 +83,43 @@ func TemplateData(msg notify.Message) map[string]any {
 
 // Render parses tmplStr as a Go text/template (with the "toJSON" helper
 // available) and executes it against data, returning the rendered output
-// as a string. Enforces MaxTemplateSize on the template source and
-// ExecTimeout on execution.
+// as a string. Execution happens on the calling goroutine and is bounded:
+// MaxTemplateSize for the template source, MaxOutputSize for the output,
+// ExecTimeout for the time, and fixed limits on range iterations, template
+// invocations, template nesting, and the strings that template functions,
+// data methods and "call" return. Range over a channel is not supported.
+// Passing a limit is an error.
 func Render(tmplStr string, data any) (string, error) {
+	return render(tmplStr, data, defaultLimits)
+}
+
+func render(tmplStr string, data any, lim limits) (string, error) {
 	if len(tmplStr) > MaxTemplateSize {
 		return "", fmt.Errorf("template size exceeds maximum limit of %d bytes", MaxTemplateSize)
 	}
 
-	tmpl, err := template.New("notify").Funcs(funcMap).Parse(tmplStr)
+	// The counts start below zero so that the template's own entry is not one.
+	b := &budget{limits: lim, usedSteps: -1, curDepth: -1}
+	tmpl, err := template.New("notify").Funcs(b.funcs()).Parse(tmplStr)
 	if err != nil {
 		return "", fmt.Errorf("failed to parse template: %w", err)
 	}
+	b.instrument(tmpl)
+	b.deadline = time.Now().Add(lim.timeout)
 
-	var body bytes.Buffer
-	execDone := make(chan error, 1)
-	go func() {
-		execDone <- tmpl.Execute(&body, data)
-	}()
-
-	select {
-	case execErr := <-execDone:
-		if execErr != nil {
-			return "", fmt.Errorf("failed to execute template: %w", execErr)
-		}
-	case <-time.After(ExecTimeout):
-		return "", fmt.Errorf("template execution timed out after %s", ExecTimeout)
+	body := &limitedBuffer{max: lim.output}
+	err = tmpl.Execute(body, data)
+	switch {
+	case body.overflow:
+		err = fmt.Errorf("rendered output exceeds maximum limit of %d bytes", lim.output)
+	case err == nil:
+		err = b.checkTime()
+	}
+	switch {
+	case errors.Is(err, errTimeout):
+		return "", fmt.Errorf("template execution timed out after %s", lim.timeout)
+	case err != nil:
+		return "", fmt.Errorf("failed to execute template: %w", hideChecks(err))
 	}
 
 	return body.String(), nil

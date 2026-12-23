@@ -91,18 +91,6 @@ func TestRenderRejectsExecutionError(t *testing.T) {
 	}
 }
 
-func TestRenderTimesOut(t *testing.T) {
-	t.Parallel()
-	// A template that blocks forever via a custom func would require a
-	// custom FuncMap, which Render doesn't expose. Instead, verify the
-	// timeout constant is wired by using a near-zero synthetic timeout
-	// isn't possible without exporting it — so this test just documents
-	// the exported constant's value as a regression guard.
-	if ExecTimeout != 5*time.Second {
-		t.Fatalf("expected ExecTimeout of 5s, got %v", ExecTimeout)
-	}
-}
-
 func TestTemplateDataDefaultsTimestamp(t *testing.T) {
 	data := TemplateData(notify.Message{Title: "t"})
 	timeStr, ok := data["Time"].(string)

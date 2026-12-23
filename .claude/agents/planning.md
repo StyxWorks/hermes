@@ -98,3 +98,8 @@ systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 go test -timeou
 Mutation testing happens only on a scratch copy and always capped: removing a redirect, retry or
 size bound can otherwise exhaust the machine's memory. If `systemd-run --user` is unavailable, do
 not run uncapped; report it.
+
+Every directory with tests has a `TestMain` that calls `testguard.Run(m)`. Never raise or remove
+that limit to get a test passing. Temporary probe and comparison tests must bound their own inputs
+and loops. `Terminated` or exit 143 likely means the memory cap was hit: check `journalctl -k`
+before retrying (see `CLAUDE.md`).
