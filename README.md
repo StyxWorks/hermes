@@ -2,7 +2,7 @@
 
 A standalone, dependency-free Go module for notification delivery: SSRF-safe outbound HTTP
 dispatch with retries, and a common `Sender` interface across Apprise, Discord, Slack, Gotify,
-Pushover, Ntfy, Telegram, Pinglet, generic webhooks, email, and direct browser Web Push.
+Notifiarr, Pushover, Ntfy, Telegram, Pinglet, generic webhooks, email, and direct browser Web Push.
 
 ```
 go get github.com/styxworks/hermes
@@ -96,6 +96,7 @@ module has no opinion on your event vocabulary.
 | `providers/discord` | `WebhookURL` | Validates the URL is a real `discord.com`/`canary.discord.com` webhook. Normalizes payload to `content`/`embeds`. |
 | `providers/slack` | `WebhookURL` | Validates against Slack's `hooks.slack.com/services/T.../B.../...` shape. Normalizes payload to `text`/`blocks`. |
 | `providers/gotify` | `URL`, `Token` | Sends `Token` as `X-Gotify-Key`. |
+| `providers/notifiarr` | `APIKey`, `ChannelID`, `Name`/`Color` (optional), `BaseURL` (optional override) | Posts to a Discord channel through Notifiarr's hosted passthrough integration. The API key is embedded in the URL path. See [the provider page](./docs/providers/notifiarr.md) for caveats. |
 | `providers/pushover` | `UserKey`, `APIToken`, `BaseURL` (optional override) | Injects `token`/`user` into the payload. Rejects emergency priority (2) — not yet supported. |
 | `providers/ntfy` | `URL`, `Token` | Sends `Token` as `Authorization: Bearer <token>`. |
 | `providers/pinglet` | `Namespace`, `Topic`, `APIKey`, `BaseURL` (optional test/compatible-host override), `Priority`/`Level` (optional) | Sends `APIKey` as `Authorization: Bearer <key>`. Hosted service; the topic is auto-created on first publish. The `data` field (sent by the `"detailed"` template) is a Pinglet Pro feature. See [INTEGRATION.md](./docs/INTEGRATION.md#pinglet) for limitations. |
@@ -119,7 +120,7 @@ or config file), not hardcoded at compile time.
 ```go
 import (
 	notify "github.com/styxworks/hermes"
-	_ "github.com/styxworks/hermes/providers/all" // registers all 11 built-in providers
+	_ "github.com/styxworks/hermes/providers/all" // registers all 12 built-in providers
 )
 
 wrapper := transport.NewWrapper()
@@ -246,14 +247,16 @@ server. See any `providers/*/*_test.go` file in this repo for the pattern.
 Extracted from [Charon](https://github.com/Wikid82/charon)'s internal notification engine. The
 original provider list was intentionally exactly the seven HTTP providers plus email ported from
 Charon — see `docs/plans/notifications_extraction_spec.md` in Charon's repo for the extraction
-design brief. Three providers are deliberate, maintainer-approved exceptions to "no new providers
+design brief. Four providers are deliberate, maintainer-approved exceptions to "no new providers
 without an explicit ask": `providers/webpush` (issue #14) is a genuinely different delivery
 mechanism (direct browser push, not a relay) with no Apprise equivalent, `providers/pinglet`
-(issue #11) is a hosted push service added by explicit maintainer request, and `providers/apprise`
+(issue #11) is a hosted push service added by explicit maintainer request, `providers/apprise`
 is a thin, SSRF-safe forwarding client to a user-operated
 [Apprise API](https://github.com/caronc/apprise-api) server, added by explicit maintainer request
-in chat (no issue number for this one — see `docs/plans/current_spec.md`). None is a straight
-port — see `docs/plans/current_spec.md` for the current design brief. `providers/apprise` is not
+in chat (no issue number for this one), and `providers/notifiarr` posts to Discord through the
+hosted [Notifiarr](https://notifiarr.com) service, added by maintainer request. None is a straight
+port. Each design brief was written to `docs/plans/current_spec.md`, which holds only the latest
+one; earlier briefs are in this repository's git history. `providers/apprise` is not
 the same thing as the "Apprise-style common interface" direction described next: it forwards to
 *someone else's* already-running Apprise server and never parses an Apprise URL scheme itself.
 Long-term direction is an [Apprise](https://github.com/caronc/apprise)-style common interface over
