@@ -1,452 +1,467 @@
-# Spec: Notifiarr provider (`providers/notifiarr`)
+# Spec: Matrix provider (`providers/matrix`)
 
 ## 1. Introduction
 
-Add a `notify.Sender` that posts a message to a Discord channel through Notifiarr's passthrough
-integration.
+Add a `notify.Sender` that sends a message to a Matrix room through the Client-Server API of a
+homeserver, and the one transport change it needs: `PUT` requests.
 
-**Why in scope:** the maintainer asked for it: "in the same way we did apprise and gotify (external
-running self hosted services) research and plan implementation for notifiarr". This is the explicit
-ask CLAUDE.md requires for a new provider. It covers Notifiarr only. Notifiarr is not part of the
-Charon port.
+**Why in scope:** the maintainer explicitly asked for this provider. That satisfies the "do not
+implement without maintainer sign-off" note in [issue #15](https://github.com/StyxWorks/hermes/issues/15).
+It is listed in [issue #116](https://github.com/StyxWorks/hermes/issues/116). Branch:
+`feat/matrix-provider`, off `development`.
 
-### Premise correction: Notifiarr is not a self-hosted receiver
+**Second goal:** use this PR to show in real CI that the per-package coverage gate
+(`scripts/test-coverage.sh`, commit `7dcd4c7`) catches an untested package that the total hides.
+Section 7 orders the commits for that.
 
-Unlike Apprise and Gotify, **Notifiarr cannot be self-hosted as a notification receiver.**
+### Out of scope
 
-- Custom notifications go to the hosted service:
-  `POST https://notifiarr.com/api/v1/notification/passthrough/{APIKEY}`. That service posts them to a
-  Discord channel.
-- The self-hosted Notifiarr client has `/api/trigger/notification/{content}`, but it only shows a
-  local toast and writes a log line (`pkg/triggers/handler.go` in `github.com/Notifiarr/notifiarr`).
-  It does not relay anything.
-
-So this provider is like `providers/telegram` or `providers/pinglet` (a hosted service with a default
-base URL), not like `providers/gotify` or `providers/apprise`. Messages leave the host's network and
-need a notifiarr.com account and a Discord server.
+- End-to-end encryption. The provider does not detect encrypted rooms and always sends an
+  unencrypted `m.room.message`. A homeserver can accept it, so the text is then readable by the
+  server even though the room is encrypted.
+- Room aliases (`#name:server`): resolving one needs `GET /_matrix/client/v3/directory/room/{roomAlias}`.
+- Server discovery (`/.well-known/matrix/client`), login, token refresh, joining rooms, media,
+  mentions, threads, replies.
+- Honouring `Retry-After` in the transport (section 9).
 
 ## 2. Research findings
 
-### Sources
+### 2.1 Matrix Client-Server API
 
-- Official wiki, Passthrough integration page (the payload shape and examples).
-- `github.com/Notifiarr/notifiarr` (the official client).
-- `github.com/nicholas-fedor/shoutrrr`, `pkg/services/specialized/notifiarr` (a third-party sender).
-- Apprise's `apprise/plugins/notifiarr.py`.
+Checked against <https://spec.matrix.org/latest/client-server-api/> and
+<https://spec.matrix.org/latest/appendices/> on 2026-12-23.
 
-### Payload (wiki)
+| Topic | Finding | Consequence |
+|---|---|---|
+| Send | `PUT /_matrix/client/v3/rooms/{roomId}/send/{eventType}/{txnId}`. The body is the event content. `200` returns `{"event_id": ...}` | Needs `PUT` in `transport` |
+| Auth | `Authorization: Bearer <token>`. The query-string form is no longer supported (v1.20) | `Authorization` is already allowlisted |
+| Transaction ID | Makes the request idempotent: same ID and same path is a retransmission. Scoped to a device and endpoint, not to the access token. Should be new for each new request | Generate once per `Send`; retries reuse the URL |
+| Room ID | `!opaque_id` or `!opaque_id:domain`; at most 255 bytes; opaque and case-sensitive. Room versions from v1.16 have **no** `:domain` | Require only the `!` prefix and length; never require `:` |
+| Alias | `#alias:domain`. The send endpoint takes a room ID | Reject aliases |
+| `m.text` / `m.notice` | Both need `msgtype` and `body`; optional `format: "org.matrix.custom.html"` with `formatted_body` (each requires the other). `body` should hold the plain-text version | Section 4.3 |
+| `m.notice` | For automated clients, **but** the default push rule `.m.rule.suppress_notices` gives it no notification | Default to `m.text` |
+| Mentions | `m.mentions` states who is mentioned. v1.17 removed the body-matching push rules; older servers may still apply them when `m.mentions` is absent | Always send `"m.mentions": {}`, so alert text holding `@room` cannot ping the room |
+| HTML | Clients sanitise; senders should not emit unsafe HTML or HTML that is not needed | Escape title and body; no HTML when there is no title |
+| Errors | JSON `{"errcode": "M_...", "error": "..."}` | The Wrapper's hint reads `error`; `errcode` is not surfaced |
+| Rate limit | A rate-limited request gets `429`, `M_LIMIT_EXCEEDED`, `Retry-After` (`retry_after_ms` is deprecated). The spec marks the send endpoint as not rate-limited, but implementations such as Synapse do limit sends | Retried with the Wrapper's own backoff; `Retry-After` is ignored |
+| Size | A complete event is at most 65536 bytes | Not enforced locally; the server rejects it |
 
-```json
-{
-  "notification": {"update": false, "name": "Local App", "event": "0"},
-  "discord": {
-    "color": "FFFFFF",
-    "ping": {"pingUser": 0, "pingRole": 0},
-    "images": {"thumbnail": "https://...", "image": "https://..."},
-    "text": {
-      "title": "", "icon": "", "content": "", "description": "",
-      "fields": [{"title": "", "text": "", "inline": false}],
-      "footer": ""
-    },
-    "ids": {"channel": 735481457153277994}
-  }
+### 2.2 Existing code
+
+- `transport.Wrapper.Send` (`transport/wrapper.go`) hardcodes `http.MethodPost`. Retry, redirect
+  guard, header allowlist and hint filter do not otherwise depend on the method.
+- `redirectBehavior` in Go 1.27.5 `net/http`: `301`/`302`/`303` turn any method but `GET`/`HEAD`
+  into `GET` and drop the body; `307`/`308` keep method and body. The Wrapper's guard refuses the
+  first group by **status code**, so `PUT` is covered without change.
+- `net/http`'s `isReplayable` does not include `PUT`, and `Idempotency-Key` is not an allowlisted
+  header, so the standard transport does not silently re-send it. `RetryOnlyIfUnsent`'s assumption
+  holds.
+- `providers/pinglet` is the closest pattern (base URL plus path segments, Bearer token, config
+  validation before rendering). `telegram` shows the `message`-field fallback. `ntfy` documents
+  that `detailed` sends what `minimal` sends.
+- `gotify` and `ntfy` have no private-network or plain-HTTP option of their own. Hosts use
+  `transport.WithAllowHTTP` and `transport.WithURLValidator`. Matrix does the same.
+- `webhook.RenderPreview` previews the template output (not the final Matrix content).
+- The transport doc comment: a path holding a character that must be escaped is re-encoded as a
+  whole, losing `%2F`. The provider must therefore build a fully escaped URL.
+- The Charon extraction spec was not found at `/projects/Charon/docs/plans/`. Matrix does not come
+  from Charon.
+
+## 3. Decisions
+
+| # | Decision | Reason |
+|---|---|---|
+| D1 | Add `Method` to `transport.Request`; accept only `""`, `"POST"`, `"PUT"` | Smallest additive change. `POST` to the send endpoint is not in the spec, so homeserver-specific `POST` behaviour is not relied on |
+| D2 | `PUT` with a fresh `crypto/rand.Text()` transaction ID per `Send` | Unique across restarts and across processes sharing a device, without state |
+| D3 | Default retry policy (not `RetryOnlyIfUnsent`) | The transaction ID makes network-error, `429` and `5xx` retries safe |
+| D4 | Default `msgtype` is `m.text`; `m.notice` is opt-in | An alert that does not notify is a silent failure |
+| D5 | Shared built-in templates; the provider composes `body` and `formatted_body` in Go | Keeps the `minimal`/`detailed`/`custom` convention, and keeps HTML escaping out of user templates by default. Matrix has no title field, so the title must be merged in |
+| D6 | Room ID only | Aliases need `GET` and an extra round trip |
+| D7 | No success-body check | Every sibling treats a status below 300 as success |
+| D8 | No truncation | Silent data loss is worse than the server's `413 M_TOO_LARGE` |
+
+## 4. Technical specification
+
+### 4.1 Files
+
+| File | Change | Commit |
+|---|---|---|
+| `transport/wrapper.go` | `Request.Method`, validation, use it in the request | 1 |
+| `transport/retry.go` | Comment on `errMethodChangingRedirect`: "POST" becomes "request" | 1 |
+| `transport/wrapper_test.go` (or new `transport/method_test.go`) | Method tests | 1 |
+| `providers/matrix/matrix.go`, `register.go` | New | 2 |
+| `providers/all/all.go`, `all_test.go` | Blank import; `wantProviderCount` 12 to 13; add `"matrix"` | 2 |
+| `providers/matrix/main_test.go`, `matrix_test.go` | New, deliberately thin | 3 |
+| `providers/matrix/matrix_test.go`, `register_test.go`, `example_test.go` | Complete tests | 4 |
+| `providers/all/error_hint_test.go` | Add a `matrix` case | 4 |
+| Documentation (section 6) | | 5 |
+
+No change to `sender.go`, `factory.go`, `go.mod` or `go.sum`. No new DI seam: the only dependency
+is the existing `*transport.Wrapper`.
+
+### 4.2 Transport: public API addition
+
+```go
+type Request struct {
+	// ...existing fields unchanged...
+
+	// Method is the HTTP method: "POST" or "PUT", matched exactly. Empty
+	// means "POST". Send returns an error for any other value and sends
+	// nothing. Retries repeat the same method, URL and Body, so a caller
+	// that needs a repeated PUT to be idempotent must make the URL identify
+	// the operation.
+	Method string
 }
 ```
 
-- Required: `notification.name` and `discord.ids.channel` (an integer).
-- `discord.text.description` is optional if `fields` is used, and `fields` is optional if
-  `description` is used.
-- `fields` holds at most 25 items. `color` is a 6-digit HTML color code without `#`.
-- `content` is the text above the embed, "seen in toast notifications and wearables".
-- `update: true` updates an existing message instead of posting a new one; `event` is a unique ID for
-  the notification.
+- Append the field after `RetryOnlyIfUnsent`. Keyed literals are unaffected. Unkeyed
+  `transport.Request{...}` literals stop compiling, as with any added field (none in this module;
+  `RetryOnlyIfUnsent` set the precedent).
+- Check it first in `Send`, before the size check, URL validation and `ClientFactory`. Error:
+  `unsupported request method` (fixed text, the value is not quoted).
+- Also update the `Request.URL` comment ("the destination to POST Body to" becomes "to send Body
+  to").
 
-### Responses (poorly documented)
+Effect on existing behaviour:
 
-- The wiki's first PowerShell sample treats `details.response == "Pass through payload processed."`
-  as success and prints `result.details` otherwise.
-- The wiki's second PowerShell sample (`Send-NotifiarrPassthroughNotification`, whose example posts
-  to the passthrough URL) treats `result != "success"` (case-insensitive, as PowerShell compares) as
-  failure and reads `reason`. It also sends `ids.channel` as a JSON string.
-- The official client's test server answers `{"result":"success"}`
-  (`pkg/website/website_test.go`).
-- The official client decodes `{"result": string, "details": {"response": any, "help": string, ...}}`,
-  treats non-2xx as an error, and 401/403 as a bad key.
-- Shoutrrr treats any 2xx as success.
-- No status codes or rate limits are documented for passthrough. Apprise throttles its own Notifiarr
-  requests to 0.04 per second (one per 25 s) to reduce 429 responses. It uses a different endpoint
-  (`/api/v1/notification/apprise`), so passthrough's limit may differ.
-
-### Existing code
-
-- `providers/apprise` is the closest pattern: its own built-in templates, a top-level key allowlist,
-  `transport.Request.RetryOnlyIfUnsent`, and a success response body that is discarded (a non-2xx
-  error can still carry the Wrapper's hint).
-- `providers/pinglet`, `telegram` and `pushover` have a default base URL with a `BaseURL` override.
-  `providers/ntfy` and `gotify` require a URL.
-- `providers/telegram` puts its secret in the URL path.
-- `transport.Wrapper` sends only allowlisted headers; `X-API-Key` is not one of them.
-- On a non-2xx response the Wrapper appends up to 100 bytes of the body's top-level `description`,
-  `message`, `error` or `error_description` string to the error (`extractProviderErrorHint`).
-  Notifiarr's documented `{"result", "details"}` shape has none of these, but a framework's own error
-  page may (see D5).
-- `render.TemplateData`, `render.Render`, `render.SelectTemplate` and `regconfig.StringField` cover
-  everything else needed.
-- The Charon extraction spec was not found at `/projects/Charon/docs/plans/`. It is not needed here,
-  because this provider does not come from Charon.
-
-## 3. Approaches
-
-| Approach | For | Against |
-|---|---|---|
-| **A. Native `providers/notifiarr`** (chosen) | No extra service. Typed config, correct JSON by default, safe retries, key redaction. | A new provider to maintain against a poorly documented API. |
-| B. Existing `providers/apprise` with a `notifiarr://` URL | No Hermes code. | Needs a running Apprise server. Uses Notifiarr's Apprise endpoint and integration, not passthrough. Little control over the Discord embed. |
-| C. Existing `providers/webhook` pointed at the passthrough URL | No Hermes code. | The host writes all the JSON and must quote IDs correctly. It retries 5xx and timeouts, which can post duplicates. A 200 with `"result":"error"` counts as success, and an error response that quotes the URL can put the key in the host's logs. |
-
-## 4. Decisions
-
-**D1. A native package** (approach A), laid out like `apprise` and `gotify`, registered as
-`"notifiarr"` and added to `providers/all`.
-
-**D2. Default host `https://notifiarr.com`, with an optional `BaseURL` override.** It follows
-`pinglet`, `telegram` and `pushover`, and lets a host use an outbound proxy or a test server. The
-override receives the API key, which the docs must say.
-
-**D3. The key goes in the URL path; `transport` is unchanged.** Passthrough header authentication is
-undocumented (Apprise sends `X-api-Key`, but only to the Apprise endpoint), so it would mean widening
-the header allowlist on a guess. Consequence to document: the host's `URLValidator`, `ClientFactory`
-transport and any proxy see the full URL, including the key.
-
-**D4. `APIKey` is required and must match `^[A-Za-z0-9_-]{16,128}$`** after trimming. The set cannot
-change the path (no `/`, `.`, `?`, `#` or `%`). The official client expects 36 characters; the exact
-length is not enforced. With at least 16, the 7 characters that D5 can miss are under half the key.
-
-**D5. The key is redacted from returned errors.** The risk is real: a web framework's 404 such as
-`{"message": "The route api/v1/notification/passthrough/<key> could not be found."}` reaches the
-Wrapper's error hint.
-
-- If the Wrapper's error text contains the first 8 characters of the key, compared ignoring ASCII
-  case, `Send` returns the text cut at that point plus `[redacted]`, as a new error that wraps
-  nothing. The status code survives. The offset must come from a comparison that keeps byte
-  positions (`strings.ToLower` can change the length of non-ASCII text).
-- An error matching `context.Canceled` or `context.DeadlineExceeded` is not redacted; it is wrapped
-  with `%w`, as is any error without a match.
-- **Limits:** the guarantee is that no error contains the key's first 8 characters, not that it
-  contains no part of the key. A hint cut off at 100 bytes can show up to 7 leading characters, and
-  a response that echoes only a later part of the key, or a transformed key, is not detected. A
-  host-supplied transport whose error both wraps a context sentinel and quotes the URL is also
-  passed through unredacted.
-
-**D6. `ChannelID` is a required string matching `^[1-9][0-9]{0,19}$`** and the provider always sets
-`discord.ids` to `{"channel": <ChannelID>}`, replacing whatever a template rendered. The destination
-is the host's choice, not the template's (like `apprise`'s `Tag`). A leading zero is rejected because
-it is not a valid JSON number. The registry takes a string only: a `float64` cannot hold a snowflake.
-
-Before setting it, delete every `discord` key that matches `ids` under `strings.EqualFold`, so that a
-template's `IDs` or `Ids` cannot name a second channel if the server ignores case. The top level
-needs no such step: the D11 allowlist compares names exactly, so `Discord` is rejected.
-
-**D7. Integers in the template keep every digit.** Discord snowflakes exceed 2^53,
-so the rendered JSON must never go through `float64`. Decode each object level that the provider
-reads or edits (top, `notification`, `discord`, `discord.text`) into `map[string]json.RawMessage`,
-and write `ids` as a raw number. Untouched values such as `ping` keep their digits, and
-`json.Unmarshal` still rejects trailing data. No `json.Number` handling is needed. `json.Marshal`
-compacts and HTML-escapes the raw values, so other content is the same JSON, not the same bytes.
-
-A host must hold ping IDs in `Message.Data` as `int64` or `uint64` (parsing a string first) and
-render them with `toJSON`. A `float64` has already lost digits, and a string from `Data` inserted
-without `toJSON` could inject arbitrary JSON.
-
-**D8. `Name` and `Color` are defaults that a template can override.** This matches `apprise`'s
-`NotifyType`/`Format` and `pinglet`'s `Priority`/`Level`.
-
-- `notification.name`: if the template renders none (absent, `null` or `""`), use `Name`, else
-  `"Hermes"`. Any other non-string value is an error.
-- `discord.color`: if the template renders none (absent, `null` or `""`) and `Color` is set, use
-  `Color`. `Color` must match `^[0-9A-Fa-f]{6}$`. It is never derived from `Message.EventType`.
-
-**D9. `notification.update` and `notification.event` are custom-template only.** `event` is a unique
-ID, which `EventType` (a category) is not; reusing it could make messages overwrite each other.
-
-**D10. Built-ins set only `description` and, when non-empty, `title`. `detailed` equals `minimal`.**
-Turning `Message.Data` into fields would need rules for order, value formatting and the 25-field
-limit, and would publish host data to a Discord channel by default. A custom template does it
-explicitly. `content` is not set: it sits outside the embed, so message text there could ping
-(`@everyone`).
-
-**D11. Check only what the wiki says is required.**
-
-- The only top-level keys a template may render are `notification` and `discord`.
-- `discord.text` must have a non-empty string `description` or a non-empty `fields` array. This
-  stops an empty post without relying on the undocumented error response.
-- `name` and `channel` are guaranteed by D8 and D6.
-- Lengths, the 25-field limit, `color` from a template, URLs and ping IDs are left to the server.
-  Local copies of those limits can drift and nested keys stay open for new server features.
-
-**D12. `RetryOnlyIfUnsent: true`.** A repeat would post a duplicate Discord message. Retries happen
-only on a failed dial or HTTP 429.
-
-**D13. A 2xx response is a failure only if its body is a JSON object whose `result` is a non-empty
-string other than `"success"`** (compared ignoring case). Everything else on 2xx is success: an empty
-or unparseable body, no `result`, `null`, `""` or a non-string.
-
-The wiki's second sample and the official client's test server both use `"success"`, so `"error"` or
-any other word means Notifiarr did not accept the message. Treating only `"error"` as failure would
-report other rejections as delivered. The cost: if passthrough has another success word, delivered
-messages are reported as errors and a caller may send them again (section 9). `details.response` is
-not required, since the samples disagree on the shape. Neither `reason`, `details` nor the `result`
-value is put in the error.
-
-## 5. Technical specification
-
-### 5.1 Files
-
-| File | Change |
+| Area | Effect |
 |---|---|
-| `providers/notifiarr/notifiarr.go` | New: `Config`, `Client`, `New`, `Send` |
-| `providers/notifiarr/register.go` | New: registry factory |
-| `providers/notifiarr/notifiarr_test.go`, `register_test.go` | New |
-| `providers/all/all.go`, `all_test.go` | Import; `wantProviderCount` 11 to 12; add `"notifiarr"` |
-| `message.go` | Add Notifiarr to the package comment |
+| Existing callers | None: the zero value is `POST` |
+| Redirects | `307`/`308` keep `PUT`, body and `Authorization` within the origin (body replays through `GetBody`). `301`/`302`/`303` are refused by status, with the same error text. Cross-origin is refused. A host `CheckRedirect` that rewrites `req.Method` on `307`/`308` is not guarded, as for `POST` today |
+| Retries | Same rules for both methods. The URL, and so the transaction ID, is built before the loop |
+| `RetryOnlyIfUnsent` | Unchanged and method-independent |
+| Header sanitizing | Unchanged; no header is added to the allowlist |
+| Error hints | Unchanged. Every path segment of 8 or more characters counts as a secret, including the fixed segment `m.room.message`. So a Matrix error that shares a run of 8 characters with the room ID (often the server name) or names the event type is withheld, leaving the status only |
 
-No change to `transport`, `sender.go`, `factory.go`, `go.mod` or `go.sum`. No new DI seam: the only
-dependency is the existing `*transport.Wrapper`.
+Why not `GET`, `PATCH` or `DELETE`: nothing needs them, and the Wrapper is a notification dispatch
+primitive, not a general HTTP client. The set can grow without a break.
 
-### 5.2 Exported API
-
-The whole addition. All new, nothing breaks.
+### 4.3 Matrix provider
 
 ```go
-// Package notifiarr implements notify.Sender for Notifiarr's passthrough
-// integration (https://notifiarr.com), which posts a notification to a Discord
-// channel. Notifiarr is a hosted service: the self-hosted Notifiarr client does
-// not relay notifications.
-package notifiarr
+// Package matrix implements notify.Sender for Matrix (https://matrix.org)
+// rooms through the Client-Server API. Messages are not end-to-end
+// encrypted, including in encrypted rooms.
+package matrix
 
-// Config configures a Notifiarr Sender.
+// Config configures a Matrix Sender.
 type Config struct {
-	// APIKey is the Notifiarr API key, 16-128 characters of letters, digits,
-	// "_" or "-". Required. Secret: it is part of the request URL, so the
-	// Wrapper's URLValidator, the HTTP client and any proxy see it. Returned
-	// errors are redacted so that they never contain its first 8 characters;
-	// do not print a Config.
-	APIKey string
+	// HomeserverURL is the base URL of the homeserver's Client-Server API,
+	// e.g. https://matrix.example.org, optionally with a sub-path. It is not
+	// the server name: no .well-known discovery is done. Userinfo, a query
+	// and a fragment are rejected. Required.
+	HomeserverURL string
 
-	// ChannelID is the Discord channel to post to, as a decimal string
-	// (Discord IDs do not fit in a float64). Required. It always replaces
-	// "discord.ids" from a template.
-	ChannelID string
+	// RoomID is the room to send to, e.g. "!abc123:example.org" or, in newer
+	// room versions, "!abc123". Room aliases ("#name:server") are not
+	// supported. The token's user must already have joined the room.
+	// Required.
+	RoomID string
 
-	// Name is the application name Notifiarr records for the notification
-	// (default "Hermes"). A non-empty "notification.name" rendered by a
-	// template wins; a rendered name that is not a string or null is an
-	// error.
-	Name string
+	// AccessToken is the access token of the sending user, sent as
+	// "Authorization: Bearer <token>". It is not refreshed. Required.
+	// Secret: do not print a Config.
+	AccessToken string
 
-	// Color is the default embed color, six hex digits without "#". Empty
-	// omits it. A non-empty "discord.color" rendered by a template wins.
-	Color string
+	// MsgType is "m.text" (default) or "m.notice". Matrix's default push
+	// rules do not notify for "m.notice".
+	MsgType string
 
-	// BaseURL overrides https://notifiarr.com, for a proxy or a test server.
-	// The API key is sent to it. Userinfo, query and fragment are rejected.
-	// The resulting URL is still validated by the Wrapper's URLValidator.
-	BaseURL string
-
-	// Template selects the JSON payload shape: "minimal" (default),
-	// "detailed", or "custom" (uses CustomTemplate). "detailed" currently
-	// renders the same as "minimal", so Message.Data is not shown.
+	// Template selects the payload: "minimal" (default), "detailed", or
+	// "custom" (uses CustomTemplate). "detailed" sends the same content as
+	// "minimal", so Message.Data is not shown.
 	Template string
 
-	// CustomTemplate is a user-supplied Go text/template string, used when
-	// Template is "custom". It must render a JSON object whose only top-level
-	// keys are "notification" and "discord", with a non-empty
-	// "discord.text.description" or "discord.text.fields". For ping IDs from
-	// Message.Data, store int64 or uint64 values (parse strings first) and
-	// render them with toJSON.
+	// CustomTemplate is a Go text/template string, used when Template is
+	// "custom". It must render a JSON object with a string "message" (or
+	// "body"). It may set "title" and "formatted_body" (HTML, sent as
+	// written: escape values with the html function). Only a string "title"
+	// is used; any other type is ignored. Other keys are dropped.
 	CustomTemplate string
 }
 
-// Client dispatches notify.Message values to a Discord channel through
-// Notifiarr.
+// Client dispatches notify.Message values to a Matrix room.
 type Client struct { /* cfg, wrapper */ }
 
-// New constructs a Notifiarr Client. w performs the actual dispatch.
+var _ notify.Sender = (*Client)(nil)
+
+// New constructs a Matrix Client. w performs the actual dispatch.
 func New(cfg Config, w *transport.Wrapper) *Client
 
-// Send renders msg and posts it to Notifiarr. It retries only a failed
-// connection or HTTP 429, because a repeat can post a duplicate message. An
-// error from a timeout or a 5xx does not mean the message was not posted.
+// Send renders msg and sends it to the room as one m.room.message event.
+// Retries within one call reuse its transaction ID, so the homeserver does
+// not post it twice. A second call to Send uses a new one.
 func (c *Client) Send(ctx context.Context, msg notify.Message) error
 ```
 
-Also `var _ notify.Sender = (*Client)(nil)`.
+That is the whole exported surface of the package.
 
-Unexported constants: `defaultBaseURL = "https://notifiarr.com"`, `defaultName = "Hermes"`, the path
-`/api/v1/notification/passthrough/`, and:
+#### `Send` flow
 
+1. Trim `HomeserverURL`, `RoomID`, `AccessToken`, `MsgType`; validate in the order of the error
+   table. Nothing is sent on failure.
+2. Render with `render.SelectTemplate(..., render.MinimalTemplate, render.DetailedTemplate)` and
+   `render.TemplateData(msg)`; unmarshal into `map[string]any`.
+3. Build the content (below).
+4. URL: `<base>/_matrix/client/v3/rooms/<url.PathEscape(roomID)>/send/m.room.message/<crand.Text()>`,
+   where `<base>` is the homeserver URL with its **escaped** path and no trailing slash.
+   `url.PathEscape` sends `!` as `%21` and `/` as `%2F`, and leaves `:`.
+5. `wrapper.Send` with `Method: http.MethodPut`, headers `Content-Type: application/json`,
+   `User-Agent: render.DefaultUserAgent`, `Authorization: Bearer <token>`.
+   Wrap a failure as `failed to send webhook: %w` (as most siblings do).
+
+#### Content rules
+
+`text` is the value of `body` if that key is present, else `message`; the chosen key must hold a
+string. `title` is the string value of `title`, else empty. `formatted_body` counts only when it is
+a non-empty string; absent, `null` and `""` mean none; any other type is an error. `esc` is
+`html.EscapeString` after turning `\r\n` into `\n`, then `\n` into `<br>`.
+
+| Case | `body` | `formatted_body` (with `format: "org.matrix.custom.html"`) |
+|---|---|---|
+| `formatted_body` given | `text` (empty is the error `matrix message is empty`); `title` ignored | as rendered |
+| `title` and `text` | `title` + `"\n"` + `text` | `<strong>` esc(title) `</strong><br>` esc(text) |
+| `title` only | `title` | `<strong>` esc(title) `</strong>` |
+| `text` only | `text` | omitted, with `format` |
+| neither | error | |
+
+Every event also has `msgtype` and `"m.mentions": {}`. With `Message{Title: "t", Body: "a<b"}`:
+
+```json
+{"msgtype":"m.text","body":"t\na<b","format":"org.matrix.custom.html","formatted_body":"<strong>t</strong><br>a&lt;b","m.mentions":{}}
 ```
-minimalTemplate  = {"discord": {"text": {"description": {{toJSON .Message}}{{if .Title}}, "title": {{toJSON .Title}}{{end}}}}}
-detailedTemplate = (identical)
-```
 
-### 5.3 Registry factory
+(`encoding/json` also writes `<`, `>` and `&` as `\u003c` and so on. Tests compare decoded values.)
 
-`notify.New("notifiarr", config)`. A missing, nil or wrong-typed `"transport"` returns
-`notifiarr: config["transport"] must be a non-nil *transport.Wrapper`. Other keys are read with
-`regconfig.StringField` and validated by `Send`, like every other provider.
+#### Errors
+
+No message quotes a configured value.
+
+| Condition | Error text |
+|---|---|
+| Empty `HomeserverURL` | `matrix homeserver URL is not configured` |
+| Empty `RoomID` | `matrix room ID is not configured` |
+| Empty `AccessToken` | `matrix access token is not configured` |
+| No `!` prefix, only `!`, or over 255 bytes | `matrix room ID must start with "!" and be at most 255 bytes; room aliases are not supported` |
+| `MsgType` not empty, `m.text` or `m.notice` | `matrix message type must be "m.text" or "m.notice"` |
+| URL unparseable or without host | `matrix homeserver URL is invalid` (parse error not wrapped) |
+| Userinfo, query or fragment, including a bare `?` or `#` | `matrix homeserver URL must not contain userinfo, a query or a fragment` |
+| Template failure | the `render.Render` error, unchanged |
+| Output not a JSON object | `invalid JSON payload: %w` |
+| No `body`/`message`, or not a string | `matrix payload must include a string "message" or "body"` |
+| `formatted_body` of a wrong type | `matrix payload "formatted_body" must be a string` |
+| Nothing to show | `matrix message is empty` |
+| Wrapper failure | `failed to send webhook: %w` |
+
+The scheme (`https`, or `http` with `WithAllowHTTP`) is left to the `URLValidator`. The token never
+appears in a URL or body; the Wrapper's hint filter withholds an error excerpt that echoes it.
+Context cancellation still matches `errors.Is` through `%w`.
+
+#### SSRF and self-hosted homeservers
+
+All checks are the Wrapper's. The built-in validator rejects private addresses, so a homeserver on
+a LAN needs a host-supplied `transport.WithURLValidator` (and `ClientFactory`). Plain HTTP needs
+`transport.WithAllowHTTP(true)` and sends the token in clear. The provider adds no override.
+
+### 4.4 Registry factory
+
+`register.go`, shaped like `providers/gotify/register.go`. A missing, nil or wrong-typed
+`"transport"` returns `matrix: config["transport"] must be a non-nil *transport.Wrapper`. Other keys
+are read with `regconfig.StringField` and validated by `Send`.
 
 | Key | Field | Required |
 |---|---|---|
 | `transport` | (`*transport.Wrapper`) | Yes |
-| `api_key` | `APIKey` | Yes |
-| `channel_id` | `ChannelID` (a string; a number reads as unset) | Yes |
-| `name` | `Name` | No |
-| `color` | `Color` | No |
-| `base_url` | `BaseURL` | No |
+| `homeserver_url` | `HomeserverURL` | Yes |
+| `room_id` | `RoomID` | Yes |
+| `access_token` | `AccessToken` | Yes |
+| `msg_type` | `MsgType` | No |
 | `template` | `Template` | No |
 | `custom_template` | `CustomTemplate` | No |
 
-### 5.4 `Send` flow
+## 5. Implementation plan
 
-1. Trim `APIKey`, `ChannelID`, `Name`, `Color`, `BaseURL` and validate (table below). No request is
-   made on failure.
-2. Target: `<base>/api/v1/notification/passthrough/<key>`, where `<base>` is `BaseURL` without
-   trailing slashes or the default.
-3. Render the selected template with `render.TemplateData(msg)`.
-4. Decode and check (D7, D11). An absent or `null` `notification`, `discord`, or whole payload is an
-   empty object; writing to a nil map must not panic.
-5. Apply `name` and `color` (D8), delete every case variant of `ids` and set it (D6), then marshal.
-6. `wrapper.Send` with `Content-Type: application/json`, `User-Agent: render.DefaultUserAgent`,
-   `RetryOnlyIfUnsent: true`. Redact per D5.
-7. Check the body per D13.
+Strict Red/Green applies to the transport (commit 1). **The provider is a temporary, maintainer
+requested exception:** its thin and full tests are written after the code, so that CI can be seen
+failing. The exception ends with this PR.
 
-With `Message{Title: "t", Body: "b"}` and only the required config, the body is equivalent to:
+No test uses the network beyond `httptest` on loopback. Every fake server answers from a fixed
+status list and cannot redirect or retry forever. Run all tests capped (section 8).
 
-```json
-{"discord":{"ids":{"channel":735481457153277994},"text":{"description":"b","title":"t"}},"notification":{"name":"Hermes"}}
-```
-
-### 5.5 Errors
-
-Checked in this order. No message quotes a configured value or a rendered value.
-
-| Condition | Error text |
-|---|---|
-| Empty `APIKey` | `notifiarr API key is not configured` |
-| Empty `ChannelID` | `notifiarr channel ID is not configured` |
-| Bad key | `notifiarr API key must be 16-128 characters of letters, digits, '_' or '-'` |
-| Bad channel | `notifiarr channel ID must be a numeric Discord channel ID` |
-| Bad color | `notifiarr color must be six hex digits without '#'` |
-| `BaseURL` unparseable or without host | `notifiarr base URL is invalid` |
-| `BaseURL` with userinfo, query or fragment, including a bare `?` or `#` | `notifiarr base URL must not contain userinfo, a query or a fragment` |
-| Template failure | the `render.Render` error, unchanged |
-| Output is not a JSON object | `invalid JSON payload: %w` |
-| Other top-level key (first in sorted order) | `notifiarr payload key %q is not allowed (allowed: notification, discord)` |
-| `notification`, `discord` or `discord.text` present but not an object or `null` | `notifiarr payload %q must be an object` |
-| `notification.name` not a string or `null` | `notifiarr payload 'notification.name' must be a string` |
-| No description and no fields | `notifiarr payload must include 'discord.text.description' or 'discord.text.fields'` |
-| Wrapper error | `failed to send notifiarr notification: %w` (or redacted, D5) |
-| 2xx with a failing `result` (D13) | `notifiarr rejected the notification (result was not "success")` |
-
-`BaseURL` uses the same checks as `resolveBaseURL` in `apprise` and `pinglet`: `u.User != nil`,
-`u.RawQuery != ""`, `u.ForceQuery`, `u.Fragment != ""` and `strings.Contains(raw, "#")`. Without the
-last three, a bare `?` or `#` would move the key out of the path.
-
-Context cancellation still matches `errors.Is` through the `%w` wrap.
-
-## 6. Implementation plan
-
-Strict Red/Green. No test uses the network: use a `capturingRoundTripper`, a passthrough
-`URLValidator` and a `newTestWrapper(rt, attempts)` helper as in `providers/apprise/apprise_test.go`,
-with millisecond backoff. Any redirect stub must stop on its own after a fixed number of requests.
-
-### Phase 1: failing tests
-
-`notifiarr_test.go`:
+### 5.1 Commit 1 tests (`transport`, red first)
 
 | Test | Asserts |
 |---|---|
-| Missing and invalid config | Each row of 5.5 up to `BaseURL`; zero requests. `BaseURL` cases: userinfo, a query, a bare `?`, a fragment, a bare `#`. Key cases: 15 and 129 chars rejected (16 and 128 accepted), `/`, `..`, `?`, `#`, `%2F`, space. Channel cases: `0`, `0123`, `-1`, `1.5`, `1e3`, 21 digits. Color cases: `#FF0000`, `FFF`, `red` |
-| Secrets not in validation errors | A distinctive bad key or channel value never appears in the error text |
-| Default and override URL | `https://notifiarr.com/api/v1/notification/passthrough/<key>`; `BaseURL` with and without trailing slash and with a sub-path; `POST`; headers; no `Authorization` or `X-API-Key` |
-| Minimal payload | Exact decoded JSON with and without a title; quotes and newlines in the body survive; no `content`, `event` or `update` |
-| Detailed equals minimal | Byte-identical bodies with `Data` set |
-| Exact integers | Body contains `"channel":735481457153277994`; a custom template with `pingUser` 543077981707436033 (a literal, and `toJSON` of an `int64` and of a `uint64` in `Data`) and a large `pingRole` keeps every digit. Assert on body bytes, not on a `float64` decode |
-| Channel ID wins | A template's `discord.ids` (other channel, extra keys) is replaced; `IDs` and `Ids` are removed, alone or beside `ids` |
-| Name precedence | Default; config; template over config; template `""` and `null` fall back; a number, object, array or boolean is an error |
-| Color precedence | Omitted; config; template over config; template `""` falls back |
-| Custom pass-through | `event`, `update`, `ping`, `images`, `content`, `footer`, `fields` and an unknown nested key arrive with the same decoded values |
-| Top-level allowlist | Extra key, `Discord` and `Notification` rejected; first in sorted order; value not echoed |
-| Shape errors | Array, scalar, trailing data; non-object `notification`, `discord`, `discord.text` |
-| Required text | Neither, `""` description, `[]` fields rejected; fields only and description only accepted; empty `Body` with minimal rejected |
-| `null` inputs | Payload `null`, `"notification": null` (accepted with a valid `discord`), `"discord": null`: no panic |
-| Template errors | Parse error and oversize template; zero requests |
-| Retries (3 attempts) | 429 then 200: two calls, success. 500 and 502: one call. Dial `*net.OpError`: retried |
-| Success bodies | 200 with empty, HTML, `[]`, `{"result":"success"}`, `{"result":"success","details":{"response":"Pass through payload processed."}}`, `"SUCCESS"`, `""`, `null`, a number or object `result`, and `details.response` without `result`: all nil |
-| Failing result | 200 with `result` `"error"`, `"Error"`, `"failure"` and `"ok"`: error; the `result`, `reason` and `details` texts are not in it |
-| Non-2xx | 401: error contains `401` |
-| Key redaction | 404 whose `message` quotes the URL, one with the key upper-cased after text that `strings.ToLower` lengthens (`Ⱥ`, U+023A), and one where the hint truncates after 8 or more key characters: error contains `404` and `[redacted]`, not the key's first 8 characters in any case |
-| Truncation limit | A hint that truncates after 7 key characters: error contains `404` and those 7, not the 8th, and no `[redacted]` |
-| Context | Cancelled context: `errors.Is(err, context.Canceled)`; an expired deadline: `errors.Is(err, context.DeadlineExceeded)` |
+| Accepted methods | `""` and `"POST"` arrive as `POST`, `"PUT"` as `PUT`, body and allowed headers intact |
+| Rejected methods | `GET`, `HEAD`, `PATCH`, `DELETE`, `put`, `Post`, `" PUT"`: exact error; validator, client factory and server never called |
+| `PUT` retries | `503`, `429`, `200`: three `PUT`s with identical path and body; `Attempts` 3 |
+| `PUT` retry after a connection failure | The round tripper returns an error on the first attempt and `200` on the second: two `PUT`s with identical path and body; `Attempts` 2 |
+| `PUT` with `RetryOnlyIfUnsent` | `503` sent once; `429` then `200` succeeds |
+| `PUT` `307`/`308` | Target receives `PUT` with the body (extend `TestWrapperSendFollowsBodyPreservingRedirect` over both methods) |
+| `PUT` `301`/`302`/`303` | Refused with the existing text; target never hit |
+| `PUT` cross-origin `307` | Refused; other server never hit |
 
-`register_test.go`: every config key reaches `Config`; missing, nil and wrong-typed transport return
-an error and a nil Sender; `"notifiarr"` is in `RegisteredTypes()`.
+### 5.2 Commit 3: the thin test
 
-`providers/all/all_test.go`: count 12 and `"notifiarr"` in the list.
+- `main_test.go`: `TestMain` calling `testguard.Run(m)` on its own tab-indented line.
+- `matrix_test.go`, package `matrix`: one test. `New(Config{}, nil).Send(...)` returns an error
+  containing `homeserver URL is not configured`. It returns before the nil wrapper is used.
 
-### Phase 2: implementation
+Expected coverage: the `init` call, `New` and the first guard, roughly 3 to 15 percent.
 
-`notifiarr.go`, then `register.go` and `providers/all`, as in section 5.
+### 5.3 Commit 4: complete tests
 
-### Phase 3: hardening
+`matrix_test.go` (keeps the thin test as one case), using a `capturingRoundTripper`, a passthrough
+`URLValidator` and millisecond or zero backoff, as `providers/pinglet` does:
 
-`gofmt`, `go vet`, `staticcheck`; per-package coverage at least 85%.
+| Test | Asserts |
+|---|---|
+| Config validation | Every row of the error table up to the homeserver URL; zero requests. Aliases, no `!`, lone `!`, 256 bytes rejected; 255 bytes and a domain-less ID accepted; `m.emote`, `M.TEXT` rejected; distinctive bad values not echoed |
+| Request shape | `PUT`; exact escaped path up to the transaction ID; sub-path base with and without trailing slash; base path needing escaping; room ID with `/`, `?`, `#`; headers |
+| Content | Each row of the content table; default and `m.notice`; escaping of `<`, `>`, `&`, quotes, `<script>`, `\n` and `\r\n`; `m.mentions` is `{}` with `@room` in the body; no `time`, `event`, `data` or `title` keys |
+| Templates | `detailed` equals `minimal`; custom `formatted_body` using `html`; `body` wins over `message`; unknown keys dropped; missing and non-string message; wrong-typed `formatted_body`; parse error; non-JSON output; zero requests on each error |
+| Transaction ID | `429` then `200` uses one URL; two `Send` calls differ |
+| Failures | `401`, `403`, `429` exhausted: wrapped error; a response echoing the token does not put it in the error; cancelled context matches `context.Canceled` |
+| End to end | `httptest` fake homeserver on loopback with the real default validator and `WithAllowHTTP(true)`: one `PUT`, decoded path holds the room ID |
 
-### Phase 4: documentation
+`register_test.go`: every key reaches `Config`; missing, nil and wrong-typed transport return an
+error and a nil Sender; `"matrix"` is in `RegisteredTypes()`.
+
+`example_test.go`, package `matrix_test`: `Example()` with `https://matrix.example.org`,
+`!not-a-real-room:example.org` and `not-a-real-token`; no `// Output:` comment.
+
+`providers/all/error_hint_test.go`: a `matrix` entry; the echoed path is withheld, giving
+`failed to send webhook: provider returned status 404`.
+
+## 6. Documentation (commit 5)
 
 | File | Change |
 |---|---|
-| `docs/providers/notifiarr.md` | New, shaped like `gotify.md`: hosted-service notice, config table, typed and registry examples, a custom template with fields and a ping, caveats (below) |
-| `docs/providers/index.md` | Table row, alphabetical (before Ntfy) |
-| `docs-site/zensical.toml` | `"providers/notifiarr.md",` in the Providers nav, before Ntfy |
-| `README.md` | Intro list; provider table row; "Project status": a fourth approved exception, added by maintainer request. Change its two references to `docs/plans/current_spec.md` for Apprise to point at git history, since this spec replaces that one |
-| `docs/INTEGRATION.md` | "eleven" to "twelve"; both provider lists (What it does, When to reach for it); the provider-page links; a short callout |
-| `ARCHITECTURE.md` | Provider list in section 1; "the existing ten providers" in 3.8 to "the existing providers" |
-| `SECURITY.md` | "Credentials in providers": Notifiarr's key is in the URL path; `BaseURL` receives it |
-| `message.go` | Package comment (commit 3) |
-| `CLAUDE.md`, `GEMINI.md` | "Big Picture" provider list |
+| `docs/providers/matrix.md` | New, shaped like `gotify.md`: config table, typed and registry examples, a custom template with `formatted_body`, caveats below |
+| `docs/providers/index.md` | Row between Gotify and Notifiarr |
+| `docs-site/zensical.toml` | `"providers/matrix.md",` after Gotify |
+| `docs/INTEGRATION.md` | "Redirects": "keep the `POST` and its body" and "processes the `POST`" become method-neutral (`POST` or `PUT`); a short Matrix callout |
+| `README.md` | Transport section: `Request.Method` accepts `POST` (default) and `PUT` |
+| `ARCHITECTURE.md` | Provider list in section 1 |
+| `SECURITY.md` | "Credentials in providers": Matrix sends its token in `Authorization: Bearer` |
+| `message.go` | Add Matrix to the package comment |
+| `docs/reports/qa_report.md` | From `qa-security` |
+| `CLAUDE.md`, `GEMINI.md` | Provider list in "Big Picture": only if the maintainer approves (agent instruction files) |
 
-`CLAUDE.md` and `GEMINI.md` are agent instruction files: the maintainer is asked to approve these
-two edits along with this plan.
+Not edited: `docs-site/docs/` (generated), `CHANGELOG.md` (release automation), README "Popular
+services" (maintainer's choice, section 9).
 
-Do not edit `docs-site/docs/` (generated) or `CHANGELOG.md` (release automation).
+Caveats the provider page must state: no E2EE, plaintext even in encrypted rooms; room ID only,
+and where to find it; the bot must have joined; use a dedicated bot account (a user is not notified
+of their own messages); tokens are not refreshed and some homeservers issue short-lived ones;
+`m.notice` is silent by default; private-network and plain-HTTP setup; `429` handling and short
+backoff; a new `Send` can duplicate a message whose first call failed ambiguously; event size limit
+(the text is carried twice when there is a title); custom `formatted_body` is not escaped for you;
+HTML collapses runs of spaces; many server errors show as a status only, including those that name
+the room ID, the server or the event type `m.room.message`; send rate limits come from the
+implementation (for example Synapse).
 
-Caveats the provider page must state:
-
-- Hosted, not self-hosted; the self-hosted client does not relay.
-- The key is in the URL: do not log request URLs, and point `BaseURL` only at a host you trust.
-- No duplicate-risk retries; after a timeout or 5xx, re-sending may post twice.
-- Notifiarr rate limits; Hermes does not throttle, and its short backoff may not outlast a 429.
-- The default client timeout is 10 s; a slow response returns an error although the message may post
-  (Shoutrrr allows 30 s).
-- Ping IDs from `Data`: hold them as `int64` or `uint64` (parse strings first) and render them with
-  `toJSON`. Never insert a `Data` string into the template without `toJSON`.
-- What error redaction does and does not cover (D5).
-- A 2xx whose `result` is a string other than `"success"` is reported as an error. State whether
-  that success word has been confirmed against a live account.
-- A custom template controls pings and `content`; treat template authors as trusted.
+**Issue tracking:** after the change reaches `main`, tick the Matrix line in issue #116
+(`- [ ] **[Matrix](...)** ... #15`) and make sure issue #15 is closed. This is a GitHub edit, not a
+file. Put `Closes #15` in the body of commit 5's message (and in the squash commit body if
+squashing). A closing keyword in the PR body is ignored because the PR base is `development`, not
+the default branch; the one in a commit message acts when that commit reaches `main`.
 
 ## 7. Commit slicing strategy
 
-One PR from `feat/notifiarr-provider` into `development`. Each commit builds and passes on its own.
+One PR from `feat/matrix-provider` into `development`. After commit 1 passes its local gate and
+commit 2 meets its own, push commits 0 to 2 together and open the PR **as a draft**. Then push one
+commit at a time, waiting for each CI run to finish before the next push. Mark the PR ready after
+commit 4 (marking it ready starts no new run).
 
-| # | Commit | Files | Depends on | Gate |
-|---|---|---|---|---|
-| 1 | `docs: plan the Notifiarr provider` | `docs/plans/current_spec.md` | — | Plan approved by `supervisor` and the maintainer |
-| 2 | `feat(notifiarr): add Notifiarr passthrough Sender` | `providers/notifiarr/notifiarr.go`, `notifiarr_test.go` | 1 | Full Go gates (8) |
-| 3 | `feat(notifiarr): register the provider` | `register.go`, `register_test.go`, `providers/all/*`, `message.go` | 2 | Full Go gates (8) |
-| 4 | `docs: document the Notifiarr provider` | The Phase 4 files except `message.go` | 3 | Docs build, Go gates |
-| 5 | `docs: add QA report for Notifiarr` | `docs/reports/qa_report.md` | 4 | `qa-security` pass |
+| # | Commit | Expected CI |
+|---|---|---|
+| 0 | `docs: plan the Matrix provider` (this file) | no CI run |
+| 1 | `feat: allow PUT requests in transport.Wrapper` | no CI run; local gate only |
+| 2 | `feat: add Matrix provider` | **fail at the coverage script only** |
+| 3 | `chore: add a thin Matrix test` | **fail at the coverage script only** |
+| 4 | `chore: test the Matrix provider` | pass |
+| 5 | `docs: document the Matrix provider` | pass |
+
+`supervisor` reviews the implementation and `qa-security` runs after commit 4; fixes they ask for
+are further commits, after the CI evidence has been collected.
+
+### Why nothing fails earlier than intended
+
+CI steps in order: checkout, set up Go, build, vet, install staticcheck, staticcheck, test with
+coverage, Codecov upload, integration tests. A failed step skips the rest.
+
+**Commit 1** (local gate only). `Method` is additive and defaults to `POST`, so every provider and
+integration test behaves as before. All new transport statements are tested; `transport` is at
+97.9% today.
+
+**Commit 2** (no `_test.go` in `providers/matrix`):
+
+- Build: the package compiles and `providers/all` imports it.
+- Vet and staticcheck: a package without tests is fine, provided no unexported identifier is unused
+  (nothing may be added only for later tests), error strings start lower-case and the package has
+  its comment.
+- `go test ./...` inside the script (`set -e` would stop before the gate on any failure):
+  `providers/all` expects 13 names including `matrix`; `error_hint_test.go` builds only Telegram,
+  Discord and Slack; `testguard_coverage_test.go` looks only at directories holding `_test.go`
+  files; the root examples import `providers/all` but their output does not list providers; the
+  registry name is unique, so `init` does not panic; no test requires `example_test.go`.
+- Coverage: a test-less package is in the profile with zero hits (confirmed on a scratch copy of
+  this repo with a dummy package: go 1.27.5, `0.00%`, total 96.4%, exit 1). Tests in
+  `providers/all` do not count for it, because the script does not use `-coverpkg`. Every other
+  package is at 87.1% or more.
+- Expected line:
+  `FAIL: github.com/styxworks/hermes/providers/matrix coverage 0.00% is below the minimum 85%.`
+- Codecov upload and integration tests are skipped.
+
+**Commit 3** (thin test): build, vet and staticcheck as before. The root testguard test now sees the
+directory and finds `testguard.Run(m)`. The one test passes. The gate fails for `providers/matrix`
+with a figure above 0 and far below 85.
+
+CodeQL and the security scan run on the PR in parallel and are not expected to fail. A superseded
+run of theirs shows as cancelled, which is not a failure.
+
+After each run, confirm the reason rather than the colour: `gh run view <id> --log-failed` must show
+only "Test with coverage" failing, with exactly one `FAIL:` line, naming `providers/matrix`. Run the
+capped script locally first and expect the same. Record the run URLs in the PR body.
+
+### Total coverage arithmetic
+
+Measured at `7dcd4c7`: 1655 of 1715 statements covered (96.50%). Commit 1 adds about 6 covered
+statements (1661 of 1721). The provider is estimated at 70 statements (range 55 to 100).
+
+| Stage | Matrix statements | Total |
+|---|---|---|
+| 2 | 70, none covered | 1661 / 1791 = 92.7% |
+| 2, high estimate | 100, none covered | 1661 / 1821 = 91.2% |
+| 3 | 70, about 5 covered | 1666 / 1791 = 93.0% |
+
+The total stays at 85% or more up to 233 provider statements; if the local run before the first
+push shows less, do not pad or trim code to move it, but stop and report to the maintainer.
+
+### Exception to the Definition of Done, and merging
+
+Commits 2 and 3 **intentionally break the per-commit Definition of Done**, at the maintainer's
+request: coverage below 85%, no `example_test.go` with the new provider, and so not clean bisect
+points. They still build, vet and pass `go test`. Record this in the PR body.
+
+**Recommendation: squash merge**, so `development` stays bisectable. Title
+`feat: add Matrix provider and PUT requests in the transport`, with `Closes #15` in the squash
+commit body (the repository's default squash body is blank, so it must be typed).
+
+**Squash merging is currently disabled in this repository** (only merge commits are allowed), so the
+maintainer must enable it for this merge. If not, use a merge commit and bisect with
+`git bisect --first-parent`. Do not rewrite the pushed history without the maintainer's approval.
+
+### Per-commit files, dependencies and gates
+
+| # | Files | Depends on | Local gate before pushing |
+|---|---|---|---|
+| 1 | `transport/*` | 0 approved | All of section 8 passes |
+| 2 | `providers/matrix/matrix.go`, `register.go`, `providers/all/all.go`, `all_test.go` | 1 | Build, vet, staticcheck, `go test` pass; script fails with the line above |
+| 3 | `providers/matrix/main_test.go`, `matrix_test.go` | 2 | Same; figure above 0 |
+| 4 | `providers/matrix/*_test.go`, `providers/all/error_hint_test.go` | 3 | All of section 8 passes |
+| 5 | Section 6 | 4 | Section 8, including the docs build |
 
 ## 8. Validation gates and acceptance criteria
 
@@ -456,43 +471,48 @@ go vet ./...
 staticcheck ./...
 gofmt -l .
 systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 go test -timeout 60s ./...
-systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 go test -timeout 60s -cover ./providers/notifiarr/ ./providers/all/
 systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 bash scripts/test-coverage.sh
+systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 go test -timeout 120s -tags=integration ./...
 git grep -n 'github.com/Wikid82/charon' -- '*.go' go.mod
 bash docs-site/scripts/sync-docs.sh && (cd docs-site && zensical build --strict)
 ```
 
 Run everything in the foreground. Never run tests uncapped; if `systemd-run --user` is unavailable,
-stop and report it. `scripts/test-coverage.sh` checks only the total, so read the per-package figure
-from the `-cover` line.
+stop and report it.
 
 Accepted when:
 
-- [ ] Build, vet and staticcheck are clean; `gofmt -l` prints nothing.
-- [ ] All tests pass; coverage is at least 85% for each touched package.
+- [ ] At the branch head: build, vet, staticcheck clean; `gofmt -l` prints nothing; all tests pass;
+      every package is at 85% or more.
+- [ ] CI runs for commits 2 and 3 failed only at the coverage script, naming `providers/matrix`;
+      commits 4 and 5 passed. Run URLs are in the PR.
 - [ ] Every new exported identifier has a doc comment.
-- [ ] The Charon grep prints nothing; `go.mod`, `go.sum` and `transport/` are unchanged.
-- [ ] `notify.New("notifiarr", ...)` works with `providers/all` imported.
-- [ ] Snowflake IDs reach the wire digit for digit.
-- [ ] No error contains the API key's first 8 characters (limits in D5).
-- [ ] The docs build passes and every file in Phase 4 is updated.
+- [ ] The Charon grep prints nothing; `go.mod` and `go.sum` are unchanged.
+- [ ] `notify.New("matrix", ...)` works with `providers/all` imported.
+- [ ] Retries of one `Send` reuse the transaction ID; no error contains the access token.
+- [ ] The docs build passes and section 6 is done.
 
-## 9. Unverified: needs a real Notifiarr account
+## 9. Open points
 
-Only a live smoke test can confirm these. None blocks implementation; the PR should say which were
-checked.
+### For the maintainer
 
-| Question | If the assumption is wrong |
-|---|---|
-| A minimal payload (name, channel, description, title) is accepted and posted | Fix the built-in templates |
-| Which key to use (account key or a Passthrough integration key), its format, and whether the integration must be enabled first | Adjust D4 and the docs |
-| Status code and body for a bad key, bad channel and missing field; whether a 2xx failure carries a `result` string | Adjust D13 |
-| The success body: `result` is `"success"` or absent | Delivered messages are reported as errors; fix D13 before release |
-| Channel and ping IDs sent as JSON numbers arrive intact | Fix the encoding (the wiki's second sample sends the channel as a string) |
-| The request works without `Accept`: the wiki's Python sample sends `Accept: text/plain`, and the Wrapper's header allowlist drops it | Allowlist `Accept` in `transport`, changing D3 |
-| Whether a push notification has a useful preview without `content` | Consider setting `content` from the title |
-| Omitting `update` and `event` posts a new message every time | Send `"update": false` |
-| Rate limit, 429 behaviour and `Retry-After` | Document it |
-| Over-limit title, description or fields: rejected or cut | Document it |
-| Response time against the 10 s default timeout | Document a longer client timeout |
-| Whether `color` and `ping` can be left out, as the built-ins do | Adjust the built-ins |
+1. Enable squash merging for this PR, or accept a merge commit (section 7).
+2. Default `m.text` (recommended, notifies) rather than `m.notice` (the spec's choice for bots,
+   silent by default).
+3. Add Matrix to README "Popular services"? Not planned.
+4. Approve the one-line provider-list edits to `CLAUDE.md` and `GEMINI.md`.
+
+### Unverified without a live homeserver
+
+A send to Synapse (and ideally one other server): the composed message renders as expected; a
+push notification arrives for `m.text`; a `307` or sub-path proxy setup is not needed; a domain-less
+room ID works; what error text a wrong token or unjoined room produces. None blocks implementation;
+the PR should say which were checked.
+
+### Possible follow-ups (not in this PR)
+
+- Honour `Retry-After` in the transport. Implementations such as Synapse rate-limit message sends,
+  and the default 200 ms to 400 ms backoff will often not outlast a `429`.
+- A caller-supplied idempotency key, so that a host's own re-send does not duplicate. It needs a
+  public API design (`Message` or per-call).
+- Surface `errcode` in errors.
