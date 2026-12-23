@@ -7,6 +7,15 @@ via [GoReleaser](https://goreleaser.com/) on every tagged release.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.7.0](https://github.com/StyxWorks/hermes/compare/v0.6.5...v0.7.0) (2026-12-23)
+
+
+### Features
+
+* **notifiarr:** add Notifiarr passthrough provider ([#178](https://github.com/StyxWorks/hermes/issues/178)) ([6835140](https://github.com/StyxWorks/hermes/commit/683514005bee823a4d9110220ee2703ea1aeb16e))
+* **notifiarr:** add Notifiarr passthrough Sender ([6786a49](https://github.com/StyxWorks/hermes/commit/6786a494088b41a82e24e34a3e2d5ec4c4bb640e))
+* **notifiarr:** register the provider ([33ddeaa](https://github.com/StyxWorks/hermes/commit/33ddeaa9588077fa31b15ffd0745b96f8c7a7db3))
+
 ## [0.6.5](https://github.com/StyxWorks/hermes/compare/v0.6.4...v0.6.5) (2026-12-23)
 
 
