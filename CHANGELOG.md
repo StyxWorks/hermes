@@ -7,6 +7,14 @@ via [GoReleaser](https://goreleaser.com/) on every tagged release.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.7.2](https://github.com/StyxWorks/hermes/compare/v0.7.1...v0.7.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* **render:** bound template rendering ([a5cc555](https://github.com/StyxWorks/hermes/commit/a5cc5557a6e080b01af129e63a351a9026d7b1fe))
+* **render:** bound template rendering ([#187](https://github.com/StyxWorks/hermes/issues/187)) ([a0cfa56](https://github.com/StyxWorks/hermes/commit/a0cfa566b32514445380677acead988ee71cbdea))
+
 ## [0.7.1](https://github.com/StyxWorks/hermes/compare/v0.7.0...v0.7.1) (2026-12-23)
 
 
