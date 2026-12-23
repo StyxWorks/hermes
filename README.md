@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/StyxWorks/hermes/refs/heads/main/public/banner.png" alt="Hermes" width="350">
+</p>
+
 # hermes
 
 A standalone, dependency-free Go module for notification delivery: SSRF-safe outbound HTTP
