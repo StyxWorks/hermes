@@ -1,0 +1,43 @@
+name: Feature or provider request
+description: Suggest an improvement or a new notification provider.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        New providers are discussed here before any code is written.
+
+        **Redact secrets before pasting anything:** webhook URLs, tokens, API keys and passwords,
+        including those in examples copied from a service's dashboard. Issues are public.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind of request
+      options:
+        - New provider
+        - Change to an existing provider
+        - Transport, registry or other library feature
+        - Documentation
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you are trying to do
+      description: The use case, and why the current library (including the webhook and apprise providers) does not cover it.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: For a provider, link the service's API documentation and describe how it authenticates.
+    validations:
+      required: true
+  - type: checkboxes
+    id: redacted
+    attributes:
+      label: Secrets
+      options:
+        - label: I have removed all webhook URLs, tokens and keys from this request.
+          required: true

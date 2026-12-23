@@ -35,6 +35,8 @@ notification-delivery library that other repos `go get` and import.
    - Verify tests cover the changed behavior, including edge cases (malformed responses, timeouts,
      validator rejections).
    - Confirm no new provider was added without an explicit user ask on record.
+   - A new provider without `providers/<name>/example_test.go` (at least one `Example` function, no
+     network access, fake credentials) is a blocking finding.
    - Distinguish blocking issues from suggestions; be specific, reference exact lines.
 
 3. **Feedback**:
