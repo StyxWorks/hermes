@@ -7,6 +7,14 @@ via [GoReleaser](https://goreleaser.com/) on every tagged release.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.7.1](https://github.com/StyxWorks/hermes/compare/v0.7.0...v0.7.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **transport:** keep request values out of error messages ([0658842](https://github.com/StyxWorks/hermes/commit/0658842c3882f02b8445439453181a239d068517))
+* **transport:** keep request values out of error messages ([#182](https://github.com/StyxWorks/hermes/issues/182)) ([1784ecc](https://github.com/StyxWorks/hermes/commit/1784eccbbb006ca1e5456942e6c9a4d8e88bea6d))
+
 ## [0.7.0](https://github.com/StyxWorks/hermes/compare/v0.6.5...v0.7.0) (2026-12-23)
 
 
