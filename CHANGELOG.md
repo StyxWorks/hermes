@@ -7,6 +7,19 @@ via [GoReleaser](https://goreleaser.com/) on every tagged release.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.6.4](https://github.com/StyxWorks/hermes/compare/v0.6.3...v0.6.4) (2026-12-23)
+
+
+### Bug Fixes
+
+* **deps:** update module github.com/kaptinlin/jsonschema to v0.9.15 ([cb71b75](https://github.com/StyxWorks/hermes/commit/cb71b75234813bafc8ae94947e14690e12672f3a))
+* **deps:** update module github.com/kaptinlin/jsonschema to v0.9.15 ([#168](https://github.com/StyxWorks/hermes/issues/168)) ([0d62287](https://github.com/StyxWorks/hermes/commit/0d622875ea71a8afa24be1d186d9554bae48d731))
+* **deps:** update module github.com/urfave/cli/v3 to v3.16.2 ([6cd2cbb](https://github.com/StyxWorks/hermes/commit/6cd2cbbb544aea16a277a7b1261ccf75a2a13d7e))
+* **deps:** update module github.com/urfave/cli/v3 to v3.16.2 ([#169](https://github.com/StyxWorks/hermes/issues/169)) ([a1bdafa](https://github.com/StyxWorks/hermes/commit/a1bdafaedc68b711f9b8ca794a99fd30886c6531))
+* **ntfy:** keep URL parameters and long links from losing a notification ([9e98dc2](https://github.com/StyxWorks/hermes/commit/9e98dc21dd05dd6e72b8d1b7b0a1ff7570afc9a5)), refs [#165](https://github.com/StyxWorks/hermes/issues/165)
+* **ntfy:** publish JSON to the server root so title, priority and tags apply ([f270930](https://github.com/StyxWorks/hermes/commit/f2709305302d2621cf46b22f0e18d67de029a122)), refs [#165](https://github.com/StyxWorks/hermes/issues/165)
+* **ntfy:** publish JSON to the server root so title, priority and tags apply ([#167](https://github.com/StyxWorks/hermes/issues/167)) ([f962234](https://github.com/StyxWorks/hermes/commit/f96223473aad6a37720c83aa38ac321592ea1731))
+
 ## [0.6.3](https://github.com/StyxWorks/hermes/compare/v0.6.2...v0.6.3) (2026-12-22)
 
 
