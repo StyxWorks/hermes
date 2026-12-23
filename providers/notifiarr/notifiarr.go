@@ -51,8 +51,9 @@ type Config struct {
 	// APIKey is the Notifiarr API key, 16-128 characters of letters, digits,
 	// "_" or "-". Required. Secret: it is part of the request URL, so the
 	// Wrapper's URLValidator, the HTTP client and any proxy see it. Returned
-	// errors are redacted so that they never contain its first 8 characters;
-	// do not print a Config.
+	// errors are redacted so that they never contain its first 8 characters,
+	// except errors matching context.Canceled or context.DeadlineExceeded,
+	// which are not redacted. Do not print a Config.
 	APIKey string
 
 	// ChannelID is the Discord channel to post to, as a decimal string

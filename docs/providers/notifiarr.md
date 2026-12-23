@@ -124,7 +124,8 @@ reported as errors, and re-sending them posts them twice.
 
 - **The key is in the URL** (`/api/v1/notification/passthrough/<key>`). Your `URLValidator`, your
   `ClientFactory`'s transport and any proxy see it, so do not log request URLs, and do not print a
-  `Config`. Point `BaseURL` only at a host you trust. A plain-HTTP or private-network `BaseURL` also
+  `Config`. Point `BaseURL` only at a host you trust, and prefer `https`: an `http` (not `https`)
+  `BaseURL` sends the API key unencrypted. A plain-HTTP or private-network `BaseURL` also
   needs `transport.WithAllowHTTP` and/or `transport.WithURLValidator`: see the README's
   ["Bringing your own SSRF policy"](../../README.md#bringing-your-own-ssrf-policy).
 - **What error redaction covers:** if an error's text contains the key's first 8 characters (in any
