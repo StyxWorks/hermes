@@ -420,11 +420,17 @@ func TestTopLevelAllowlist(t *testing.T) {
 		`{"extra":"zq9-value",` + text + `}`:                 "extra",
 		`{"Discord":{},` + text + `}`:                        "Discord",
 		`{"Notification":{},` + text + `}`:                   "Notification",
-		`{"zzz":1,"aaa":2,"mmm":3,` + text + `}`:             "aaa",
 		`{"zzz":"zq9-value","notification":"not an object"}`: "zzz",
 	} {
 		wantRejected(t, customCfg(tmpl), notify.Message{},
 			`notifiarr payload key "`+key+`" is not allowed (allowed: notification, discord)`)
+	}
+
+	// Map iteration order varies, so repeat: checking the keys unsorted must
+	// not pass by luck.
+	for range 20 {
+		wantRejected(t, customCfg(`{"zzz":1,"aaa":2,"mmm":3,`+text+`}`), notify.Message{},
+			`notifiarr payload key "aaa" is not allowed (allowed: notification, discord)`)
 	}
 }
 
@@ -585,34 +591,54 @@ func TestNon2xx(t *testing.T) {
 	}
 }
 
-func notFound(t *testing.T, message string) error {
+// notFound sends with apiKey to a server that answers 404 with message.
+func notFound(t *testing.T, apiKey, message string) error {
 	t.Helper()
 	body, err := json.Marshal(map[string]string{"message": message})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return sendWithResponse(t, http.StatusNotFound, string(body))
+	cfg := testCfg()
+	cfg.APIKey = apiKey
+	rt := &capturingRoundTripper{statuses: []int{http.StatusNotFound}, respBody: string(body)}
+	return New(cfg, newTestWrapper(rt, 1)).Send(context.Background(), notify.Message{Body: "x"})
 }
 
 func TestKeyRedaction(t *testing.T) {
-	for name, message := range map[string]string{
-		"quoted URL": "The route api/v1/notification/passthrough/" + testKey + " could not be found.",
+	const (
+		mixedKey = "AbCdEfGh-IjKl-MnOp-QrSt-UvWxYz012345"
+		route    = "The route api/v1/notification/passthrough/"
+		prefix   = "failed to send notifiarr notification: provider returned status 404: "
+	)
+	for name, tt := range map[string]struct {
+		key, message string
+		want         string // exact error, when set
+	}{
+		"quoted URL": {testKey, route + testKey + " could not be found.", prefix + route + "[redacted]"},
+		"mixed-case key echoed verbatim": {
+			mixedKey, route + mixedKey + " could not be found.", prefix + route + "[redacted]",
+		},
 		// strings.ToLower turns each two-byte U+023A into three bytes, so an
 		// offset taken from its result would cut too late.
-		"upper-cased after lengthening text": strings.Repeat("Ⱥ", 12) + " " + strings.ToUpper(testKey),
-		"truncated after 10 characters":      strings.Repeat("x", 90) + testKey,
-		"truncated after 8 characters":       strings.Repeat("x", 92) + testKey,
+		"upper-cased after lengthening text": {
+			key: testKey, message: strings.Repeat("Ⱥ", 12) + " " + strings.ToUpper(testKey),
+		},
+		"truncated after 10 characters": {key: testKey, message: strings.Repeat("x", 90) + testKey},
+		"truncated after 8 characters":  {key: testKey, message: strings.Repeat("x", 92) + testKey},
 	} {
-		err := notFound(t, message)
+		err := notFound(t, tt.key, tt.message)
 		if err == nil {
 			t.Fatalf("%s: expected an error", name)
 		}
 		got := err.Error()
+		if tt.want != "" && got != tt.want {
+			t.Errorf("%s: got %q, want %q", name, got, tt.want)
+		}
 		if !strings.HasPrefix(got, "failed to send notifiarr notification: ") ||
 			!strings.Contains(got, "404") || !strings.HasSuffix(got, "[redacted]") {
 			t.Errorf("%s: got %q", name, got)
 		}
-		if strings.Contains(strings.ToLower(got), testKey[:8]) {
+		if strings.Contains(strings.ToLower(got), strings.ToLower(tt.key[:8])) {
 			t.Errorf("%s: error leaks the key: %q", name, got)
 		}
 		if errors.Unwrap(err) != nil {
@@ -622,7 +648,7 @@ func TestKeyRedaction(t *testing.T) {
 }
 
 func TestKeyRedactionTruncationLimit(t *testing.T) {
-	err := notFound(t, strings.Repeat("x", 93)+testKey)
+	err := notFound(t, testKey, strings.Repeat("x", 93)+testKey)
 	if err == nil {
 		t.Fatal("expected an error")
 	}
@@ -645,14 +671,19 @@ func TestContext(t *testing.T) {
 		}
 		return response(http.StatusOK, ""), nil
 	})
+	// Each key's first 8 characters occur in the context error's text, so
+	// redacting a context error would lose the sentinel.
 	for _, tt := range []struct {
 		ctx  context.Context
+		key  string
 		want error
 	}{
-		{cancelled, context.Canceled},
-		{expired, context.DeadlineExceeded},
+		{cancelled, "canceled00000000", context.Canceled},
+		{expired, "deadline00000000", context.DeadlineExceeded},
 	} {
-		err := New(testCfg(), newTestWrapper(rt, 3)).Send(tt.ctx, notify.Message{Body: "x"})
+		cfg := testCfg()
+		cfg.APIKey = tt.key
+		err := New(cfg, newTestWrapper(rt, 3)).Send(tt.ctx, notify.Message{Body: "x"})
 		if !errors.Is(err, tt.want) {
 			t.Errorf("got %v, want %v", err, tt.want)
 		}
