@@ -58,9 +58,13 @@ where notifications go. Areas of particular interest:
   Push sends a signed VAPID token, not the private key. Apprise sends its optional HTTP Basic Auth
   credentials (`BasicAuthUser`/`BasicAuthPassword`) as an `Authorization: Basic` header when
   configured, never in the URL or body. Treat provider configuration as secret.
-- When a request fails in transit, `transport.Wrapper` returns a generic reason instead of the
-  underlying error, which could contain the destination URL. Error responses from a provider may
-  include a short excerpt of the provider's own error message.
+- When a request fails in transit, or its response body cannot be read or closed,
+  `transport.Wrapper` returns a generic reason instead of the underlying error, which could contain
+  the destination URL. Error responses from a provider may
+  include a short excerpt of the provider's own error message; it is left out when it shares 8 or
+  more consecutive characters with a secret of the request (a URL path segment, query value or
+  userinfo, an `Authorization` or `X-Gotify-Key` value, or a word of a string in a JSON body). The
+  doc comment of `transport.Wrapper.Send` states the limits.
 
 `providers/email` does not use `transport.Wrapper`: SMTP delivery is the host's `Mailer`.
 

@@ -34,10 +34,6 @@ const (
 	detailedTemplate = `{"discord": {"text": {"description": {{toJSON .Message}}{{if .Title}}, "title": {{toJSON .Title}}{{end}}}}}`
 )
 
-// redactPrefixLen is how many leading characters of the API key are searched
-// for in an error before it is returned.
-const redactPrefixLen = 8
-
 var (
 	// apiKeyPattern admits nothing that could change the URL path.
 	apiKeyPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
@@ -50,10 +46,9 @@ var (
 type Config struct {
 	// APIKey is the Notifiarr API key, 16-128 characters of letters, digits,
 	// "_" or "-". Required. Secret: it is part of the request URL, so the
-	// Wrapper's URLValidator, the HTTP client and any proxy see it. Returned
-	// errors are redacted so that they never contain its first 8 characters,
-	// except errors matching context.Canceled or context.DeadlineExceeded,
-	// which are not redacted. Do not print a Config.
+	// Wrapper's URLValidator, the HTTP client and any proxy see it. The
+	// Wrapper keeps request secrets out of the errors it returns, within the
+	// limits described on transport.Wrapper.Send. Do not print a Config.
 	APIKey string
 
 	// ChannelID is the Discord channel to post to, as a decimal string
@@ -134,7 +129,7 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 		RetryOnlyIfUnsent: true,
 	})
 	if err != nil {
-		return sendError(err, cfg.APIKey)
+		return fmt.Errorf("failed to send notifiarr notification: %w", err)
 	}
 	if isRejection(result.ResponseBody) {
 		return errors.New(`notifiarr rejected the notification (result was not "success")`)
@@ -278,31 +273,6 @@ func hasText(text map[string]json.RawMessage) bool {
 func isBlank(raw json.RawMessage) bool {
 	s := string(raw)
 	return s == "" || s == "null" || s == `""`
-}
-
-// sendError wraps a Wrapper error, cutting it where the API key starts: a
-// server's error message can quote the request URL. Context errors are always
-// wrapped, so that errors.Is keeps working.
-func sendError(err error, apiKey string) error {
-	if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-		text := err.Error()
-		if i := strings.Index(asciiLower(text), asciiLower(apiKey[:redactPrefixLen])); i >= 0 {
-			return fmt.Errorf("failed to send notifiarr notification: %s[redacted]", text[:i])
-		}
-	}
-	return fmt.Errorf("failed to send notifiarr notification: %w", err)
-}
-
-// asciiLower lower-cases ASCII letters only. Unlike strings.ToLower it keeps
-// every byte position.
-func asciiLower(s string) string {
-	b := []byte(s)
-	for i, c := range b {
-		if 'A' <= c && c <= 'Z' {
-			b[i] = c + ('a' - 'A')
-		}
-	}
-	return string(b)
 }
 
 // isRejection reports whether a 2xx response body says the notification was
