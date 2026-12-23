@@ -18,7 +18,11 @@ Section 7 orders the commits for that.
 
 - End-to-end encryption. The provider does not detect encrypted rooms and always sends an
   unencrypted `m.room.message`. A homeserver can accept it, so the text is then readable by the
-  server even though the room is encrypted.
+  server even though the room is encrypted. Plain Matrix ships in this PR; encryption is tracked in
+  [issue #199](https://github.com/StyxWorks/hermes/issues/199) and gets its own spec. Planned
+  direction, so that nothing here blocks it: the same `matrix` provider with encryption as an
+  opt-in, through a host-supplied encryptor from a separate Go module, failing closed. No seam for
+  it is designed or implemented in this PR.
 - Room aliases (`#name:server`): resolving one needs `GET /_matrix/client/v3/directory/room/{roomAlias}`.
 - Server discovery (`/.well-known/matrix/client`), login, token refresh, joining rooms, media,
   mentions, threads, replies.
@@ -346,12 +350,13 @@ error and a nil Sender; `"matrix"` is in `RegisteredTypes()`.
 | `SECURITY.md` | "Credentials in providers": Matrix sends its token in `Authorization: Bearer` |
 | `message.go` | Add Matrix to the package comment |
 | `docs/reports/qa_report.md` | From `qa-security` |
-| `CLAUDE.md`, `GEMINI.md` | Provider list in "Big Picture": only if the maintainer approves (agent instruction files) |
+| `CLAUDE.md`, `GEMINI.md` | Add Matrix to the provider list in "Big Picture" (one line each; approved by the maintainer) |
 
 Not edited: `docs-site/docs/` (generated), `CHANGELOG.md` (release automation), README "Popular
-services" (maintainer's choice, section 9).
+services" (the maintainer decided not to add Matrix).
 
-Caveats the provider page must state: no E2EE, plaintext even in encrypted rooms; room ID only,
+Caveats the provider page must state: the provider does not encrypt yet, so text is plaintext even
+in encrypted rooms (link [issue #199](https://github.com/StyxWorks/hermes/issues/199)); room ID only,
 and where to find it; the bot must have joined; use a dedicated bot account (a user is not notified
 of their own messages); tokens are not refreshed and some homeservers issue short-lived ones;
 `m.notice` is silent by default; private-network and plain-HTTP setup; `429` handling and short
@@ -361,11 +366,9 @@ HTML collapses runs of spaces; many server errors show as a status only, includi
 the room ID, the server or the event type `m.room.message`; send rate limits come from the
 implementation (for example Synapse).
 
-**Issue tracking:** after the change reaches `main`, tick the Matrix line in issue #116
-(`- [ ] **[Matrix](...)** ... #15`) and make sure issue #15 is closed. This is a GitHub edit, not a
-file. Put `Closes #15` in the body of commit 5's message (and in the squash commit body if
-squashing). A closing keyword in the PR body is ignored because the PR base is `development`, not
-the default branch; the one in a commit message acts when that commit reaches `main`.
+**Issue tracking:** issue #15 stays **open** until encryption (#199) lands, and the Matrix checkbox
+in issue #116 stays unchecked. Put `Refs #15` in the body of commit 5's message (and in the squash
+commit body if squashing); use no closing keyword.
 
 ## 7. Commit slicing strategy
 
@@ -446,7 +449,7 @@ request: coverage below 85%, no `example_test.go` with the new provider, and so 
 points. They still build, vet and pass `go test`. Record this in the PR body.
 
 **Recommendation: squash merge**, so `development` stays bisectable. Title
-`feat: add Matrix provider and PUT requests in the transport`, with `Closes #15` in the squash
+`feat: add Matrix provider and PUT requests in the transport`, with `Refs #15` in the squash
 commit body (the repository's default squash body is blank, so it must be typed).
 
 **Squash merging is currently disabled in this repository** (only merge commits are allowed), so the
@@ -492,15 +495,18 @@ Accepted when:
 - [ ] Retries of one `Send` reuse the transaction ID; no error contains the access token.
 - [ ] The docs build passes and section 6 is done.
 
-## 9. Open points
+## 9. Decisions and open points
 
-### For the maintainer
+### Decided by the maintainer (spec approved)
 
-1. Enable squash merging for this PR, or accept a merge commit (section 7).
-2. Default `m.text` (recommended, notifies) rather than `m.notice` (the spec's choice for bots,
-   silent by default).
-3. Add Matrix to README "Popular services"? Not planned.
-4. Approve the one-line provider-list edits to `CLAUDE.md` and `GEMINI.md`.
+- Plain (unencrypted) Matrix ships in this PR; encryption is #199. Issue #15 stays open until then.
+- The default `msgtype` is `m.text`.
+- Matrix is not added to README "Popular services".
+- The one-line provider-list edits to `CLAUDE.md` and `GEMINI.md` are approved.
+
+### Still open
+
+- Squash merge is recommended (section 7); the maintainer will decide the repository setting.
 
 ### Unverified without a live homeserver
 
