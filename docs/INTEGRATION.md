@@ -239,7 +239,9 @@ if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) 
 
 `transport.Wrapper` sends the percent escapes in a URL path as written, and escapes characters such
 as a space or `é`. If a path needs that escaping, the whole path is re-encoded, so `%2F` in it is sent
-as `/`; write such a URL fully escaped.
+as `/`; write such a URL fully escaped. A `URLValidator` with
+path rules should parse the URL and check the decoded path: a search of the raw string for `..` does
+not match `%2e%2e`.
 
 **Upgrading:** releases up to and including v0.6.4 escaped the path a second time (`%20` arrived as
 `%2520`, and `(` as `%28`). If a server, proxy rule or `URLValidator` was set up to match that form,
