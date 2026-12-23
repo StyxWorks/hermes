@@ -202,6 +202,35 @@ if err != nil {
 }
 ```
 
+### Template limits
+
+The module needs `encoding/json/v2`: build it with Go 1.27 or later, without
+`GOEXPERIMENT=nojsonv2`, or it does not compile.
+
+Rendering a template, built-in or custom, is bounded. A `Send` or `webhook.RenderPreview` that passes
+a limit returns an error and sends nothing.
+
+| Limit | Value |
+|---|---|
+| Template source | 10 KiB |
+| Rendered output | 1 MiB |
+| One string from `print`, `printf`, `println`, `html`, `js`, `urlquery`, `toJSON`, a method with arguments or `call` | 1 MiB |
+| All of those strings in one render, added together | 8 MiB |
+| `range` iterations plus template invocations | 100,000 |
+| Nesting of `template` and `block` invocations | 100 |
+| Execution time | 5 seconds |
+
+- The output limit also applies to the built-in templates, so a `Message` whose encoded form passes
+  1 MiB fails to render. `transport.Wrapper` accepts request bodies up to 256 KiB.
+- `print`, `println` and `printf` work out the size before building the string, rounding up
+  slightly. `html`, `js`, `urlquery` and `toJSON` stop once their result passes the limit.
+- A method or `call` target builds its result in your own code, so its size is checked only after it
+  is built. A method without arguments is not counted.
+- Time is checked at each `range` iteration, each template invocation and each call of `print`,
+  `printf`, `println`, `html`, `js`, `urlquery` or `toJSON`. Your own code is not interrupted: a method, `call` target or iterator in `Message.Data` that blocks
+  keeps `Send` waiting.
+- `range` over a channel is not supported.
+
 ### Cancellation and deadlines
 
 `transport.Wrapper.Send`, and so every provider except email, stops waiting and retrying once `ctx`
