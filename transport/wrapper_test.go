@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/http/httptrace"
 	neturl "net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2140,5 +2141,80 @@ func TestWrapperSendRetriesTransportErrorMentioningLocation(t *testing.T) {
 	}
 	if requests != 3 {
 		t.Errorf("requests = %d, want 3", requests)
+	}
+}
+
+func TestWrapperSendEscapesDestinationPathOnce(t *testing.T) {
+	var got string
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got = r.RequestURI
+	}))
+	defer server.Close()
+
+	w := newTestWrapper(WithRetryPolicy(RetryPolicy{MaxAttempts: 1}))
+	for _, tc := range []struct{ name, path, want string }{
+		{"empty path", "", "/"},
+		{"issue example", "/my%20ntfy/topic", "/my%20ntfy/topic"},
+		{"literal space", "/a b", "/a%20b"},
+		{"literal non-ASCII", "/é", "/%C3%A9"},
+		{"lower-case escape", "/%c3%a9", "/%c3%a9"},
+		{"escaped slash", "/a%2Fb", "/a%2Fb"},
+		{"escaped question mark and hash", "/a%3Fb%23c", "/a%3Fb%23c"},
+		{"escaped percent", "/100%25", "/100%25"},
+		{"encoded dot segment", "/x/%2e%2e/y", "/x/%2e%2e/y"},
+		{"literal pipe", "/a|b", "/a%7Cb"},
+		{"literal sub-delims", "/a!'()*[]", "/a!'()*[]"},
+		{"unaffected characters", "/a:b@c$&+,;=~", "/a:b@c$&+,;=~"},
+		{"leading double slash", "//x/y", "//x/y"},
+		{"escaped path with query", "/a%20b?x=%2F+y", "/a%20b?x=%2F+y"},
+		{"mixed, slash is decoded", "/a%2Fb c", "/a/b%20c"},
+		{"header injection stays encoded", "/a%0D%0Ab", "/a%0D%0Ab"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got = ""
+			if _, err := w.Send(context.Background(), Request{URL: server.URL + tc.path}); err != nil {
+				t.Fatalf("Send: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("request URI = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestWrapperSendValidatesTheRequestedRedirectPath(t *testing.T) {
+	const (
+		first  = "/a%2Fb/c%20d/post"
+		second = "/a%2Fb/c%20d/next%2Fx"
+	)
+
+	var received, validated []string
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		received = append(received, r.RequestURI)
+		// Only the first request redirects, so the test ends without the cap.
+		if len(received) == 1 {
+			rw.Header().Set("Location", "next%2Fx")
+			rw.WriteHeader(http.StatusTemporaryRedirect)
+		}
+	}))
+	defer server.Close()
+
+	w := newTestWrapper(
+		WithRetryPolicy(RetryPolicy{MaxAttempts: 1}),
+		WithMaxRedirects(1),
+		WithURLValidator(func(rawURL string, _ bool) (string, error) {
+			validated = append(validated, rawURL)
+			return rawURL, nil
+		}),
+	)
+
+	if _, err := w.Send(context.Background(), Request{URL: server.URL + first}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if want := []string{first, second}; !slices.Equal(received, want) {
+		t.Errorf("received request URIs = %q, want %q", received, want)
+	}
+	if want := []string{server.URL + first, server.URL + second}; !slices.Equal(validated, want) {
+		t.Errorf("validated URLs = %q, want %q", validated, want)
 	}
 }
