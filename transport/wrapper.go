@@ -47,7 +47,10 @@ type URLValidator func(rawURL string, allowHTTP bool) (string, error)
 
 // Request is a single outbound notification dispatch request.
 type Request struct {
-	// URL is the destination to POST Body to.
+	// URL is the destination to POST Body to. Percent escapes in its path are
+	// sent as written. A path holding a character that must be escaped, such
+	// as a space or "é", is re-encoded as a whole, so an escaped "/" (%2F) in
+	// that path is sent as "/". Write such a URL fully escaped.
 	URL string
 
 	// Headers are additional outbound headers. Only an allowlisted subset
@@ -412,12 +415,14 @@ func (w *Wrapper) validateDestination(ctx context.Context, rawURL string) (destU
 // buildSafeRequestURL preserves the original hostname in the URL so Go's
 // TLS layer derives the correct ServerName for SNI and certificate
 // verification, while dropping any parts (userinfo, fragment) already
-// rejected by validateDestination.
+// rejected by validateDestination. Path and RawPath are copied together, so
+// the path is escaped once, as net/url escapes destURL.
 func buildSafeRequestURL(destURL *neturl.URL) *neturl.URL {
 	safe := &neturl.URL{
 		Scheme:   destURL.Scheme,
 		Host:     destURL.Host,
-		Path:     destURL.EscapedPath(),
+		Path:     destURL.Path,
+		RawPath:  destURL.RawPath,
 		RawQuery: destURL.RawQuery,
 	}
 	if safe.Path == "" {
