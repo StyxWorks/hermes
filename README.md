@@ -1,12 +1,21 @@
+<a id="hermes"></a>
+
 <p align="center">
   <img src="https://raw.githubusercontent.com/StyxWorks/hermes/refs/heads/main/public/banner.png" alt="Hermes" width="350">
 </p>
 
-# hermes
+# Hermes: Go notification library
 
-A standalone, dependency-free Go module for notification delivery: SSRF-safe outbound HTTP
-dispatch with retries, and a common `Sender` interface across Apprise, Discord, Slack, Gotify,
-Notifiarr, Pushover, Ntfy, Telegram, Pinglet, generic webhooks, email, and direct browser Web Push.
+[![Go Reference](https://pkg.go.dev/badge/github.com/styxworks/hermes.svg)](https://pkg.go.dev/github.com/styxworks/hermes)
+[![CI](https://github.com/StyxWorks/hermes/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/StyxWorks/hermes/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/StyxWorks/hermes)](https://github.com/StyxWorks/hermes/releases/latest)
+[![License: MIT](https://img.shields.io/github/license/StyxWorks/hermes)](./LICENSE)
+
+Hermes is a dependency-free Go notification library for sending alerts from your application as push
+notifications, chat messages, webhooks or email. It has 12 built-in providers behind one `Sender`
+interface: Discord, Slack, Telegram, Pushover, ntfy, Gotify, Pinglet, Notifiarr, Apprise, generic
+webhooks, email, and browser Web Push. HTTP-based providers share SSRF-checked outbound dispatch
+with retries.
 
 ```
 go get github.com/styxworks/hermes
@@ -14,6 +23,21 @@ go get github.com/styxworks/hermes
 
 Full documentation (this README, the integration guide, and the architecture reference) is published
 at **https://styxworks.github.io/hermes/**.
+
+## Supported services
+
+- [Apprise](./docs/providers/apprise.md)
+- [Discord](./docs/providers/discord.md)
+- [Email](./docs/providers/email.md)
+- [Gotify](./docs/providers/gotify.md)
+- [Notifiarr](./docs/providers/notifiarr.md)
+- [ntfy](./docs/providers/ntfy.md)
+- [Pinglet](./docs/providers/pinglet.md)
+- [Pushover](./docs/providers/pushover.md)
+- [Slack](./docs/providers/slack.md)
+- [Telegram](./docs/providers/telegram.md)
+- [Webhook](./docs/providers/webhook.md)
+- [Web Push](./docs/providers/webpush.md)
 
 ## Why
 
@@ -93,6 +117,9 @@ type Message struct {
 module has no opinion on your event vocabulary.
 
 ## Provider packages
+
+Each provider has its own page with config fields, examples and caveats in the
+[provider index](./docs/providers/index.md).
 
 | Package | Config fields (beyond `Template`/`CustomTemplate`) | Notes |
 |---|---|---|
@@ -247,26 +274,41 @@ Every provider's `Config` takes a `*transport.Wrapper`, and `transport.NewWrappe
 touching the network, and a passthrough `URLValidator` that skips SSRF checks against a local test
 server. See any `providers/*/*_test.go` file in this repo for the pattern.
 
+## Comparison with shoutrrr and notify
+
+As of December 2026. All three are MIT-licensed Go notification libraries, and the other two cover
+far more services than Hermes does.
+
+- [shoutrrr](https://github.com/nicholas-fedor/shoutrrr) configures each destination as a URL and
+  has more than 30 services, including Microsoft Teams, Matrix, PagerDuty and Twilio. It also has a
+  built-in SMTP client, a CLI, a container image and a GitHub Action, and it accepts your own HTTP
+  client and dialer for egress control. This refers to the `nicholas-fedor/shoutrrr` fork, which is
+  releasing actively; the latest tagged release of the original
+  [containrrr/shoutrrr](https://github.com/containrrr/shoutrrr) is v0.8.0, from August 2023.
+- [nikoksr/notify](https://github.com/nikoksr/notify) has more than 30 services, including Amazon
+  SES and SNS, Firebase Cloud Messaging, Twilio and Web Push, many of them built on third-party
+  client libraries. One `Send` call fans a subject and message out to every service you registered.
+
+Hermes is worth a look if you want:
+
+- no third-party packages compiled into your build;
+- a typed `Config` struct per provider, with a registry for choosing one by name at runtime;
+- one replaceable transport that applies destination validation, redirect rules, retries and size
+  limits to every HTTP-based provider.
+
+Hermes has no CLI, no built-in SMTP client (you supply a `Mailer`) and no built-in fan-out (you loop
+over your senders).
+
 ## Project status
 
-Extracted from [Charon](https://github.com/Wikid82/charon)'s internal notification engine. The
-original provider list was intentionally exactly the seven HTTP providers plus email ported from
-Charon — see `docs/plans/notifications_extraction_spec.md` in Charon's repo for the extraction
-design brief. Four providers are deliberate, maintainer-approved exceptions to "no new providers
-without an explicit ask": `providers/webpush` (issue #14) is a genuinely different delivery
-mechanism (direct browser push, not a relay) with no Apprise equivalent, `providers/pinglet`
-(issue #11) is a hosted push service added by explicit maintainer request, `providers/apprise`
-is a thin, SSRF-safe forwarding client to a user-operated
-[Apprise API](https://github.com/caronc/apprise-api) server, added by explicit maintainer request
-in chat (no issue number for this one), and `providers/notifiarr` posts to Discord through the
-hosted [Notifiarr](https://notifiarr.com) service, added by maintainer request. None is a straight
-port. Each design brief was written to `docs/plans/current_spec.md`, which holds only the latest
-one; earlier briefs are in this repository's git history. `providers/apprise` is not
-the same thing as the "Apprise-style common interface" direction described next: it forwards to
-*someone else's* already-running Apprise server and never parses an Apprise URL scheme itself.
-Long-term direction is an [Apprise](https://github.com/caronc/apprise)-style common interface over
-a larger provider catalog; the `Sender` interface and per-package structure here are deliberately
-shaped so that's additive later, not a breaking rework.
+Hermes is pre-1.0. It was extracted from [Charon](https://github.com/Wikid82/charon)'s notification
+engine, and the long-term direction is an [Apprise](https://github.com/caronc/apprise)-style common
+interface over a larger provider catalog. To propose a new provider, open an issue first.
+(`providers/apprise` is something else: it forwards to an Apprise API server that you run.)
+
+## Contributing
+
+Bug reports and pull requests are welcome; see [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ## Security
 
