@@ -243,7 +243,8 @@ as `/`; write such a URL fully escaped.
 
 **Upgrading:** releases up to and including v0.6.4 escaped the path a second time (`%20` arrived as
 `%2520`, and `(` as `%28`). If a server, proxy rule or `URLValidator` was set up to match that form,
-change it to match the URL as configured.
+change it to match the URL as configured. If a server now rejects a literal `[` or `]`, write it as
+`%5B` or `%5D` (this works when nothing else in the path needs escaping).
 
 ### Redirects
 
