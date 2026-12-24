@@ -7,6 +7,25 @@ via [GoReleaser](https://goreleaser.com/) on every tagged release.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.10.0](https://github.com/StyxWorks/hermes/compare/v0.9.0...v0.10.0) (2026-12-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* **matrix:** matrix's "homeserver_url" setting and Config.HomeserverURL are now "base_url" and Config.BaseURL.
+* **gotify:** gotify's "url" setting and Config.URL are now "base_url" and Config.BaseURL, the server address; /message is appended unless the path already ends in it.
+
+### Features
+
+* **gotify:** replace the url setting with base_url ([49706be](https://github.com/StyxWorks/hermes/commit/49706be0bd0cf9e97932827bb8788de779f01352))
+* **matrix:** replace the homeserver_url setting with base_url ([cc8e8b2](https://github.com/StyxWorks/hermes/commit/cc8e8b2a623d1f2414b187b2567d48d013cf4ae1))
+
+
+### Bug Fixes
+
+* **deps:** update dependency zensical to v0.1.8 ([00ab9c1](https://github.com/StyxWorks/hermes/commit/00ab9c138de9aa895fdc8a289006f7714580dbc5))
+* **deps:** update dependency zensical to v0.1.8 ([#218](https://github.com/StyxWorks/hermes/issues/218)) ([ec94451](https://github.com/StyxWorks/hermes/commit/ec94451ccaba676bd677ab15560163cf201bc579))
+
 ## [0.9.0](https://github.com/StyxWorks/hermes/compare/v0.8.0...v0.9.0) (2026-12-24)
 
 
