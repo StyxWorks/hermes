@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -155,5 +156,31 @@ func TestClientSendPropagatesWrapperError(t *testing.T) {
 	err := client.Send(context.Background(), notify.Message{Body: "hello"})
 	if err == nil || !strings.Contains(err.Error(), "failed to send webhook") {
 		t.Fatalf("expected wrapped send error, got: %v", err)
+	}
+}
+
+// Settings that can never work, or would change the request path, are refused
+// before anything is sent.
+func TestClientSendRejectsUnusableSettings(t *testing.T) {
+	for name, tt := range map[string]struct {
+		cfg Config
+		key string
+	}{
+		"empty token":      {Config{ChatID: "1"}, "bot_token"},
+		"token with slash": {Config{BotToken: "1:a/../b", ChatID: "1"}, "bot_token"},
+		"token with query": {Config{BotToken: "1:a?b", ChatID: "1"}, "bot_token"},
+		"empty chat ID":    {Config{BotToken: "1:a"}, "chat_id"},
+		"base URL scheme":  {Config{BotToken: "1:a", ChatID: "1", BaseURL: "ftp://telegram.test.invalid"}, "base_url"},
+		"base URL query":   {Config{BotToken: "1:a", ChatID: "1", BaseURL: "https://telegram.test.invalid?a"}, "base_url"},
+	} {
+		rt := &capturingRoundTripper{}
+		err := New(tt.cfg, newTestWrapper(rt)).Send(context.Background(), notify.Message{Body: "hello"})
+		var settingErr *notify.SettingError
+		if !errors.As(err, &settingErr) || settingErr.Provider != "telegram" || settingErr.Key != tt.key {
+			t.Errorf("%s: got %v, want a *notify.SettingError for %s", name, err, tt.key)
+		}
+		if rt.lastRequest != nil {
+			t.Errorf("%s: a request was sent", name)
+		}
 	}
 }

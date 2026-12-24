@@ -181,7 +181,7 @@ sender, err := notify.New("matrix", map[string]any{
   checking that the room is encrypted.
 - Retries within one `Send` reuse the ciphertext and transaction ID.
 
-In the registry, `encrypt` and `encryptor` are strict, unlike the other keys: `encrypt` must be a
+In the registry, `encrypt` and `encryptor` are strict, `nil` included: `encrypt` must be a
 `bool` (`"true"` and `nil` are errors), an `encryptor` key that is present must hold a non-nil
 `matrix.Encryptor`, even with encryption off, and `encrypt: true` without one is an error.
 
@@ -243,6 +243,18 @@ Set it as `Config.Encryptor` (or `"encryptor"`) as above, for example
 - Honor `ctx`: `Send` waits for `Encrypt` to return.
 - Keep secrets, including `AccessToken`, out of errors and logs. Errors from the client above can
   quote URLs.
+
+## Build-time errors
+
+`notify.New` returns a `*notify.SettingError` naming the key, and `Send` returns it for the same
+values on a client from the typed constructor. Wrong Go types are checked by `notify.New` only.
+
+- `base_url`: missing, not an `http` or `https` URL with a host, or with userinfo, a query or a
+  fragment. The old `homeserver_url` key is reported under `base_url`.
+- `room_id`: missing, not starting with `!`, or over 255 bytes.
+- `access_token`: missing.
+- `msg_type`: not `m.text` or `m.notice` (case-sensitive).
+- `encrypt`, `encryptor`: see [What `Send` does with `Encrypt` set](#what-send-does-with-encrypt-set).
 
 ## Notes / caveats
 

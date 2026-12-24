@@ -15,14 +15,14 @@ does no I/O) and calls `Send` on each.
 | `VAPIDPublicKey` | Yes | The application server's VAPID public key: an uncompressed P-256 point (65 bytes), base64url (no padding) encoded. Same value given to the browser as `PushManager.subscribe({applicationServerKey: ...})`. Shared across every subscriber. |
 | `VAPIDPrivateKey` | Yes | The application server's VAPID private key: a 32-byte P-256 scalar, base64url (no padding) encoded. Never transmitted — `Send` signs a JWT with it locally. Shared across every subscriber. |
 | `VAPIDSubject` | Yes | A `"mailto:"` or `"https:"` URI identifying the application operator (RFC 8292 `sub` claim). Some push services reject an empty/malformed `sub`. Shared across every subscriber. |
-| `Endpoint` | Yes | The subscription's push service URL, from `PushSubscription.endpoint`. Per-subscriber. |
+| `Endpoint` | Yes | The subscription's push service URL, from `PushSubscription.endpoint`: `http` or `https`. Per-subscriber. |
 | `P256dh` | Yes | The subscriber's P-256 Diffie-Hellman public key, from `PushSubscription.getKey('p256dh')`, base64url encoded. Per-subscriber. |
 | `Auth` | Yes | The subscriber's 16-byte authentication secret, from `PushSubscription.getKey('auth')`, base64url encoded. Per-subscriber. |
-| `TTL` | No | Seconds the push service should retain the message if the subscriber is offline, sent as the `TTL` header. `0` uses `DefaultTTL` (four weeks). |
+| `TTL` | No | Seconds the push service should retain the message if the subscriber is offline, sent as the `TTL` header. `0` uses `DefaultTTL` (four weeks); it must not be negative. |
 | `Urgency` | No | RFC 8030 `Urgency` header: one of `"very-low"`, `"low"`, `"normal"`, `"high"`. Empty omits the header. `Send` rejects any other value. |
 | `Topic` | No | RFC 8030 `Topic` header: up to 32 URL-and-filename-safe base64 characters. When set, a pending undelivered message with the same `Topic` is replaced rather than queued alongside it. |
-| `Template` | No | JSON payload shape: `"minimal"` (default), `"detailed"`, or `"custom"` (uses `CustomTemplate`). This is the plaintext that gets RFC 8291-encrypted; the receiving service worker's `push` handler is responsible for `JSON.parse`-ing it. |
-| `CustomTemplate` | No | A Go `text/template` string used when `Template` is `"custom"`. |
+| `Template` | No | JSON payload shape: `"minimal"`, `"detailed"` or `"custom"`. Unset, `"custom"` or any other value uses `CustomTemplate` if it is not empty, and otherwise the minimal payload. This is the plaintext that gets RFC 8291-encrypted; the receiving service worker's `push` handler is responsible for `JSON.parse`-ing it. |
+| `CustomTemplate` | No | A Go `text/template` string used when `Template` is not `"minimal"` or `"detailed"`. |
 
 ## Usage
 
@@ -80,13 +80,30 @@ sender, err := notify.New("webpush", map[string]any{
 })
 ```
 
+## Build-time errors
+
+`notify.New` returns a `*notify.SettingError` naming the key, and `Send` returns it for the same
+values on a client from the typed constructor. Wrong Go types are checked by `notify.New` only.
+
+- `vapid_public_key`, `vapid_private_key`: missing, badly encoded, or not a matching pair (reported
+  as `vapid_private_key`).
+- `vapid_subject`: missing, or not starting with `mailto:` or `https://`.
+- `endpoint`: missing, or not an `http` or `https` URL with a host.
+- `p256dh`, `auth`: missing, not unpadded base64url, or the wrong length.
+- `ttl`: negative, fractional, outside the range of `int`, or a Go type other than `int`, `int64` or
+  `float64` (an `int32` or `uint` is an error).
+- `urgency`, `topic`: not a value described above.
+
+The messages for `endpoint`, `p256dh` and `auth` read like the send-time ones
+(`webpush: encrypt payload: ...`, `webpush: build VAPID header: ...`).
+
 ## Notes / caveats
 
 - `VAPIDPrivateKey` never leaves the process and is never logged by this package — but it is a
   credential like any other; don't log it yourself either.
 - `Send` encrypts the rendered payload with the `aes128gcm` content encoding (RFC 8291). It must be
   valid JSON, but no particular fields are required: the shape is up to your service worker.
-- `New`/`Send` verify that `VAPIDPublicKey`/`VAPIDPrivateKey` are a matching pair before dispatching
+- `notify.New` and `Send` verify that `VAPIDPublicKey`/`VAPIDPrivateKey` are a matching pair before dispatching
   anything, catching a copy-pasted mismatched keypair locally instead of deferring it to an opaque
   remote 401/403 from the push service.
 - `Endpoint` is sent as the dispatch destination as-is; its path commonly embeds a

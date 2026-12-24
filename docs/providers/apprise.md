@@ -17,8 +17,8 @@ Apprise server; this package only talks to its `/notify` (or `/notify/{key}`) HT
 | `NotifyType` | No | Default Apprise `"type"`: `"info"` (default), `"success"`, `"warning"`, or `"failure"` (case-insensitive). A `type` key produced by the template wins. |
 | `Format` | No | Default Apprise content format: `"text"`, `"markdown"`, `"html"`, or `""` (case-insensitive; empty omits the field). A `format` key produced by the template wins. |
 | `BasicAuthUser` / `BasicAuthPassword` | No | HTTP Basic Auth credentials for an Apprise server with `APPRISE_AUTH_REQUIRED=yes`. Sent whenever either is non-empty. |
-| `Template` | No | JSON payload shape: `"minimal"` (default), `"detailed"`, or `"custom"` (uses `CustomTemplate`). `"minimal"` and `"detailed"` render identically here — Apprise's JSON schema has no field equivalent to `notify.Message.Data`. |
-| `CustomTemplate` | No | A Go `text/template` string used when `Template` is `"custom"`; must render a JSON object containing `body`. Allowed top-level keys are `body`, `title`, `type`, `format`, `tag` and `template`; any other key makes `Send` fail without a request, so `urls` and attachments cannot be set from a template. A non-empty `Tag` overrides a template `tag`; when `Tag` is empty, the template author chooses the audience. |
+| `Template` | No | JSON payload shape: `"minimal"`, `"detailed"` or `"custom"`. Unset, `"custom"` or any other value uses `CustomTemplate` if it is not empty, and otherwise the minimal payload. `"minimal"` and `"detailed"` render identically here — Apprise's JSON schema has no field equivalent to `notify.Message.Data`. |
+| `CustomTemplate` | No | A Go `text/template` string used when `Template` is not `"minimal"` or `"detailed"`; must render a JSON object containing `body`. Allowed top-level keys are `body`, `title`, `type`, `format`, `tag` and `template`; any other key makes `Send` fail without a request, so `urls` and attachments cannot be set from a template. A non-empty `Tag` overrides a template `tag`; when `Tag` is empty, the template author chooses the audience. |
 
 ## Usage
 
@@ -58,6 +58,17 @@ sender, err := notify.New("apprise", map[string]any{
 	"urls":      []string{"discord://webhook_id/webhook_token"},
 })
 ```
+
+## Build-time errors
+
+`notify.New` returns a `*notify.SettingError` naming the key, and `Send` returns it for the same
+values on a client from the typed constructor. Wrong Go types are checked by `notify.New` only.
+
+- `base_url`: missing, not an `http` or `https` URL with a host, or with userinfo, a query or a
+  fragment.
+- `config_key`: both or neither of `config_key` and `urls` set, or a malformed key.
+- `urls`: a blank entry.
+- `notify_type`, `format`: an unknown value.
 
 ## Notes / caveats
 

@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	notify "github.com/styxworks/hermes"
+	"github.com/styxworks/hermes/providers/internal/regconfig"
 	render "github.com/styxworks/hermes/providers/internal/render"
 	"github.com/styxworks/hermes/providers/internal/secretparts"
 	"github.com/styxworks/hermes/transport"
@@ -31,21 +32,23 @@ type Config struct {
 	// URL is the ntfy topic URL, e.g. https://ntfy.sh/my-topic: its last path
 	// segment is the topic. If the template sets "topic" instead, URL is the
 	// server root or a sub-path ending in "/". Without that slash the last
-	// segment of a sub-path is read as the topic.
+	// segment of a sub-path is read as the topic. It must be an http or https
+	// URL with a host name. Required.
 	URL string
 
 	// Token is an optional ntfy access token, sent as an
 	// "Authorization: Bearer <token>" header when non-empty.
 	Token string
 
-	// Template selects the JSON payload shape: "minimal" (default),
-	// "detailed", or "custom" (uses CustomTemplate). "detailed" sends the
-	// same fields as "minimal", so Message.Data is not shown; a custom
-	// template can put a value into "message".
+	// Template selects the JSON payload shape: "minimal", "detailed" or
+	// "custom". "custom", unset or any other value uses CustomTemplate if it
+	// is not empty, and otherwise the minimal payload. "detailed"
+	// sends the same fields as "minimal", so Message.Data is not shown; a
+	// custom template can put a value into "message".
 	Template string
 
 	// CustomTemplate is a user-supplied Go text/template string, used when
-	// Template is "custom". It must render a JSON object with a "message"
+	// Template is not "minimal" or "detailed". It must render a JSON object with a "message"
 	// that is a string (or null). Besides that, only "topic" (used when URL
 	// names none), "title", "priority" (1 to 5), "tags" (a list of strings),
 	// "click", "icon" (an http:// or https:// URL) and "markdown" are sent;
@@ -70,6 +73,29 @@ func New(cfg Config, w *transport.Wrapper) *Client {
 	return &Client{cfg: cfg, wrapper: w}
 }
 
+// template returns the template in effect.
+func (c Config) template() string {
+	return render.SelectTemplate(c.Template, c.CustomTemplate, render.MinimalTemplate, render.DetailedTemplate)
+}
+
+// validate checks the settings, offline. The factory and Send both call it.
+func (c Config) validate() error {
+	invalid := func(err error) error { return regconfig.Invalid("ntfy", "url", err) }
+	rawURL := strings.TrimSpace(c.URL)
+	if rawURL == "" {
+		return invalid(errors.New("ntfy topic URL is not configured"))
+	}
+	_, topic, err := splitTopicURL(rawURL)
+	if err != nil {
+		return invalid(err)
+	}
+	// The built-in templates set no topic, so the URL has to.
+	if t := c.template(); topic == "" && (t == render.MinimalTemplate || t == render.DetailedTemplate) {
+		return invalid(errNoTopic)
+	}
+	return nil
+}
+
 // Send renders msg using the configured template and publishes it to the ntfy
 // topic via the shared transport.Wrapper.
 //
@@ -85,19 +111,14 @@ func New(cfg Config, w *transport.Wrapper) *Client {
 // (a non-empty template parameter), so is every other parameter whose value
 // contains "{{". The rest are kept as written.
 func (c *Client) Send(ctx context.Context, msg notify.Message) error {
-	rawURL := strings.TrimSpace(c.cfg.URL)
-	if rawURL == "" {
-		return fmt.Errorf("ntfy topic URL is not configured")
-	}
-
-	server, topic, err := splitTopicURL(rawURL)
-	if err != nil {
+	if err := c.cfg.validate(); err != nil {
 		return err
 	}
+	rawURL := strings.TrimSpace(c.cfg.URL)
+	server, topic, _ := splitTopicURL(rawURL) // validate has checked it
 	server.RawQuery = dropIgnoredParams(server.RawQuery)
 
-	tmplStr := render.SelectTemplate(c.cfg.Template, c.cfg.CustomTemplate, render.MinimalTemplate, render.DetailedTemplate)
-	rendered, err := render.Render(tmplStr, render.TemplateData(msg))
+	rendered, err := render.Render(c.cfg.template(), render.TemplateData(msg))
 	if err != nil {
 		return err
 	}
@@ -111,7 +132,7 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 	case topic != "":
 		payload.Topic = topic
 	case payload.Topic == "":
-		return fmt.Errorf("ntfy topic URL has no topic")
+		return regconfig.Invalid("ntfy", "url", errNoTopic)
 	case !topicPattern.MatchString(payload.Topic):
 		return errInvalidTopic
 	}
@@ -161,6 +182,7 @@ var (
 
 	errInvalidTopic = errors.New("ntfy topic is invalid")
 	errInvalidURL   = errors.New("ntfy topic URL is invalid")
+	errNoTopic      = errors.New("ntfy topic URL has no topic")
 )
 
 // splitTopicURL splits a configured URL into the server URL to publish JSON to
@@ -169,9 +191,12 @@ var (
 // never quote raw.
 func splitTopicURL(raw string) (server *url.URL, topic string, err error) {
 	server, err = url.Parse(raw)
-	if err != nil || server.Scheme == "" || server.Host == "" {
+	if err != nil || server.Scheme == "" || server.Hostname() == "" {
 		// The parse error quotes the URL, so it is not wrapped.
 		return nil, "", errInvalidURL
+	}
+	if !regconfig.IsHTTP(server) {
+		return nil, "", errors.New("ntfy topic URL must use http or https")
 	}
 
 	escaped := server.EscapedPath()

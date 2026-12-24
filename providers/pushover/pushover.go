@@ -4,11 +4,12 @@ package pushover
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	neturl "net/url"
 	"strings"
 
 	notify "github.com/styxworks/hermes"
+	"github.com/styxworks/hermes/providers/internal/regconfig"
 	render "github.com/styxworks/hermes/providers/internal/render"
 	"github.com/styxworks/hermes/transport"
 )
@@ -26,16 +27,18 @@ type Config struct {
 	APIToken string
 
 	// BaseURL overrides Pushover's API base (default
-	// https://api.pushover.net). Intended for tests; production callers
-	// should leave this empty.
+	// https://api.pushover.net): an http or https URL without userinfo, a
+	// query or a fragment. Intended for tests; production callers should
+	// leave this empty.
 	BaseURL string
 
-	// Template selects the JSON payload shape: "minimal" (default),
-	// "detailed", or "custom" (uses CustomTemplate).
+	// Template selects the JSON payload shape: "minimal", "detailed" or
+	// "custom". "custom", unset or any other value uses CustomTemplate if it
+	// is not empty, and otherwise the minimal payload.
 	Template string
 
 	// CustomTemplate is a user-supplied Go text/template string, used when
-	// Template is "custom".
+	// Template is not "minimal" or "detailed".
 	CustomTemplate string
 }
 
@@ -55,30 +58,40 @@ func New(cfg Config, w *transport.Wrapper) *Client {
 
 // dispatchURL builds the Pushover messages endpoint URL from the
 // configured (or default) base URL.
-func (c *Client) dispatchURL() (string, error) {
+func (c *Client) dispatchURL() string {
 	base := strings.TrimSpace(c.cfg.BaseURL)
 	if base == "" {
 		base = defaultBaseURL
 	}
-	dispatchURL := base + "/1/messages.json"
-	if _, err := neturl.Parse(dispatchURL); err != nil {
-		return "", fmt.Errorf("pushover dispatch URL validation failed: invalid hostname")
+	return base + "/1/messages.json"
+}
+
+// validate checks the settings, offline. The factory and Send both call it.
+func (c Config) validate() error {
+	invalid := func(key string, err error) error {
+		return regconfig.Invalid("pushover", key, err)
 	}
-	return dispatchURL, nil
+	if strings.TrimSpace(c.APIToken) == "" {
+		return invalid("api_token", errors.New("pushover API token is not configured"))
+	}
+	if strings.TrimSpace(c.UserKey) == "" {
+		return invalid("user_key", errors.New("pushover user key is not configured"))
+	}
+	if err := regconfig.CheckAPIBaseURL("pushover", c.BaseURL); err != nil {
+		return invalid("base_url", err)
+	}
+	return nil
 }
 
 // Send renders msg using the configured template, validates and augments
 // the payload with Pushover's required token/user fields, and dispatches
 // it via the shared transport.Wrapper.
 func (c *Client) Send(ctx context.Context, msg notify.Message) error {
+	if err := c.cfg.validate(); err != nil {
+		return err
+	}
 	apiToken := strings.TrimSpace(c.cfg.APIToken)
-	if apiToken == "" {
-		return fmt.Errorf("pushover API token is not configured")
-	}
 	userKey := strings.TrimSpace(c.cfg.UserKey)
-	if userKey == "" {
-		return fmt.Errorf("pushover user key is not configured")
-	}
 
 	tmplStr := render.SelectTemplate(c.cfg.Template, c.cfg.CustomTemplate, render.MinimalTemplate, render.DetailedTemplate)
 	rendered, err := render.Render(tmplStr, render.TemplateData(msg))
@@ -100,11 +113,6 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 		}
 	}
 
-	dispatchURL, err := c.dispatchURL()
-	if err != nil {
-		return err
-	}
-
 	payload["token"] = apiToken
 	payload["user"] = userKey
 
@@ -114,7 +122,7 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 	}
 
 	if _, err := c.wrapper.Send(ctx, transport.Request{
-		URL: dispatchURL,
+		URL: c.dispatchURL(),
 		Headers: map[string]string{
 			"Content-Type": "application/json",
 			"User-Agent":   render.DefaultUserAgent,

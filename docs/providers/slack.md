@@ -10,8 +10,8 @@ JSON payload to Slack's expected shape (`text`/`blocks`).
 | Field | Required | Description |
 |---|---|---|
 | `WebhookURL` | Yes | The Slack Incoming Webhook URL. `Send` rejects any URL that doesn't match `https://hooks.slack.com/services/T.../B.../xxx`. |
-| `Template` | No | JSON payload shape: `"minimal"` (default), `"detailed"`, or `"custom"` (uses `CustomTemplate`). |
-| `CustomTemplate` | No | A Go `text/template` string used when `Template` is `"custom"`; must render a JSON object containing `text` or `blocks` (or a generic `message` field, which `Send` maps to `text`; see [Title and message](#title-and-message)). |
+| `Template` | No | JSON payload shape: `"minimal"`, `"detailed"` or `"custom"`. Unset, `"custom"` or any other value uses `CustomTemplate` if it is not empty, and otherwise the minimal payload. |
+| `CustomTemplate` | No | A Go `text/template` string used when `Template` is not `"minimal"` or `"detailed"`; must render a JSON object containing `text` or `blocks` (or a generic `message` field, which `Send` maps to `text`; see [Title and message](#title-and-message)). |
 
 ## Usage
 
@@ -21,7 +21,7 @@ Typed constructor:
 wrapper := transport.NewWrapper(transport.WithAllowHTTP(false))
 
 sender := slack.New(slack.Config{
-	WebhookURL: "https://hooks.slack.com/services/T.../B.../xxx", // load the real value from your secret store
+	WebhookURL: "https://hooks.slack.com/services/T-EXAMPLE/B-EXAMPLE/not-a-real-secret", // load the real value from your secret store
 }, wrapper)
 
 err := sender.Send(ctx, notify.Message{
@@ -35,7 +35,7 @@ Registry form:
 ```go
 sender, err := notify.New("slack", map[string]any{
 	"transport":   wrapper,
-	"webhook_url": "https://hooks.slack.com/services/T.../B.../xxx", // load the real value from your secret store
+	"webhook_url": "https://hooks.slack.com/services/T-EXAMPLE/B-EXAMPLE/not-a-real-secret", // load the real value from your secret store
 })
 ```
 
@@ -47,6 +47,13 @@ cut: Slack shortens long text itself.
 
 **Upgrading:** earlier releases sent `message` alone. This also changes a custom template that
 outputs `title` and `message`: output `text` yourself to control the text.
+
+## Build-time errors
+
+`notify.New` returns a `*notify.SettingError` naming the key, and `Send` returns it for the same
+values on a client from the typed constructor. Wrong Go types are checked by `notify.New` only.
+
+- `webhook_url`: missing, or not of the form `https://hooks.slack.com/services/T.../B.../xxx`.
 
 ## Notes / caveats
 

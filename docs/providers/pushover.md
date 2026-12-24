@@ -9,8 +9,8 @@
 | `UserKey` | Yes | The Pushover user (or group) key identifying the recipient. |
 | `APIToken` | Yes | The Pushover application API token. |
 | `BaseURL` | No | Overrides Pushover's API base (default `https://api.pushover.net`). Intended for tests; leave empty in production. |
-| `Template` | No | JSON payload shape: `"minimal"` (default), `"detailed"`, or `"custom"` (uses `CustomTemplate`). |
-| `CustomTemplate` | No | A Go `text/template` string used when `Template` is `"custom"`; must render a JSON object containing a `message` field. |
+| `Template` | No | JSON payload shape: `"minimal"`, `"detailed"` or `"custom"`. Unset, `"custom"` or any other value uses `CustomTemplate` if it is not empty, and otherwise the minimal payload. |
+| `CustomTemplate` | No | A Go `text/template` string used when `Template` is not `"minimal"` or `"detailed"`; must render a JSON object containing a `message` field. |
 
 ## Usage
 
@@ -39,6 +39,14 @@ sender, err := notify.New("pushover", map[string]any{
 	"api_token": os.Getenv("PUSHOVER_API_TOKEN"),
 })
 ```
+
+## Build-time errors
+
+`notify.New` returns a `*notify.SettingError` naming the key, and `Send` returns it for the same
+values on a client from the typed constructor. Wrong Go types are checked by `notify.New` only.
+
+- `user_key`, `api_token`: missing.
+- `base_url`: not an `http` or `https` URL with a host, or with userinfo, a query or a fragment.
 
 ## Notes / caveats
 

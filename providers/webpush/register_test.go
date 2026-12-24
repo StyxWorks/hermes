@@ -9,18 +9,20 @@ import (
 
 func TestRegister_NewReturnsWorkingSender(t *testing.T) {
 	w := transport.NewWrapper()
+	want := validConfig(t)
+	want.TTL, want.Urgency, want.Topic = 3600, "high", "my-topic"
 
 	sender, err := notify.New("webpush", map[string]any{
 		"transport":         w,
-		"vapid_public_key":  "pub-key",
-		"vapid_private_key": "priv-key",
-		"vapid_subject":     "mailto:ops@example.com",
-		"endpoint":          "https://push.example.net/subscription/abc123",
-		"p256dh":            "p256dh-value",
-		"auth":              "auth-value",
-		"ttl":               3600,
-		"urgency":           "high",
-		"topic":             "my-topic",
+		"vapid_public_key":  want.VAPIDPublicKey,
+		"vapid_private_key": want.VAPIDPrivateKey,
+		"vapid_subject":     want.VAPIDSubject,
+		"endpoint":          want.Endpoint,
+		"p256dh":            want.P256dh,
+		"auth":              want.Auth,
+		"ttl":               want.TTL,
+		"urgency":           want.Urgency,
+		"topic":             want.Topic,
 	})
 	if err != nil {
 		t.Fatalf("notify.New(\"webpush\", ...) returned error: %v", err)
@@ -30,17 +32,6 @@ func TestRegister_NewReturnsWorkingSender(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected *webpush.Client, got %T", sender)
 	}
-	want := Config{
-		VAPIDPublicKey:  "pub-key",
-		VAPIDPrivateKey: "priv-key",
-		VAPIDSubject:    "mailto:ops@example.com",
-		Endpoint:        "https://push.example.net/subscription/abc123",
-		P256dh:          "p256dh-value",
-		Auth:            "auth-value",
-		TTL:             3600,
-		Urgency:         "high",
-		Topic:           "my-topic",
-	}
 	if client.cfg != want {
 		t.Errorf("expected config to be threaded through, got %#v, want %#v", client.cfg, want)
 	}
@@ -49,14 +40,16 @@ func TestRegister_NewReturnsWorkingSender(t *testing.T) {
 func TestRegister_TTLAcceptsFloat64FromJSONStyleDecode(t *testing.T) {
 	w := transport.NewWrapper()
 
+	cfg := validConfig(t)
+
 	sender, err := notify.New("webpush", map[string]any{
 		"transport":         w,
-		"vapid_public_key":  "pub-key",
-		"vapid_private_key": "priv-key",
-		"vapid_subject":     "mailto:ops@example.com",
-		"endpoint":          "https://push.example.net/subscription/abc123",
-		"p256dh":            "p256dh-value",
-		"auth":              "auth-value",
+		"vapid_public_key":  cfg.VAPIDPublicKey,
+		"vapid_private_key": cfg.VAPIDPrivateKey,
+		"vapid_subject":     cfg.VAPIDSubject,
+		"endpoint":          cfg.Endpoint,
+		"p256dh":            cfg.P256dh,
+		"auth":              cfg.Auth,
 		"ttl":               float64(7200),
 	})
 	if err != nil {

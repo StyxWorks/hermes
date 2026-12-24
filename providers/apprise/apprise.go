@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -17,6 +18,7 @@ import (
 	"strings"
 
 	notify "github.com/styxworks/hermes"
+	"github.com/styxworks/hermes/providers/internal/regconfig"
 	render "github.com/styxworks/hermes/providers/internal/render"
 	"github.com/styxworks/hermes/providers/internal/secretparts"
 	"github.com/styxworks/hermes/transport"
@@ -60,8 +62,8 @@ type Config struct {
 	// BaseURL is the root of the Apprise API server, e.g.
 	// "http://apprise.internal:8000". Required: Apprise API has no
 	// documented public/hosted instance, so unlike providers/ntfy or
-	// providers/pinglet there is no default host. Userinfo, query and
-	// fragment are rejected. The resulting URL is still validated by the
+	// providers/pinglet there is no default host. It must be an http or https
+	// URL with a host name; userinfo, query and fragment are rejected. The resulting URL is still validated by the
 	// Wrapper's URLValidator — a private-network/plain-HTTP BaseURL (the
 	// common case for a self-hosted Apprise server) requires the same
 	// WithAllowHTTP(true)/WithURLValidator override documented for
@@ -149,8 +151,9 @@ type Config struct {
 	BasicAuthUser     string
 	BasicAuthPassword string
 
-	// Template selects the JSON payload shape: "minimal" (default),
-	// "detailed", or "custom" (uses CustomTemplate). NOTE: this is
+	// Template selects the JSON payload shape: "minimal", "detailed" or
+	// "custom". "custom", unset or any other value uses CustomTemplate if it
+	// is not empty, and otherwise the minimal payload. NOTE: this is
 	// Hermes's own Go text/template selection for building the outgoing
 	// JSON request — it has nothing to do with Apprise's own "template"
 	// JSON field (server-side ${NAME} substitution into a saved
@@ -162,7 +165,7 @@ type Config struct {
 	Template string
 
 	// CustomTemplate is a user-supplied Go text/template string, used when
-	// Template is "custom". It must render a JSON object containing
+	// Template is not "minimal" or "detailed". It must render a JSON object containing
 	// "body". The only allowed top-level keys are "body", "title", "type",
 	// "format", "tag" and "template" (Apprise's own field, see Template's
 	// doc comment); any other key makes Send fail without a request. In
@@ -188,47 +191,61 @@ func New(cfg Config, w *transport.Wrapper) *Client {
 	return &Client{cfg: cfg, wrapper: w}
 }
 
+// validate checks the settings, offline. The factory and Send both call it.
+func (c Config) validate() error {
+	invalid := func(key string, err error) error {
+		return regconfig.Invalid("apprise", key, err)
+	}
+	if _, err := resolveBaseURL(c.BaseURL); err != nil {
+		return invalid("base_url", err)
+	}
+
+	// An error about both config_key and urls names config_key.
+	key := strings.TrimSpace(c.ConfigKey)
+	switch {
+	case key != "" && !configKeyPattern.MatchString(key):
+		return invalid("config_key",
+			errors.New("apprise config key must be 1-128 characters of letters, digits, '_' or '-'"))
+	case key != "" && len(c.URLs) > 0:
+		return invalid("config_key", errors.New("apprise: URLs must not be set when ConfigKey is set (stateful mode)"))
+	case key == "" && len(c.URLs) == 0:
+		return invalid("config_key",
+			errors.New("apprise: URLs must be non-empty when ConfigKey is not set (stateless mode)"))
+	}
+	if slices.ContainsFunc(c.URLs, func(u string) bool { return strings.TrimSpace(u) == "" }) {
+		return invalid("urls", errors.New("apprise: URLs must not contain an empty value"))
+	}
+
+	if _, err := normalizeEnum("type", c.NotifyType, validNotifyTypes); err != nil {
+		return invalid("notify_type", err)
+	}
+	if _, err := normalizeEnum("format", c.Format, validFormats); err != nil {
+		return invalid("format", err)
+	}
+	return nil
+}
+
 // Send renders msg using the configured template and POSTs it to the
 // Apprise server's /notify or /notify/{key} endpoint via the shared
 // transport.Wrapper. The response body is discarded.
 func (c *Client) Send(ctx context.Context, msg notify.Message) error {
-	base, err := resolveBaseURL(c.cfg.BaseURL)
-	if err != nil {
+	if err := c.cfg.validate(); err != nil {
 		return err
 	}
+	// validate has checked what these can reject.
+	base, _ := resolveBaseURL(c.cfg.BaseURL)
+	notifyType, _ := normalizeEnum("type", c.cfg.NotifyType, validNotifyTypes)
+	format, _ := normalizeEnum("format", c.cfg.Format, validFormats)
 
 	key := strings.TrimSpace(c.cfg.ConfigKey)
 	stateful := key != ""
 
 	var urls []string
-	if stateful {
-		if !configKeyPattern.MatchString(key) {
-			return fmt.Errorf("apprise config key must be 1-128 characters of letters, digits, '_' or '-'")
-		}
-		if len(c.cfg.URLs) > 0 {
-			return fmt.Errorf("apprise: URLs must not be set when ConfigKey is set (stateful mode)")
-		}
-	} else {
-		if len(c.cfg.URLs) == 0 {
-			return fmt.Errorf("apprise: URLs must be non-empty when ConfigKey is not set (stateless mode)")
-		}
+	if !stateful {
 		urls = make([]string, len(c.cfg.URLs))
 		for i, u := range c.cfg.URLs {
-			trimmed := strings.TrimSpace(u)
-			if trimmed == "" {
-				return fmt.Errorf("apprise: URLs must not contain an empty value")
-			}
-			urls[i] = trimmed
+			urls[i] = strings.TrimSpace(u)
 		}
-	}
-
-	notifyType, err := normalizeEnum("type", c.cfg.NotifyType, validNotifyTypes)
-	if err != nil {
-		return err
-	}
-	format, err := normalizeEnum("format", c.cfg.Format, validFormats)
-	if err != nil {
-		return err
 	}
 
 	target := base + "/notify"
@@ -322,8 +339,11 @@ func resolveBaseURL(raw string) (string, error) {
 		return "", fmt.Errorf("apprise base URL is not configured")
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Hostname() == "" {
 		return "", fmt.Errorf("apprise base URL is invalid")
+	}
+	if !regconfig.IsHTTP(u) {
+		return "", fmt.Errorf("apprise base URL must use http or https")
 	}
 	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") {
 		return "", fmt.Errorf("apprise base URL must not contain userinfo, a query or a fragment")

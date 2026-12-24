@@ -4,11 +4,13 @@ package telegram
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	neturl "net/url"
+	"regexp"
 	"strings"
 
 	notify "github.com/styxworks/hermes"
+	"github.com/styxworks/hermes/providers/internal/regconfig"
 	render "github.com/styxworks/hermes/providers/internal/render"
 	"github.com/styxworks/hermes/transport"
 )
@@ -24,24 +26,27 @@ const maxTextUnits = 4096
 type Config struct {
 	// BotToken is the Telegram bot token, embedded directly in the
 	// dispatch URL path per the Telegram Bot API's own convention (not
-	// sent as a header).
+	// sent as a header). Surrounding space is removed; the rest may hold
+	// only letters, digits, "_", "-" and ":". Required.
 	BotToken string
 
 	// ChatID is the destination chat ID, sent as the payload's "chat_id"
-	// field.
+	// field. Required.
 	ChatID string
 
 	// BaseURL overrides the Telegram Bot API base (default
-	// https://api.telegram.org). Intended for tests; production callers
-	// should leave this empty.
+	// https://api.telegram.org): an http or https URL without userinfo, a
+	// query or a fragment. Intended for tests; production callers should
+	// leave this empty.
 	BaseURL string
 
-	// Template selects the JSON payload shape: "minimal" (default),
-	// "detailed", or "custom" (uses CustomTemplate).
+	// Template selects the JSON payload shape: "minimal", "detailed" or
+	// "custom". "custom", unset or any other value uses CustomTemplate if it
+	// is not empty, and otherwise the minimal payload.
 	Template string
 
 	// CustomTemplate is a user-supplied Go text/template string, used when
-	// Template is "custom".
+	// Template is not "minimal" or "detailed".
 	CustomTemplate string
 }
 
@@ -59,18 +64,39 @@ func New(cfg Config, w *transport.Wrapper) *Client {
 	return &Client{cfg: cfg, wrapper: w}
 }
 
+// botTokenPattern admits nothing that could change the URL path.
+var botTokenPattern = regexp.MustCompile(`^[A-Za-z0-9_:-]+$`)
+
 // dispatchURL builds the Telegram sendMessage endpoint URL for the
 // configured bot token and (optionally overridden) API base.
-func (c *Client) dispatchURL() (string, error) {
+func (c *Client) dispatchURL() string {
 	base := strings.TrimSpace(c.cfg.BaseURL)
 	if base == "" {
 		base = defaultBaseURL
 	}
-	dispatchURL := base + "/bot" + c.cfg.BotToken + "/sendMessage"
-	if _, err := neturl.Parse(dispatchURL); err != nil {
-		return "", fmt.Errorf("telegram dispatch URL validation failed: invalid hostname")
+	return base + "/bot" + strings.TrimSpace(c.cfg.BotToken) + "/sendMessage"
+}
+
+// validate checks the settings, offline. The factory and Send both call it.
+func (c Config) validate() error {
+	invalid := func(key string, err error) error {
+		return regconfig.Invalid("telegram", key, err)
 	}
-	return dispatchURL, nil
+	token := strings.TrimSpace(c.BotToken)
+	if token == "" {
+		return invalid("bot_token", errors.New("telegram bot token is not configured"))
+	}
+	if !botTokenPattern.MatchString(token) {
+		return invalid("bot_token",
+			errors.New("telegram bot token may contain only letters, digits, '_', '-' and ':'"))
+	}
+	if strings.TrimSpace(c.ChatID) == "" {
+		return invalid("chat_id", errors.New("telegram chat ID is not configured"))
+	}
+	if err := regconfig.CheckAPIBaseURL("telegram", c.BaseURL); err != nil {
+		return invalid("base_url", err)
+	}
+	return nil
 }
 
 // Send renders msg using the configured template, normalizes the payload
@@ -85,6 +111,10 @@ func (c *Client) dispatchURL() (string, error) {
 // "message" alone, as a title or a cut could break its markup or shift its
 // offsets.
 func (c *Client) Send(ctx context.Context, msg notify.Message) error {
+	if err := c.cfg.validate(); err != nil {
+		return err
+	}
+
 	tmplStr := render.SelectTemplate(c.cfg.Template, c.cfg.CustomTemplate, render.MinimalTemplate, render.DetailedTemplate)
 	rendered, err := render.Render(tmplStr, render.TemplateData(msg))
 	if err != nil {
@@ -111,11 +141,6 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 		payload["text"] = messageValue
 	}
 
-	dispatchURL, err := c.dispatchURL()
-	if err != nil {
-		return err
-	}
-
 	payload["chat_id"] = c.cfg.ChatID
 
 	body, err := json.Marshal(payload)
@@ -128,7 +153,7 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 	_, key, _ := strings.Cut(token, ":")
 
 	if _, err := c.wrapper.Send(ctx, transport.Request{
-		URL: dispatchURL,
+		URL: c.dispatchURL(),
 		Headers: map[string]string{
 			"Content-Type": "application/json",
 			"User-Agent":   render.DefaultUserAgent,

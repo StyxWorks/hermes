@@ -1,60 +1,59 @@
 package apprise
 
 import (
+	"reflect"
 	"testing"
 
 	notify "github.com/styxworks/hermes"
 	"github.com/styxworks/hermes/transport"
 )
 
+// Stateful and stateless settings exclude each other, so each mode is built on
+// its own.
 func TestRegister_NewReturnsWorkingSender(t *testing.T) {
 	w := transport.NewWrapper()
 
-	sender, err := notify.New("apprise", map[string]any{
-		"transport":           w,
-		"base_url":            "https://apprise.example.test",
-		"config_key":          "mykey",
-		"urls":                []string{"discord://token@id"},
-		"tag":                 "devops",
-		"notify_type":         "success",
-		"format":              "markdown",
-		"basic_auth_user":     testUser,
-		"basic_auth_password": testPass,
-		"template":            "custom",
-		"custom_template":     `{"body": "x"}`,
-	})
-	if err != nil {
-		t.Fatalf("notify.New(\"apprise\", ...) returned error: %v", err)
-	}
+	for mode, want := range map[string]Config{
+		"stateful":  {ConfigKey: "mykey"},
+		"stateless": {URLs: []string{"discord://token@id"}},
+	} {
+		want.BaseURL = "https://apprise.example.test"
+		want.Tag = "devops"
+		want.NotifyType = "success"
+		want.Format = "markdown"
+		want.BasicAuthUser = testUser
+		want.BasicAuthPassword = testPass
+		want.Template = "custom"
+		want.CustomTemplate = `{"body": "x"}`
+		config := map[string]any{
+			"transport":           w,
+			"base_url":            want.BaseURL,
+			"tag":                 want.Tag,
+			"notify_type":         want.NotifyType,
+			"format":              want.Format,
+			"basic_auth_user":     want.BasicAuthUser,
+			"basic_auth_password": want.BasicAuthPassword,
+			"template":            want.Template,
+			"custom_template":     want.CustomTemplate,
+		}
+		if want.ConfigKey != "" {
+			config["config_key"] = want.ConfigKey
+		}
+		if want.URLs != nil {
+			config["urls"] = want.URLs
+		}
 
-	client, ok := sender.(*Client)
-	if !ok {
-		t.Fatalf("expected *apprise.Client, got %T", sender)
-	}
-	want := Config{
-		BaseURL:           "https://apprise.example.test",
-		ConfigKey:         "mykey",
-		URLs:              []string{"discord://token@id"},
-		Tag:               "devops",
-		NotifyType:        "success",
-		Format:            "markdown",
-		BasicAuthUser:     testUser,
-		BasicAuthPassword: testPass,
-		Template:          "custom",
-		CustomTemplate:    `{"body": "x"}`,
-	}
-	if client.cfg.BaseURL != want.BaseURL ||
-		client.cfg.ConfigKey != want.ConfigKey ||
-		len(client.cfg.URLs) != len(want.URLs) ||
-		(len(want.URLs) > 0 && client.cfg.URLs[0] != want.URLs[0]) ||
-		client.cfg.Tag != want.Tag ||
-		client.cfg.NotifyType != want.NotifyType ||
-		client.cfg.Format != want.Format ||
-		client.cfg.BasicAuthUser != want.BasicAuthUser ||
-		client.cfg.BasicAuthPassword != want.BasicAuthPassword ||
-		client.cfg.Template != want.Template ||
-		client.cfg.CustomTemplate != want.CustomTemplate {
-		t.Errorf("expected config to be threaded through, got %#v, want %#v", client.cfg, want)
+		sender, err := notify.New("apprise", config)
+		if err != nil {
+			t.Fatalf("%s: notify.New(\"apprise\", ...) returned error: %v", mode, err)
+		}
+		client, ok := sender.(*Client)
+		if !ok {
+			t.Fatalf("%s: expected *apprise.Client, got %T", mode, sender)
+		}
+		if !reflect.DeepEqual(client.cfg, want) {
+			t.Errorf("%s: expected config to be threaded through, got %#v, want %#v", mode, client.cfg, want)
+		}
 	}
 }
 
