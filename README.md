@@ -168,6 +168,9 @@ through:
   `5xx`, proxy or TLS failures) is returned without a retry. This limits what the `Wrapper`
   re-sends; it does not guarantee single delivery. It assumes your `ClientFactory`'s transport
   does not retry or follow redirects itself.
+- Sends `POST` by default. `Request.Method` also accepts `PUT`, and nothing else. Retries repeat the
+  same method, URL and body, so a repeated `PUT` is idempotent only if the URL identifies the
+  operation.
 - Stops waiting and retrying once the `Send` context ends; `errors.Is` then matches
   `context.Canceled` or `context.DeadlineExceeded`. The built-in validator's DNS lookup stops too; a
   validator you supply is not interrupted. A context error does **not** mean the

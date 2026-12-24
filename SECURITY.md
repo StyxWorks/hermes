@@ -53,9 +53,10 @@ where notifications go. Areas of particular interest:
 - Provider credentials are supplied by the host in each `Config`; Hermes has no storage of its own.
 - Some provider APIs put the secret in the URL (Discord and Slack webhook URLs, the Telegram bot
   token and the Notifiarr API key in the path) or in the request body (Pushover). Notifiarr's
-  `BaseURL` override receives that key. Gotify, ntfy and Pinglet send their token in a
-  request header (Pinglet's key goes in `Authorization: Bearer`, so it never appears in the URL); Web
-  Push sends a signed VAPID token, not the private key. Apprise sends its optional HTTP Basic Auth
+  `BaseURL` override receives that key. Gotify, ntfy, Pinglet and Matrix
+  send their token in a request header (Pinglet's key and Matrix's access token go in
+  `Authorization: Bearer`, so they never appear in the URL); Web Push sends a signed VAPID token, not
+  the private key. Apprise sends its optional HTTP Basic Auth
   credentials (`BasicAuthUser`/`BasicAuthPassword`) as an `Authorization: Basic` header when
   configured, never in the URL or body. Treat provider configuration as secret.
 - When a request fails in transit, or its response body cannot be read or closed,

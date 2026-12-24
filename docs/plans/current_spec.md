@@ -179,8 +179,20 @@ type Config struct {
 	// CustomTemplate is a Go text/template string, used when Template is
 	// "custom". It must render a JSON object with a string "message" (or
 	// "body"). It may set "title" and "formatted_body" (HTML, sent as
-	// written: escape values with the html function). Only a string "title"
-	// is used; any other type is ignored. Other keys are dropped.
+	// written). Only a string "title" is used; any other type is ignored.
+	// Other keys are dropped.
+	//
+	// If "body" is present, it is used instead of "message". When
+	// "formatted_body" is set, "title" is not sent: include it in both
+	// "message" and "formatted_body".
+	//
+	// The html function escapes for HTML only: inside a JSON string, a
+	// backslash or line break in a value breaks or changes the JSON. Build
+	// formatted_body from html values and pass the whole string to toJSON:
+	//
+	//	"formatted_body": {{toJSON (printf "<i>%s</i>" (html .Message))}}
+	//
+	// Line breaks in a value are not turned into <br>.
 	CustomTemplate string
 }
 

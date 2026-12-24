@@ -170,6 +170,9 @@ worked example in both constructor forms, and provider-specific notes/caveats â€
   in â€” namespace/topic validation and the Pinglet Pro `data` field for Pinglet; mutually exclusive
   `ConfigKey`/`URLs` modes for Apprise, which also does not retry a request that may have been
   delivered (server-side fan-out), so your client timeout must cover the whole fan-out.
+- **Matrix** (`providers/matrix`) sends to a room on a homeserver. Messages are not end-to-end
+  encrypted, even in encrypted rooms, and a homeserver on a private network needs your own
+  `URLValidator`: see [providers/matrix](providers/matrix.md) before you wire it in.
 - **Notifiarr** (`providers/notifiarr`) is a hosted service that posts to a Discord channel; the
   self-hosted Notifiarr client does not relay notifications. The API key is part of the request
   URL, and its success response has not been confirmed against a live account: see
@@ -280,7 +283,8 @@ change it to match the URL as configured. If a server now rejects a literal `[` 
 ### Redirects
 
 `transport.Wrapper`, and so every provider except email, follows only `307` and `308` redirects,
-which keep the `POST` and its body. A nil error means the final response status was below `300`.
+which keep the method (`POST` or `PUT`) and body. A nil error means the final response status was
+below `300`.
 
 - A redirect is followed only within the origin of the original URL: the same host name, with the
   same scheme and port, or an upgrade from `http` to `https` on the default ports. Another host name
@@ -289,9 +293,9 @@ which keep the `POST` and its body. A nil error means the final response status 
   one your client leaves unfollowed by returning `http.ErrUseLastResponse`.
 - A refused redirect (those statuses, a target outside the origin, a target your `URLValidator` rejects, or an error from your
   `CheckRedirect`) is not retried. Neither is a redirect whose `Location` cannot be parsed.
-- **Post/redirect/get endpoints:** an endpoint that processes the `POST` and then answers `302` or
-  `303` is reported as failed although it may have delivered. Do not blindly re-send on that error,
-  or you may duplicate the notification.
+- **Post/redirect/get endpoints:** an endpoint that processes the `POST` or `PUT` and then answers
+  `302` or `303` is reported as failed although it may have delivered. Do not blindly re-send on
+  that error, or you may duplicate the notification.
 - An `http` or otherwise outdated URL that the server redirects with `301`/`302` now fails: configure
   the final URL.
 - A client from your `ClientFactory` with a nil `CheckRedirect` stops after 10 redirects; your own

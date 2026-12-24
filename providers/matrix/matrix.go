@@ -60,6 +60,10 @@ type Config struct {
 	// written). Only a string "title" is used; any other type is ignored.
 	// Other keys are dropped.
 	//
+	// If "body" is present, it is used instead of "message". When
+	// "formatted_body" is set, "title" is not sent: include it in both
+	// "message" and "formatted_body".
+	//
 	// The html function escapes for HTML only: inside a JSON string, a
 	// backslash or line break in a value breaks or changes the JSON. Build
 	// formatted_body from html values and pass the whole string to toJSON:
