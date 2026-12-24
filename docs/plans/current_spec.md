@@ -1,293 +1,432 @@
-# Spec: align the server address setting names
+# Spec: providers describe themselves
+
+Issue [#198](https://github.com/StyxWorks/hermes/issues/198), epic
+[#116](https://github.com/StyxWorks/hermes/issues/116). Branch `feat/provider-descriptions`.
+Target release: the one after v0.10.0 (release PR #261). Do not promote to `main` before v0.10.0 is
+tagged.
 
 ## 1. Introduction
 
-Make Gotify and Matrix follow the setting-name rules in `ARCHITECTURE.md` §3.10
-([issue #198](https://github.com/StyxWorks/hermes/issues/198)). Branch: `feat/align-setting-names`,
-off `development`. No new provider, no new DI seam, no new exported identifier.
+A host application (Charon) must be able to list providers, group them by category and draw a
+settings form without per-provider code. Each provider publishes a **description** of its settings.
+Hermes renders nothing: no HTML, layout or translation. All text is English.
 
-**Decided by the maintainer (not reopened here):**
+Decided by the maintainer and not reopened here:
 
-- Gotify `url` / `Config.URL` becomes `base_url` / `Config.BaseURL`: the server address, sub-path
-  allowed; the provider appends `/message`. A stored value ending in `/message` keeps working.
-- Matrix `homeserver_url` / `Config.HomeserverURL` becomes `base_url` / `Config.BaseURL`.
-- `ntfy` and `webhook` keep `url`. No other renames.
-- Using an old name is a clear error that names the new one.
-- **No `?token=` support** (decided after review). The transport keeps rejecting it.
-- The release is v0.10.0, not v1.0.0 (`bump-minor-pre-major` on the root package).
+- Categories are data a provider reports, not folders or import paths. Import paths and registered
+  names never change. Category blank-import packages are deferred.
+- Categories: `push`, `chat`, `email`, `sms`, `devops`, `social`, `media`, `automation`. A provider
+  may have several; the first decides where it is listed.
+- `Register`, `New` and `Factory` keep their signatures.
+- Breaking changes are acceptable before 1.0.
 
-**Not renamed:** `matrix.EncryptRequest.HomeserverURL` and `e2ee.SetupRequest.HomeserverURL`. They
-are not provider settings, and `providers/matrix/e2ee` v0.1.0 depends on the first.
+No new provider is added.
 
 ## 2. Research findings
 
-- `providers/gotify/gotify.go` posts to `Config.URL` as given (only outer space trimmed).
-- A `?token=` link does not work today: `transport.Wrapper` rejects any `token`, `auth`, `apikey`
-  or `api_key` query key before dispatch. This stays as it is.
-- `providers/matrix/matrix.go` `resolveBaseURL` already builds `scheme://host` + `EscapedPath()`
-  with trailing slashes removed. Gotify reuses this shape, which keeps percent escapes (#166).
-  `apprise`, `pinglet` and `notifiarr` also trim trailing slashes and reject userinfo, query and
-  fragment.
-- `providers/matrix/e2ee` is a nested module: its `go.mod` requires the root at **v0.9.0**, there is
-  no committed `replace` or `go.work`, and release-please versions it separately. Its library code
-  uses only `matrix.EncryptRequest` and `matrix.Encryptor`, which do not change. Its
-  `example_test.go` and `integration_test.go` set `matrix.Config.HomeserverURL`, and its `README.md`
-  uses both `HomeserverURL` and `"homeserver_url"`.
-- The repository allows **merge commits only** (squash and rebase are disabled; merge title =
-  PR title, merge body = PR body).
+What the code does today, against the Charon team's eight requirements:
+
+| # | Requirement | Today |
+|---|---|---|
+| 1 | Descriptions enforced by test | No descriptions. |
+| 2 | Stable names | Documented (`ARCHITECTURE.md` §3.10); no test. `providers/all` also does not detect a new provider that is left out of `all.go` and the count. |
+| 3 | Address and secret flags | Nothing machine-readable. `telegram` and `pushover` do not check `base_url` at all, so a query or userinfo in it is accepted and the token moves with it. |
+| 4 | Connection type, dialer | All 12 network providers use `transport`; `email` hands off to a host `Mailer`. Nothing dials raw TCP. |
+| 5 | Plain title and body | **Not met** for `discord`, `slack`, `telegram`: the title is sent as a top-level `title` key that the service ignores. `email` strips every control character from the body, so line breaks are lost. |
+| 6 | No secrets in errors | Mostly met. Gaps: the provider error excerpt is only withheld for secrets of 8 characters or more; `apprise`, `pinglet`, `webpush` quote configured (non-secret) values. |
+| 7 | Format checks at build | **Not met.** Factories check `transport`/`mailer`/Matrix encryption only; wrong-typed values read as empty (`"ttl": "60"` silently means the default). |
+| 8 | No heavy SDKs | Met. Root module non-test code imports only the standard library and itself; `go.mod`'s `// indirect` lines come from the `lefthook` tool directive. No test keeps it so. |
+
+The title loss is a live bug in the three chat providers.
 
 ## 3. Technical specification
 
-### 3.1 Exported API diff (breaking)
+### 3.1 Exported API (root package, new file `description.go`)
 
 ```go
-// providers/gotify
-type Config struct {
-	// BaseURL (was URL)
-	BaseURL        string
-	Token          string
-	Template       string
-	CustomTemplate string
+// Category groups providers for a host's listing.
+type Category string
+const (
+    CategoryPush, CategoryChat, CategoryEmail, CategorySMS,
+    CategoryDevOps, CategorySocial, CategoryMedia, CategoryAutomation Category // "push", "chat", ...
+)
+
+// Connection says who opens the network connection, and how.
+type Connection string
+const (
+    ConnectionHTTP Connection = "http" // through the host's *transport.Wrapper
+    ConnectionHost Connection = "host" // host code delivers (email's Mailer)
+)
+
+// InputType is the kind of value a setting takes, and the Go types accepted for it.
+type InputType string
+const (
+    InputString    InputType = "string"    // string
+    InputMultiline InputType = "multiline" // string
+    InputURL       InputType = "url"       // string
+    InputSelect    InputType = "select"    // string, see Choices
+    InputList      InputType = "list"      // []string, or []any of strings
+    InputNumber    InputType = "number"    // int, int64, or a whole float64
+    InputBool      InputType = "bool"      // bool
+    InputObject    InputType = "object"    // a Go value built by the host; never typed by a user
+)
+
+type Choice struct{ Value, Label string }
+
+type Setting struct {
+    _            struct{} // forces keyed literals, so fields can be added
+    Key          string   // the notify.New config key
+    Label        string
+    Type         InputType
+    Required     bool     // New fails without it
+    Secret       bool     // mask it, store it sealed
+    Destination  bool     // see §3.3
+    Advanced     bool     // may be collapsed in a form
+    HostProvided bool     // the host's code supplies it, not the user
+    Help         string
+    Example      string   // obviously fake; empty for objects and keys
+    Default      string   // the value used when unset, in string form; empty if none
+    Choices      []Choice // InputSelect only
 }
 
-// providers/matrix
-type Config struct {
-	// BaseURL (was HomeserverURL); all other fields unchanged.
-	BaseURL string
-	// ...
+type Description struct {
+    _           struct{}
+    Name        string     // the registered name
+    DisplayName string
+    Categories  []Category // at least one; the first is primary
+    Connection  Connection
+    SelfHosted  bool       // the user supplies their own server
+    Templates   bool       // has "template" and "custom_template"
+    HostCode    string     // what the host must write beyond passing settings and a transport; empty if nothing
+    Settings    []Setting  // every key the factory accepts, in form order
+    ExactlyOne  [][]string // in each group exactly one key must be set
 }
+
+// RegisterDescription stores d under d.Name (case-insensitive). Like Register, it is for init() and
+// panics on an empty name or a second description of one name.
+func RegisterDescription(d Description)
+
+// Describe returns a deep copy of the description of name, or false if there is none.
+func Describe(name string) (Description, bool)
 ```
 
-Registry keys: `gotify` reads `"base_url"` instead of `"url"`; `matrix` reads `"base_url"` instead
-of `"homeserver_url"`. `New`, `Send` and `Client` signatures are unchanged.
+Design points:
 
-`gotify.Config.BaseURL` doc comment must say: the Gotify server address, e.g.
-`https://gotify.example.com`, sub-path allowed; `/message` is appended unless the path already ends
-in it; userinfo and a fragment are rejected; required. `Token` is unchanged.
+- A host lists providers with `RegisteredTypes()` and calls `Describe` on each. No third accessor.
+- `RegisterDescription` deep-copies its argument and `Describe` deep-copies the result, so neither
+  side can change the stored data.
+- New fields are added to the two structs; the `_` field makes unkeyed literals a compile error
+  now, so that stays non-breaking. New enum values are additive: a host must treat an unknown
+  `Connection` or `InputType` as unsupported, and list an unknown `Category` under "other".
+- A provider registered without a description (a host's own) stays valid; `Describe` returns false.
+- `SelfHosted` false means: treat as a public service. True: `apprise`, `gotify`, `matrix`,
+  `ntfy`, `webhook`.
+- Descriptions live in `providers/<name>/describe.go` (unexported) and are registered from the same
+  `init` as the factory. Shared entries (`transport`, `template`, `custom_template`) are built by
+  helpers in `providers/internal/regconfig`. No new package.
+- Factories are **not** generated from descriptions. They stay hand-written; tests hold the two
+  together (§3.4). The one thing driven by the description is type checking (§3.7).
 
-### 3.2 Old names
+`transport.Request` gains one field (§3.6):
 
-Each `register.go`, after the existing `transport` check, rejects the old key when it is **present**,
-whatever its value or type, and whether or not `base_url` is also set. There is no precedence and no
-fallback. Exact messages (never include a value):
+```go
+// Secrets holds secret configuration values of this request. A provider error excerpt that contains
+// one of them whole, ignoring case, is left out, however short it is. Empty strings are ignored.
+Secrets []string
+```
 
-- `gotify: config["url"] was renamed to config["base_url"]`
-- `matrix: config["homeserver_url"] was renamed to config["base_url"]`
+### 3.2 Categories and connection
 
-Inline check in each file; no shared helper. Both `register.go` doc comments list `"base_url"` and
-state that the old key is an error. Typed callers get a compile error from the field rename.
+| Provider | Categories | Connection | SelfHosted | HostCode |
+|---|---|---|---|---|
+| apprise | push, automation | http | yes | |
+| discord | chat | http | no | |
+| email | email | host | no | A `Mailer` that delivers the message (the host owns SMTP and its credentials). |
+| gotify | push | http | yes | |
+| matrix | chat | http | yes | |
+| notifiarr | media, chat | http | no | |
+| ntfy | push | http | yes | |
+| pinglet | push | http | no | |
+| pushover | push | http | no | |
+| slack | chat | http | no | |
+| telegram | chat | http | no | |
+| webhook | automation | http | yes | |
+| webpush | push | http | no | VAPID keys (`GenerateVAPIDKeyPair`), a service worker that reads `title` and `message`, and one sender per browser subscription. |
 
-### 3.3 Gotify: from `base_url` to the request URL
+Matrix encryption is optional, so Matrix has no `HostCode`; the `encrypt` and `encryptor` help text
+says an encryptor from the application is needed.
 
-An unexported function in `gotify.go` returns the request URL. `Send` calls it first, before
-rendering, as it checks the URL today. Rules, in order:
+### 3.3 Settings of all 13 providers
 
-1. Trim outer space. Empty: `gotify base URL is not configured`.
-2. `url.Parse`. A parse error, an empty `Scheme` (so `//host` too) or an empty `Host`:
-   `gotify base URL is invalid`. The parse error is not wrapped.
-3. Userinfo, or any `#` in the trimmed value:
-   `gotify base URL must not contain userinfo or a fragment`.
-4. Path: take `EscapedPath()` and remove all trailing slashes. If the last segment, unescaped, is
-   exactly `message`, use the path as is; otherwise append `/message`. No other cleaning.
-5. Result: the origin, built as `(&url.URL{Scheme: u.Scheme, Host: u.Host}).String()` as Matrix's
-   `resolveBaseURL` does (plain concatenation breaks an IPv6 zone such as `[fe80::1%25eth0]`), then
-   the path, plus `?` and the raw query as written, only when it is not empty. The provider does not
-   read the query; the transport rejects authentication keys in it, as today.
+`Destination` means: a change to the value can change which server receives the request or a
+credential, or which recipient, room, channel, topic or thread receives the message. A host should
+ask for stored credentials again when such a value changes (its own policy). Object settings are
+host code and carry no flag.
 
-The scheme is otherwise left to the URL validator. `X-Gotify-Key` is the trimmed `Config.Token`,
-else omitted, as today.
+Flags: **R** required, **S** secret, **D** destination, **A** advanced, **H** host-provided.
 
-| `base_url` | Request URL |
-|---|---|
-| `https://g.example` or `https://g.example/` | `https://g.example/message` |
-| `https://g.example/message` or `.../message/` | `https://g.example/message` |
-| `https://g.example/gotify/` | `https://g.example/gotify/message` |
-| `https://g.example/gotify/message` | unchanged |
-| `https://g.example/a%2Fb` | `https://g.example/a%2Fb/message` |
-| `https://g.example?a=1` | `https://g.example/message?a=1` |
-| `https://g.example/message?` | `https://g.example/message` |
+Every `http` provider has `transport` (object, R H). Every provider except `email` has `template`
+(select `minimal`|`detailed`|`custom`, default `minimal`, A) and `custom_template` (multiline, A,
+plus D where noted). They are not repeated below.
 
-A server mounted under a path that itself ends in `/message` must be written `.../message/message`.
-
-### 3.4 Gotify: stored values that behave differently
-
-Values ending in `/message` (with or without other query parameters) reach the same endpoint.
-Differences from v0.9.0:
-
-- **Breaks:** a path that does not end in `/message` but works today, such as a reverse-proxy rewrite
-  (`https://host/gotify-push`) or a non-Gotify receiver. `/message` is now appended. There is no
-  in-library workaround; the proxy has to serve `<path>/message`.
-- **Breaks:** an empty fragment (`.../message#`) was sent; it is now rejected.
-- **Breaks, custom `URLValidator` only:** values it repaired before (no scheme, stripped userinfo or
-  fragment) are now rejected by the provider.
-- **Changes:** `.../message/` is sent as `.../message`, without relying on a server redirect.
-- **Changes:** a custom `URLValidator` sees the resolved URL, not the stored string.
-- **Now works:** a server root or sub-path without `/message`.
-
-### 3.5 Matrix
-
-Rename only; URL handling is unchanged. The three error strings change from
-`matrix homeserver URL ...` to `matrix base URL ...` (`is not configured`, `is invalid`,
-`must not contain userinfo, a query or a fragment`). `EncryptRequest.HomeserverURL` is still filled
-with the resolved base URL.
-
-## 4. Implementation plan
-
-Before commit 2, bring the §3.10 text (`fc89d04`, on `origin/main`) onto this branch: merge PR #258
-into `development` (it is still a draft, so mark it ready first), then merge `origin/development`
-into the branch. Merge, never rebase.
-
-Every code commit is Red (failing tests), Green, then `go vet`, `staticcheck` and coverage. Test
-runs use the capped form from `CLAUDE.md`.
-
-### Test cases
-
-- Gotify (`gotify_test.go`, table-driven, fake round tripper): every row of the §3.3 table;
-  `?token=` still rejected with nothing sent; each error in rules 1 to 3, including `//host`, using a
-  marker secret that must not appear in the error.
-- Both `register_test.go`: `base_url` is threaded through; old key alone, old key with `base_url`,
-  and old key with an empty, `nil` or non-string value all return the exact §3.2 error and a nil Sender.
-- Matrix: rename in `matrix_test.go`, `encrypt_test.go`, `register_test.go`; update the expected
-  error strings; `providers/all/error_hint_test.go` uses `base_url`.
-
-### Every place with an old name
-
-| File | Change | Commit |
+| Provider | key: type, flags (choices, default) | custom_template D, and why |
 |---|---|---|
-| `providers/gotify/{gotify,register}.go` | field, key, doc comments, errors | 3 |
-| `providers/gotify/{gotify_test,register_test,example_test}.go` | new name; example uses the server address | 3 |
-| `docs/providers/gotify.md` | table and examples; `/message` behaviour; one line "renamed from `url` in v0.10.0" | 3 |
-| `providers/matrix/{matrix,register}.go` | field, key, doc comments, errors | 4 |
-| `providers/matrix/{matrix_test,encrypt_test,register_test,example_test}.go` | new name | 4 |
-| `providers/all/error_hint_test.go` | new key | 4 |
-| `docs/providers/matrix.md` | table, `matrix.Config` examples, registry examples, the "base URL" caveat; one "renamed in v0.10.0" line. Keep `EncryptRequest.HomeserverURL` | 4 |
-| `providers/matrix/e2ee/{example_test,integration_test}.go`, `README.md` | `matrix.Config.BaseURL`, `"base_url"`. Keep `SetupRequest.HomeserverURL` | 5 |
-| `ARCHITECTURE.md` | see commit 6 | 6 |
+| apprise | `base_url` url R D; `config_key` string S D; `urls` list S D; `tag` string D A; `notify_type` select A (info, success, warning, failure); `format` select A (text, markdown, html); `basic_auth_user` string A; `basic_auth_password` string S A. ExactlyOne: `config_key`, `urls` | yes: sets `tag` when `tag` is empty |
+| discord | `webhook_url` url R S D | yes: `thread_name` |
+| email | `mailer` object R H; `recipients` list R D; `subject_prefix` string A; `renderer` object A H; `template_name` object A H | none |
+| gotify | `base_url` url R D; `token` string S | no |
+| matrix | `base_url` url R D; `room_id` string R D; `access_token` string R S; `msg_type` select A (m.text, m.notice; `m.text`); `encrypt` bool A (`false`); `encryptor` object A H | no |
+| notifiarr | `api_key` string R S; `channel_id` string R D; `name` string A (`Hermes`); `color` string A; `base_url` url D A (`https://notifiarr.com`; receives the API key) | no: the channel is always overwritten |
+| ntfy | `url` url R S D (the topic name works as a password on public servers); `token` string S | yes: `topic`; also `click`, `icon` links |
+| pinglet | `namespace` string R D; `topic` string R D; `api_key` string R S; `base_url` url D A (`https://pinglet.dev`; receives the key); `priority` select (silent, normal, urgent); `level` select (info, success, warning, error) | yes (conservative: the whole payload is forwarded) |
+| pushover | `user_key` string R S D; `api_token` string R S; `base_url` url D A (`https://api.pushover.net`; receives both keys) | yes: `device` |
+| slack | `webhook_url` url R S D | yes: `channel` on legacy webhooks |
+| telegram | `bot_token` string R S; `chat_id` string R D; `base_url` url D A (`https://api.telegram.org`; receives the token) | yes: `message_thread_id` |
+| webhook | `url` url R S D | no |
+| webpush | `vapid_public_key` string R H; `vapid_private_key` string R S H; `vapid_subject` string R; `endpoint` url R S D H; `p256dh` string R H; `auth` string R S H; `ttl` number A (`2419200`); `urgency` select A (very-low, low, normal, high); `topic` string A (replaces a pending message; not a destination) | no |
 
-`README.md`, `docs/INTEGRATION.md`, `SECURITY.md` and `docs-site/scripts` name neither setting; no
-change. `CHANGELOG.md` files are generated; never edit them.
+### 3.4 Enforcement (requirements 1 and 2)
 
-## 5. Commit slicing strategy
+All in `providers/all`, which sees every provider. New test files; no production code.
 
-One PR. In order:
+1. **Presence.** Every registered name has a description whose `Name` matches, with a display name,
+   at least one known category, a connection, labels and help. `Templates` agrees with the
+   `template`/`custom_template` settings; `Choices` exist exactly for selects; `Default` is one of
+   them; `ExactlyOne` names described keys that are not `Required`.
+2. **Keys read equal keys described (source check).** Parse each `providers/<name>` package with
+   `go/ast`. There must be one `notify.Register` call with a function literal. Its config parameter
+   may appear only as `config["literal"]`, `regconfig.XField(config, "literal")` or
+   `regconfig.CheckTypes(description, config)`; any other use fails the test. The set of literals
+   must equal the described keys plus a test-owned list of rejected old names
+   (`gotify: url`, `matrix: homeserver_url`). This is independent of the description's content.
+3. **Config fields equal described keys (reflection).** For each sender, the exported fields of its
+   `cfg` field, converted to snake_case (one exception: `URLs` is `urls`), equal the described keys
+   without `transport`.
+4. **Wiring (behaviour).** A hand-written fixture per provider gives a distinct valid value for every
+   key (the test fails if a key has no fixture). After `notify.New`, each `cfg` field (and `wrapper`
+   for `transport`) holds its value, read by reflection.
+5. **Required, choices, types (behaviour).** Removing a `Required` key fails `New`; keeping only the
+   required keys succeeds; `ExactlyOne` rejects both and neither; every choice value is accepted and
+   an unknown one rejected (except `template`, which stays lenient); a wrong Go type is rejected;
+   each non-empty `Example` builds.
+6. **Stable names.** A golden file `providers/all/testdata/settings.golden`, one line per provider,
+   setting (key, type, flags) and choice value. Regenerate with `-update`. A removed or renamed line
+   is a breaking change and needs `!` and a rejected-old-name entry.
+7. **No provider left out.** Every `providers/*` directory with its own `register.go` (excluding
+   `internal`, `all` and nested modules) is blank-imported in `all.go`.
 
-### Commit 1: `docs: plan the setting name alignment`
+Cannot be detected: a setting that `New` stores but `Send` ignores; a wrong flag, label, category or
+`Destination` value (the golden file puts flags in front of a reviewer); a rule that only `Send`
+enforces on values the fixtures do not try.
 
-This file. Then the merge of `origin/development` described in §4.
+### 3.5 Connection dialer (requirement 4)
 
-### Commit 2: `chore: keep breaking changes on minor versions before 1.0` (devops)
+The seam is **not** defined now: there is no consumer, and TCP, TLS and UDP needs are unknown.
+Binding rule, recorded in `ARCHITECTURE.md`, for every provider whose connection is not
+`ConnectionHTTP` or `ConnectionHost`:
 
-- `release-please-config.json`: add `"bump-minor-pre-major": true` to `packages["."]` only.
-- Gate: the file parses as JSON.
+- Its factory requires a host-supplied `"dialer"` (an `InputObject` setting) with the shape
+  `DialContext(ctx context.Context, network, address string) (net.Conn, error)`. No default
+  `net.Dialer`.
+- Every connection it or its libraries open goes through that dialer. A library that cannot take one
+  is not used.
+- It passes the host name, not a resolved address, so the host checks the address it dials.
+- The seam and a new `Connection` value are added in the commit of the first such provider.
 
-Effect, from release-please's
-[`DefaultVersioningStrategy`](https://github.com/googleapis/release-please/blob/main/src/versioning-strategies/default.ts):
-a breaking commit gives a minor bump when the version is below 1.0.0 and the option is `true`, and a
-major bump otherwise. 0.9.0 therefore becomes 0.10.0. The config is read from `main`, so it must be
-there when release-please runs on the breaking commits; shipping it in the same PR ensures that.
+For HTTP providers the existing seams are the rule: everything goes through `Wrapper.Send` or
+`Wrapper.HTTPClient`. `matrix/e2ee` already complies (mautrix is given the guarded client). A
+host-written `Encryptor` or `Mailer` is the host's own code.
 
-### Commit 3: `feat(gotify)!: replace the url setting with base_url`
+### 3.6 Secrets in errors (requirement 6)
 
-- Files: the Gotify rows in §4. Depends on commit 1.
-- Footer: `BREAKING CHANGE: gotify's "url" setting and Config.URL are now "base_url" and
-  Config.BaseURL, the server address; /message is appended unless the path already ends in it.`
-- Gate: `go build ./...`, `go vet ./...`, `staticcheck ./...`, capped
-  `bash scripts/test-coverage.sh`.
+Already safe: `transport` destination, redirect, network, context and body errors are fixed strings;
+custom validator and client errors are not passed through; provider URL parse errors are not wrapped;
+`e2ee` reports only Matrix error codes.
 
-### Commit 4: `feat(matrix)!: replace the homeserver_url setting with base_url`
+Changes:
 
-- Files: the Matrix rows for commit 4. No file under `providers/matrix/e2ee`.
-- Footer: `BREAKING CHANGE: matrix's "homeserver_url" setting and Config.HomeserverURL are now
-  "base_url" and Config.BaseURL.`
-- Gate: as commit 3. The e2ee module still passes with `GOWORK=off` (it pins v0.9.0). Its tests do
-  **not** compile against this root until commit 5; that is expected, and CI only runs on the PR.
+1. `Request.Secrets` (§3.1), checked in `hintRepeatsSecret`'s caller as whole-value containment,
+   also against the percent-decoded excerpt. Every HTTP provider passes each of its `Secret` values,
+   trimmed as sent; `apprise` passes each URL, `ntfy` also the topic.
+2. No error quotes a configured value: `apprise` type/format, `pinglet` priority/level, `webpush`
+   urgency/topic.
+3. `Send`'s "create outbound request: %w" becomes a fixed message (a parse error would quote the
+   URL).
+4. All new construction errors are fixed text naming the setting, never its value.
 
-### Commit 5: `chore(matrix/e2ee): follow the matrix base_url rename`
+Limits, stated in the `Send` doc and `SECURITY.md`:
 
-CI builds the nested module twice: with `GOWORK=off` against its pinned root, and with a temporary
-`go.work` against this checkout. The tests can only satisfy both if the pin includes the rename.
+- Errors from a host's `Mailer`, `TemplateRenderer` and `Encryptor` are wrapped unchanged.
+- A secret the user writes into `custom_template` can appear in a template parse error.
+- `Wrapper.HTTPClient` errors can quote URLs (existing).
+- A server that transforms a secret before echoing it (the existing list: HTML entities, split
+  values, up to 7 characters of a longer secret, host names) can still get it into the excerpt.
 
-1. **Push the branch** (from the main session; a hook blocks subagent pushes) so that commit 4 is
-   fetchable. Settle the messages and footers of commits 3 and 4 first. From here on, do not rebase or amend it; the
-   pin names its hash, which merge commits preserve.
-2. In `providers/matrix/e2ee`: `GOWORK=off go get github.com/styxworks/hermes@<commit 4 hash>`,
-   then `GOWORK=off go mod tidy`.
-3. Update the two test files and `README.md`.
+Proof: a marker test in `providers/all`. Each provider is built with a marker in every `Secret`
+setting (including a short one where the format allows), then driven through: a 400 reply echoing
+the whole request URL, headers and body; a transport error quoting them; a validator error quoting
+the URL; template parse and execution errors; an invalid value in each secret. No error may contain a
+marker.
 
-- Files: only under `providers/matrix/e2ee` (`go.mod`, `go.sum`, tests, `README.md`).
-- Type must stay `chore:`, so that neither package releases from it.
-- Gate, in the module with `GOWORK=off`: `go build`, `go vet`, `go vet -tags=integration`,
-  `staticcheck`; capped `scripts/test-coverage.sh`. Then, as `ci.yml` does, with `GOWORK` pointing at
-  a temporary file outside the checkout: `go work init . ./providers/matrix/e2ee` and a capped
-  `go test -timeout 60s ./...` in the module.
+### 3.7 Construction checks (requirement 7)
 
-### Commit 6: `docs: record the aligned setting names`
+Signatures do not change. Each package gets an unexported `(Config) validate() error`, called by the
+factory and by `Send`. The factory therefore returns the same error text `Send` would. Typed `New`
+still returns no error; its callers see the error on `Send`.
 
-`ARCHITECTURE.md`:
+Rules: offline only (no DNS, no `URLValidator`); only what can never succeed, or is unsafe, is
+rejected. No guessing of a service's key formats (Charon's preview keys must keep building).
 
-- §3.10: remove the "Existing names that do not yet follow these rules" list. Add: a renamed
-  setting's factory rejects the old key with an error naming the new one.
-- §3.9: add old-key rejection to what the registry layer validates.
-- §5: before 1.0, a breaking change bumps the minor version, not the major.
+`regconfig.CheckTypes(description, config) error` rejects a present, non-nil value whose Go type does
+not match the setting's `Type`. Objects stay checked by each factory; `email` now rejects a
+wrong-typed `renderer` or `template_name` instead of ignoring it. Unknown keys are still ignored.
 
-Gate: `bash docs-site/scripts/sync-docs.sh && (cd docs-site && zensical build --strict)`.
+| Provider | Checked at build |
+|---|---|
+| all `http` | required settings non-empty |
+| apprise | existing base URL rules plus http/https; exactly one of `config_key`/`urls`; key pattern; no empty URL; type and format enums |
+| discord | `ValidateWebhookURL` and http/https (the `discord://` form already fails at send) |
+| email | `Mailer`; at least one non-blank recipient |
+| gotify | existing `messageURL` rules plus http/https |
+| matrix | existing room ID, message type and base URL rules; encryptor when encrypting |
+| notifiarr | existing `resolveConfig` |
+| ntfy | existing URL and topic rules plus http/https; a URL without a topic is rejected when the template in effect is built in |
+| pinglet | existing rules |
+| pushover | required keys; `base_url` http/https without userinfo, query or fragment (**new**) |
+| slack | existing regex |
+| telegram | `bot_token` and `chat_id` non-empty (**new**); token limited to letters, digits, `_`, `-`, `:` (**new**); `base_url` as pushover (**new**) |
+| webhook | http/https with a host, no userinfo or fragment |
+| webpush | existing checks, `p256dh` and `auth` decoding and length, `ttl` not negative (**new**), endpoint http/https |
 
-## 6. Merging and release
+Items marked **new** apply to `Send` too. Templates are **not** parsed at build: parse errors quote
+the template, hosts log build errors, and `webhook.RenderPreview` already checks a template on save.
 
-- **Feature PR into `development`:** "Create a merge commit". **Title:
-  `chore: align server address setting names`**, not `feat!:`. release-please gives a PR's merge
-  commit the PR's whole file list, which here includes e2ee files, so a `feat!:` title would also
-  release the e2ee module as breaking (the reason #211 was titled `chore:`). In the PR body (it
-  becomes the merge body) no line may start with a conventional type such as `feat:` or `fix:`, or
-  with `BREAKING CHANGE`. Use `Refs #198`; the issue stays open for categories.
-- **Promotion PR into `main`:** "Create a merge commit", default title. Commits 3 and 4 reach `main`
-  intact with their `!` and footers, which is what release-please reads.
-- **Check the release PR before merging it:** version 0.10.0, two breaking entries (plus a Bug Fixes entry for `00ab9c1`, expected), no e2ee release.
-  If it proposes 1.0.0, do not merge it.
-- **After the v0.10.0 tag:** move e2ee's requirement from the pseudo-version to `v0.10.0` with a
-  `fix(deps):` PR into `development` (do it by hand if Renovate does not), which releases e2ee
-  v0.1.1 with the updated README. Until then, e2ee v0.1.0 still works with root v0.10.0.
+### 3.8 Plain title and body (requirement 5)
 
-## 7. Host migration (Charon)
+| Provider | Today | Change |
+|---|---|---|
+| apprise, gotify, ntfy, notifiarr, pinglet, pushover, matrix | both delivered | none |
+| webhook, webpush | both sent as `title` and `message` JSON keys | document that the receiver reads them |
+| discord, slack, telegram | **title lost** | when the payload lacks `content`/`embeds` (`text`/`blocks`; `text`), build it from `title` and `message`: `title + "\n" + message`, omitting an empty part. No markup. Non-string values: unchanged behaviour |
+| email | title delivered; body loses line breaks | keep `\n` and `\t` in the body (`\r\n` becomes `\n`); title unchanged, so the subject stays one line |
 
-Charon pins hermes v0.7.2, so this bump also brings 0.8.0 and 0.9.0.
+The chat change also affects custom templates that output `title` and `message` but no
+`content`/`text`; that includes Charon's "detailed" shape. A message near Discord's 2000 or
+Telegram's 4096 character limit can now exceed it.
 
-Required:
+Proof: a conformance test in `providers/all` sends a marker title and body with no template to every
+provider and looks for both in **the field the service displays** (a test-owned table; `webpush` is
+decrypted with the fixture's subscriber key; `email` checks subject and HTML).
 
-1. `backend/go.mod`: `github.com/styxworks/hermes` to v0.10.0.
-2. `backend/internal/services/notify_provider_adapter.go`, `providerConfigMap`, `case "gotify"`:
-   `config["url"]` becomes `config["base_url"]`; update the mapping comment above it. Without this,
-   every Gotify send and preview fails with the §3.2 error. `ntfy`, `webhook` and `generic` keep
-   `config["url"]`.
-3. No data migration. Stored Gotify URLs ending in `/message` behave as before; check for rows that
-   do not (§3.4).
+### 3.9 Dependencies (requirement 8)
 
-Check:
+Rule for `ARCHITECTURE.md`: standard library first; write request signing and small protocols here
+rather than link a vendor SDK; a third-party library only in a nested module, and only when
+unavoidable. A root test (`dependencies_test.go`) parses the imports of every non-test file of the
+root module and fails on any path outside the standard library and this module.
 
-- `notify_preview.go` uses `https://gotify.example` for Gotify; the captured request now goes to
-  `/message`. It goes through `providerConfigMap`, so no code change.
-- `notify_provider_adapter_test.go` (`TestBuildNotifySenderGotifySetsAuthHeader`) uses a
-  `/message` URL and should pass unchanged. Any test that asserts the dispatch path of a Gotify URL
-  without `/message` needs updating.
-- No Charon code sets `gotify.Config` fields or imports `providers/matrix`.
-- Optional: the frontend placeholder `https://gotify.example.com/message` still works.
+The tension: nested modules are not in `providers/all`. A host that wants every provider imports
+each nested one too, and each nested provider module must run the §3.4, §3.6 and §3.8 checks itself.
+No nested *provider* exists today, so a shared conformance package is deferred to the first one.
 
-From 0.8.0 and 0.9.0:
+### 3.10 Deferred
 
-- Query authentication keys are now found in every query pair, including `;`-separated and badly
-  escaped ones (#206). Such a webhook, ntfy or Gotify URL now fails at send. Charon's save-time check
-  uses `url.Query()`, which drops those pairs, so it can still accept one.
-- The rest is additive: the Matrix provider, `transport.Request.Method`,
-  `Wrapper.HTTPClient` and the Matrix encryptor seam.
+| Item | Why |
+|---|---|
+| Category blank-import packages | Decided: when a consumer wants smaller builds. |
+| Dialer interface | §3.5: no consumer; the rule is binding now. |
+| Exported `Config.Validate` | `notify.New` covers a host saving settings. Additive later. |
+| Error type naming the bad setting | Not required. Additive later (`errors.As`). |
+| Query authentication keys at build | The rule is private to `transport`; `Send` still enforces it. |
+| Translation keys | `Name` plus `Key` identify every string. |
+| Shared conformance package | §3.9. |
 
-## 8. Acceptance criteria
+## 4. Host integration (Charon)
 
-- [ ] `go build ./...`, `go vet ./...`, `staticcheck ./...` clean in both modules.
-- [ ] Capped `bash scripts/test-coverage.sh` passes; every package at 85% or more.
+Charon pins v0.7.2 and hand-codes per-type facts in
+`backend/internal/services/notification_provider_types.go`:
+
+| Charon field | Source after this |
+|---|---|
+| `JSONTemplates` | `Description.Templates` |
+| `HasToken` | Charon (storage layout); `Setting.Secret` says which values to seal |
+| `TokenOptional` | `!Setting.Required` of that credential |
+| `requiredTokenMessages` | `Setting.Label` |
+| `SelfHostedServer` | `Description.SelfHosted`; differs for `pinglet` (Charon: true), keep an override |
+| `OriginBoundToken` | Charon policy; `Setting.Destination` tells it which changes matter |
+| `FlagKey`, `FlagDefault`, the allowlist | Charon policy |
+| `TypedSettings`, `NativeDetailedTemplate` | Charon (its own storage and template history) |
+
+The column mapping in `providerConfigMap` and the preview placeholders stay in Charon. The duplicate
+Slack and Discord URL validators can be replaced by the `notify.New` error.
+
+A host offers a provider only if it supports its `Connection` and can meet its `HostCode`, and treats
+it as a public service unless `SelfHosted`.
+
+Charon must:
+
+1. Take the v0.10.0 renames first (`gotify` `url` to `base_url`).
+2. **Fix `checkNtfyTopic`** (`notify_typed_settings.go`): it returns nil when
+   `buildNotifySender` fails, so a topic error now raised at build would pass the save check.
+   Apply `isNtfyTopicFailure` to the unwrapped build error.
+3. Expect errors from `buildNotifySender` that used to come from `Send` (Send Test, preview); the
+   text is the same, inside the adapter's prefix.
+4. Accept that Discord, Slack and Telegram messages now start with the title.
+
+Charon's preview placeholders satisfy every check in §3.7. Its tests were not run.
+
+## 5. Implementation plan
+
+Strict Red/Green in each commit. Tests run only as
+`systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 ...` with `-timeout 60s`. Fake
+servers and marker loops are bounded in the test.
+
+Docs:
+
+- `ARCHITECTURE.md`: new §3.11 "Describing a provider" (required for every new provider, including
+  all those tracked in #116); §3.1 adds `describe.go`; §3.5 allowed forms of `config` access and the
+  `cfg`/`wrapper` field names; §3.8 fixtures and conformance tests; §3.9 construction checks; §3.10
+  categories are data, blank-import packages deferred; dialer and dependency rules; §5 a renamed key
+  or choice value is breaking.
+- `docs/INTEGRATION.md`: "Describing providers" (listing, grouping, drawing a form, flags, the host
+  rules of §4).
+- `README.md`: short paragraph under "Provider registry", including nested-module imports.
+- `docs/providers/*.md`: build-time errors; title handling for the three chat providers;
+  `index.md` notes that `Describe` is the machine-readable list.
+- `SECURITY.md`: the §3.6 guarantee and limits.
+- Root `example_test.go`: `ExampleDescribe`. No new provider, so no new provider example.
+
+## 6. Commit slicing strategy
+
+One PR into `development`. Every commit's gate is: `go build ./...`, `go vet ./...`,
+`staticcheck ./...`, capped `bash scripts/test-coverage.sh`.
+
+| # | Commit | Scope and files | Depends |
+|---|---|---|---|
+| 1 | `docs: plan provider descriptions` | this file | |
+| 2 | `fix: keep configured secrets out of send errors` | `transport/wrapper.go`, `hint_filter.go`, tests; each HTTP provider passes `Secrets`; stop quoting values; marker test `providers/all/secrets_test.go` (secret keys listed by the test) | 1 |
+| 3 | `fix: deliver the title in discord, slack and telegram` | the three providers; `providers/all/content_test.go` | 2 (shares fixtures) |
+| 4 | `fix(email): keep line breaks in the body` | `providers/email` | 1 |
+| 5 | `feat: add provider descriptions to the registry` | `description.go`, tests, `example_test.go`; `regconfig` shared settings | 1 |
+| 6 | `feat: describe every built-in provider` | 13 `describe.go` and `register.go`; tests §3.4 items 1-4, 6, 7; the marker test now takes secrets from the flags | 2, 3, 5 |
+| 7 | `feat!: check settings when a provider is built` | each `validate()`; `regconfig.CheckTypes`; §3.4 item 5; existing tests with placeholder values updated | 6 |
+| 8 | `test: keep the root module free of third-party imports` | `dependencies_test.go` | 1 |
+| 9 | `docs: document provider descriptions and host rules` | §5 list; gate adds `bash docs-site/scripts/sync-docs.sh && (cd docs-site && zensical build --strict)` | 7 |
+
+`BREAKING CHANGE` footer of commit 7: `notify.New` now rejects missing, malformed and wrong-typed
+settings; `telegram` requires a bot token and chat ID, and `telegram` and `pushover` reject a
+`base_url` with userinfo, a query or a fragment.
+
+Nothing under `providers/matrix/e2ee` changes, so it gets no release. CI still builds it against
+this checkout. The PR body must have no line starting with a conventional type.
+
+## 7. Acceptance criteria
+
+- [ ] All 13 providers return a description; §3.4 tests pass and each fails when its property is
+      broken (checked once on a scratch copy, capped).
+- [ ] §3.6 marker test and §3.8 title/body test pass for every provider.
+- [ ] Every rule of §3.7 has a test; no error echoes a setting value.
+- [ ] `Register`, `New`, `Factory` and every typed `New` signature unchanged.
+- [ ] `go build`, `go vet`, `staticcheck` clean; coverage 85% or more per package; new exported
+      identifiers documented; no `github.com/Wikid82/charon/*` import.
 - [ ] Every PR CI step passes, including both nested-module builds.
-- [ ] §3.3 table and §3.2 errors are covered by tests; no error echoes a URL or token.
-- [ ] Changed exported fields have doc comments; `Example`s compile and use fake credentials.
-- [ ] No import of `github.com/Wikid82/charon/*`.
-- [ ] `git grep -n homeserver_url` shows only the old-key rejection code, its tests, rename notes,
-      generated changelogs and this plan.
-- [ ] The release PR proposes v0.10.0 for the root and nothing for e2ee.
