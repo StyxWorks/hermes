@@ -192,14 +192,14 @@ Key/type conventions:
 - A key that switches a safety property on is strict: `providers/matrix` rejects a wrong-typed or
   nil `"encrypt"` or `"encryptor"` rather than defaulting, so a mistake cannot turn encryption off.
 - **Factories must return an error, never panic, on bad/missing config.** A missing `"transport"`
-  key or a config with a required field wrong-typed is a *caller* mistake at runtime (e.g. Charon's
+  key is a *caller* mistake at runtime (e.g. Charon's
   adapter built the map wrong) — return `fmt.Errorf`, not `panic`. Contrast with `Register` itself
   (§5), which panics on a nil/duplicate registration — that's a *programmer* mistake, caught once at
   `init()` time.
 
 ### 3.6 Adding to `providers/all`
 
-Add one blank-import line to `providers/all/all.go`:
+Add one blank-import line to `providers/all/all.go` (unless the provider is its own module, §3.10):
 
 ```go
 _ "github.com/styxworks/hermes/providers/<name>"
@@ -242,12 +242,46 @@ Every provider package's tests should cover, mirroring the existing providers' p
 
 ### 3.9 Config validation/error handling conventions
 
-The registry's factory layer validates *structurally* (is the right type present under each
-expected key?) and returns a `fmt.Errorf`-wrapped error naming exactly which key/type was expected.
+The registry's factory layer validates *structurally* the keys that cannot default (`transport`,
+`mailer`, `matrix`'s `encrypt`/`encryptor`) and returns an error naming the key. Other settings read
+as empty when missing or wrong-typed.
 The underlying `Config`-consuming `New`/`Send` still perform their own **semantic** validation
 exactly as they do today (e.g. Discord's webhook-host allowlist, Slack's URL-shape regex, Pushover's
 required user key/API token). The registry layer is a validation step *in front of*, not *instead
 of*, each provider's existing validation.
+
+### 3.10 Compatibility and setting names
+
+Compatibility:
+
+- Import paths are permanent: a provider stays at `providers/<name>`.
+- Registered type names (the `notify.New` name, such as `"discord"`) are permanent, because host
+  applications may store them.
+- Categories are not built yet ([issue #198](https://github.com/StyxWorks/hermes/issues/198)). If
+  added, each is a separate blank-import package alongside `providers/<name>`, never a folder that
+  providers move into. A provider may be in several. A category only grows: removing a provider from
+  one still compiles, but makes `notify.New` fail at run time.
+- A provider that needs a third-party library is its own nested module from the start. It is left
+  out of `providers/all` and of any category, so that other users do not inherit the dependency.
+- A released setting name is public API, and renaming it is a breaking change. Factories read a
+  missing string key as empty, so a caller still using the old name gets no compile error.
+
+Setting names for new providers (the config map key is the snake_case form of the `Config` field
+name, §3.5):
+
+- `base_url`: the address of a server or API. The provider adds the API path itself.
+- `webhook_url`: a secret link that the service generates, posted to as given (Discord, Slack).
+- `url`: a full destination address that the user chooses (`webhook`, the `ntfy` topic URL).
+- Credentials use the service's own term (`bot_token`, `api_key`, `user_key`, `token`,
+  `access_token`).
+- `template` and `custom_template` for message templates.
+- A name defined by an outside standard keeps that name (`webpush`: `endpoint`, `p256dh`, `auth`).
+
+Existing names that do not yet follow these rules:
+
+- Matrix `homeserver_url` is a server address and is due to become `base_url`.
+- Gotify `url` is the full `/message` endpoint. Whether it becomes a `base_url` (the server root) is
+  still open, tracked in #198.
 
 ## 4. The registry internals
 
