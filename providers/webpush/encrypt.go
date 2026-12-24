@@ -71,7 +71,7 @@ func encryptAES128GCM(p256dhB64, authB64 string, plaintext []byte) ([]byte, erro
 // keys/salt the RFC's published example uses and assert exact-byte
 // output — a capability a purely-random production path can't otherwise
 // be tested against without an external reference implementation, which
-// this dependency-free module cannot depend on.
+// this module does not depend on.
 func encryptAES128GCMWithKeys(ephemeral *ecdh.PrivateKey, salt []byte, p256dhB64, authB64 string, plaintext []byte) ([]byte, error) {
 	if len(plaintext) > MaxPlaintextSize {
 		return nil, fmt.Errorf("webpush: payload of %d bytes exceeds maximum plaintext size of %d bytes", len(plaintext), MaxPlaintextSize)

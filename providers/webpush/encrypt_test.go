@@ -49,7 +49,7 @@ func mustDecodeB64URL(t *testing.T, s string) []byte {
 // in both directions (e.g. a wrong HKDF info string used consistently on
 // both sides) would still round-trip correctly while being wrong per the
 // RFC, and there is no external Web Push implementation available to
-// interop-test against in this dependency-free module.
+// interop-test against in this module.
 func TestEncryptAES128GCMWithKeys_RFC8291AppendixAVector(t *testing.T) {
 	asPrivateRaw := mustDecodeB64URL(t, rfc8291ASPrivate)
 	ephemeral, err := ecdh.P256().NewPrivateKey(asPrivateRaw)

@@ -1,6 +1,6 @@
 # lefthook.yml
 # Scaled down from Charon's lefthook.yml (/projects/Charon/lefthook.yml) for a small,
-# dependency-free Go library — no frontend, no Docker, no GORM/Trivy/semgrep/gitleaks surface.
+# Go library — no frontend, no Docker, no GORM/Trivy/semgrep/gitleaks surface.
 #
 # INSTALL:  lefthook install
 # MANUAL PIPELINES:
