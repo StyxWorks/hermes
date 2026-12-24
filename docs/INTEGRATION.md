@@ -154,8 +154,9 @@ sender := discord.New(discord.Config{WebhookURL: "https://discord.com/api/webhoo
 
 Every provider follows this same two-path shape. `providers/email` is the one exception worth
 flagging here: its `Mailer` (your own SMTP wrapper) is a host-constructed Go value, not plain data,
-so it goes directly into the registry's config map rather than a string/number — see
-[providers/email](providers/email.md).
+so it goes directly into the registry's config map rather than a string/number. A
+`TemplateRenderer` of your own receives a `msg.Body` that can hold line breaks, and must show them
+itself. See [providers/email](providers/email.md).
 
 Each provider has its own page under `docs/providers/` with the full config-field reference, a
 worked example in both constructor forms, and provider-specific notes/caveats — start at the
@@ -200,6 +201,16 @@ if err != nil {
 	// module makes no decision for you beyond in-request retry/backoff.
 }
 ```
+
+The HTTP providers keep configured secrets out of these errors, within the
+[stated limits](../SECURITY.md#scope). Errors from your own `Mailer`, `TemplateRenderer` and
+`Encryptor` are wrapped unchanged, so keep secrets out of them.
+
+If you call `wrapper.Send` yourself, list the request's secrets in `transport.Request.Secrets`, so
+that no excerpt of a provider's error message holding one is reported.
+
+**Upgrading:** `transport.Request` has a new field, `Secrets`. An unkeyed `transport.Request{...}`
+literal no longer compiles: use field names.
 
 ### The encryptor seam
 

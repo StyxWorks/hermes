@@ -158,8 +158,8 @@ including Charon's "detailed" shape.
 **`email`.** The body keeps `\n` and `\t`; `\r\n` and a lone `\r` each become `\n`; other control
 characters are removed. The title is unchanged, so the subject stays one line. A host's
 `TemplateRenderer` now receives line breaks. A host's HTML renderer must preserve them (Charon's
-templates collapse them; follow-up StyxWorks/charon#2423). Hermes's email provider needs no other
-change.
+templates collapse them; follow-up StyxWorks/charon#2423). Hermes's built-in default template
+changes too: it writes each line break as `<br>`.
 
 Proof: `providers/all/content_test.go` sends a marker title and body with no template to every
 provider and looks for both in **the field the service displays** (a test-owned table; `webpush` is
