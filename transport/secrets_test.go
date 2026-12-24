@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -104,5 +105,19 @@ func TestSendCreateRequestErrorIsFixed(t *testing.T) {
 	}
 	if errors.Unwrap(err) != nil {
 		t.Errorf("unexpected wrapped error %v", errors.Unwrap(err))
+	}
+}
+
+// Repeated pieces must not repeat the work of reading a large reply.
+func TestDistinctSecrets(t *testing.T) {
+	var secrets []string
+	for range 1000 {
+		secrets = append(secrets, "bb", "", "A", "a", "Bb")
+	}
+	if got, want := distinctSecrets(secrets), []string{"a", "bb"}; !slices.Equal(got, want) {
+		t.Errorf("got %d values %.40q, want %q", len(got), got, want)
+	}
+	if got := distinctSecrets([]string{""}); len(got) != 0 {
+		t.Errorf("empty values: got %q", got)
 	}
 }

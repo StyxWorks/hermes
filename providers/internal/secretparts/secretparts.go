@@ -102,8 +102,10 @@ const appriseSeparators = "/@:?&=,"
 
 // Apprise returns the pieces of an Apprise URL: the text after "://", or all of
 // it if there is none, split at any of "/@:?&=,". It is not parsed as a URL,
-// since Apprise URLs often are not valid ones. After the first "?", a piece
-// followed by "=" is a parameter name and is left out.
+// since Apprise URLs often are not valid ones. After the first "?", a piece that
+// directly follows that "?" or a "&", and is followed by "=", is a parameter
+// name and is left out. Every other piece is kept, so that a value holding or
+// ending in "=" is not lost.
 func Apprise(rawURL string) []string {
 	rest := strings.TrimSpace(rawURL)
 	if _, after, ok := strings.Cut(rest, "://"); ok {
@@ -111,7 +113,8 @@ func Apprise(rawURL string) []string {
 	}
 
 	var p parts
-	query := false
+	// atName is true where a parameter name would start.
+	query, atName := false, false
 	for {
 		end := strings.IndexAny(rest, appriseSeparators)
 		if end < 0 {
@@ -119,9 +122,10 @@ func Apprise(rawURL string) []string {
 			return p
 		}
 		separator := rest[end]
-		if !query || separator != '=' {
+		if !atName || separator != '=' {
 			p.addEscaped(rest[:end])
 		}
+		atName = (separator == '?' && !query) || (separator == '&' && query)
 		query = query || separator == '?'
 		rest = rest[end+1:]
 	}

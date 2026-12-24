@@ -53,6 +53,12 @@ func TestApprise(t *testing.T) {
 		"user", "pass", "host.example", "25", "aa", "bb", "dd", "ee")
 	check(t, "parameter names left out", Apprise("tgram://bot/chat?to=who&user=me&flag&x=a:b"),
 		"bot", "chat", "who", "me", "flag", "a", "b")
+	check(t, "value ending in =", Apprise("x://h?token=Ab1="), "h", "Ab1")
+	check(t, "value ending in ==", Apprise("x://h?pass=Secr3tX==&to=who"), "h", "Secr3tX", "who")
+	check(t, "value containing =", Apprise("x://h?k=aa=bb=cc&j=dd"), "h", "aa", "bb", "cc", "dd")
+	check(t, "value containing other separators", Apprise("x://h?k=aa:bb=cc@dd=ee,ff=?gg="),
+		"h", "aa", "bb", "cc", "dd", "ee", "ff", "gg")
+	check(t, "empty parameters", Apprise("x://h?&&to=who&=vv"), "h", "who", "vv")
 	check(t, "= before the query", Apprise("x://aa=bb/cc"), "aa", "bb", "cc")
 	check(t, "as written and decoded", Apprise("x://p%40q/r+s"), "p%40q", "p@q", "r+s")
 	check(t, "bad escape", Apprise("x://p%zz"), "p%zz")

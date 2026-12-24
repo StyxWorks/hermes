@@ -80,9 +80,10 @@ func (c *Client) dispatchURL() (string, error) {
 // Telegram shows no title of its own. When the payload has no "text", the text
 // sent is its "title" and "message" on separate lines. If that is over 4096
 // characters and "message" alone is not, it is cut to 4096. "message" is sent
-// without the title if it is over 4096 itself, or if the cut would keep none of
-// it. A payload with "parse_mode" or "entities" gets "message" alone, as a title
-// or a cut could break its markup or shift its offsets.
+// without the title if it is over 4096 itself, or if the cut would keep nothing
+// of it but whitespace. A payload with "parse_mode" or "entities" gets
+// "message" alone, as a title or a cut could break its markup or shift its
+// offsets.
 func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 	tmplStr := render.SelectTemplate(c.cfg.Template, c.cfg.CustomTemplate, render.MinimalTemplate, render.DetailedTemplate)
 	rendered, err := render.Render(tmplStr, render.TemplateData(msg))

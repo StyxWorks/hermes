@@ -1,6 +1,9 @@
 package render
 
-import "unicode/utf16"
+import (
+	"strings"
+	"unicode/utf16"
+)
 
 // MessageWithTitle returns the text to send for a payload that has a "message"
 // for a service that shows no title of its own: title and message on separate
@@ -9,8 +12,8 @@ import "unicode/utf16"
 //
 // limit is the most UTF-16 code units the service takes, or 0 for no limit. If
 // both do not fit but message alone does, they are cut to the limit. message is
-// returned as it is if it does not fit either, or if the cut would keep none of
-// it: it is never cut away entirely.
+// returned as it is if it does not fit either, or if the cut would keep nothing
+// of it but whitespace: it is never cut away entirely.
 func MessageWithTitle(message, title any, limit int) any {
 	text, isText := message.(string)
 	heading, _ := title.(string)
@@ -26,8 +29,10 @@ func MessageWithTitle(message, title any, limit int) any {
 	}
 	cut := cutUTF16(combined, limit)
 	if cut != combined {
-		// The title and the line break leave no room for any of the text.
-		lost := text != "" && len(cut) <= len(heading)+len("\n")
+		// The title and the line break may leave no room for anything of the
+		// text that can be seen.
+		kept := cut[min(len(cut), len(heading)+len("\n")):]
+		lost := strings.TrimSpace(text) != "" && strings.TrimSpace(kept) == ""
 		if lost || cutUTF16(text, limit) != text {
 			return message
 		}

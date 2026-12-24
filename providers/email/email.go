@@ -15,6 +15,10 @@ import (
 // Mailer transports an already-composed email. The host application owns
 // SMTP configuration, authentication, and connection lifecycle — this
 // package never sees credentials.
+//
+// htmlBody can contain lines taken from the message, including a lone ".", when
+// a TemplateRenderer keeps its line breaks, so a hand-rolled SMTP Mailer must
+// dot-stuff.
 type Mailer interface {
 	Send(ctx context.Context, recipients []string, subject, htmlBody string) error
 }

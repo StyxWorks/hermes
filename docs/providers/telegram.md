@@ -48,7 +48,7 @@ templates), the `text` sent is its `title` and `message` on separate lines.
 
 - If that is over 4096 characters (counted in UTF-16 code units) and `message` alone is not, it is
   cut to 4096.
-- `message` is sent without the title if it is over 4096 itself, or if the cut would keep none of it.
+- `message` is sent without the title if it is over 4096 itself, or if the cut would keep nothing of it but spaces and line breaks.
 - A payload with `parse_mode` or `entities` gets `message` alone, as a title or a cut could break its
   markup or shift its offsets.
 

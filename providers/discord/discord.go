@@ -126,7 +126,7 @@ func isValidRedirectURL(rawURL string) bool {
 // nor "embeds", the content sent is its "title" and "message" on separate
 // lines. If that is over 2000 characters and "message" alone is not, it is cut
 // to 2000. "message" is sent without the title if it is over 2000 itself, or if
-// the cut would keep none of it.
+// the cut would keep nothing of it but whitespace.
 func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 	if err := ValidateWebhookURL(c.cfg.WebhookURL); err != nil {
 		return err

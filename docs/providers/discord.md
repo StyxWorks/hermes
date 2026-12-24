@@ -46,7 +46,7 @@ with the built-in templates), the `content` sent is its `title` and `message` on
 
 - If that is over 2000 characters (counted in UTF-16 code units) and `message` alone is not, it is
   cut to 2000.
-- `message` is sent without the title if it is over 2000 itself, or if the cut would keep none of it.
+- `message` is sent without the title if it is over 2000 itself, or if the cut would keep nothing of it but spaces and line breaks.
 
 **Upgrading:** earlier releases sent `message` alone. This also changes a custom template that
 outputs `title` and `message`: output `content` yourself to control the text.

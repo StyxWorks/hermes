@@ -6,6 +6,7 @@ import (
 	"net/http"
 	neturl "net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -32,18 +33,32 @@ func decodeEscapes(s string) string {
 // characters counts only where no letter or digit is directly next to it. Empty
 // values are ignored.
 func messageHoldsSecret(message string, secrets []string) bool {
-	if len(secrets) == 0 {
+	wanted := distinctSecrets(secrets)
+	if len(wanted) == 0 {
 		return false
 	}
 	for _, form := range []string{message, decodeEscapes(message)} {
 		form = strings.ToLower(form)
-		for _, secret := range secrets {
-			if secret != "" && containsSecret(form, strings.ToLower(secret)) {
+		for _, secret := range wanted {
+			if containsSecret(form, secret) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// distinctSecrets returns secrets lower-cased, without empty values and
+// repeats, so that each is looked for in a long message only once.
+func distinctSecrets(secrets []string) []string {
+	distinct := make([]string, 0, len(secrets))
+	for _, secret := range secrets {
+		if secret != "" {
+			distinct = append(distinct, strings.ToLower(secret))
+		}
+	}
+	slices.Sort(distinct)
+	return slices.Compact(distinct)
 }
 
 // containsSecret applies the matching rule of messageHoldsSecret to one
