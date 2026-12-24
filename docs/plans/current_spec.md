@@ -92,7 +92,9 @@ near 600, so the new client takes its own limits.
   merged in v1.18). So the bot **must cross-sign its device**. MSC4153 itself names this for bots.
 - Element announced enforcement for April 2026; its
   [support page](https://docs.element.io/latest/element-support/device-verification/how-to-verify-devices/)
-  now says the date is postponed, with one month's notice. Element Web has an opt-in setting.
+  now says the date is postponed, with one month's notice. Element Web can opt in with "exclude
+  insecure devices", which is a **Labs flag** (seen in the Element rehearsal), not the "only send to
+  verified users" setting.
 - Default rotation: `rotation_period_ms` 604800000, `rotation_period_msgs` 100.
 - Encryption cannot be turned off once a room has it, so a server reporting an encrypted room as
   unencrypted is misbehaving.
@@ -151,8 +153,9 @@ func (w *Wrapper) HTTPClient(baseURL string, limits HTTPClientLimits) (*http.Cli
 
 Contract (all goes in the doc comment):
 
-- `baseURL` must be an `http` or `https` URL with a host and no userinfo, query or fragment. An
-  error is also returned if the `ClientFactory` returns nil.
+- `baseURL` must be an `http` or `https` URL with a host and no userinfo, query or fragment; its
+  path is not used. The validator is not asked about it here. An error is also returned if the
+  `ClientFactory` returns nil.
 - Built from one call to the factory, on a copy. Its `Timeout`, `Jar`, transport and
   `CheckRedirect` are kept; a nil transport means `http.DefaultTransport`.
 - A request outside the origin of `baseURL` is refused before the validator is asked. "Origin" is
@@ -162,14 +165,24 @@ Contract (all goes in the doc comment):
   validator **returned**, with `Host` set from it, overriding any `Host` the caller set. The
   caller's request is not modified. A relative redirect resolves against the URL as requested, and
   the result is checked and rewritten again.
-- Same redirect rules as `Send`: only `307`/`308` within the origin.
-- `Accept-Encoding` is removed, so the transport decompresses transparently and the response limit
-  applies to the decompressed bytes. A response still marked with a `Content-Encoding` other than
-  `identity` fails.
+- Same redirect rules as `Send`: only `307`/`308` within the origin, whatever the request method. A
+  redirect target outside the origin is validated first and then refused. The validator may be asked
+  twice about each redirect target.
+- The headers `Host`, `Content-Length`, `Transfer-Encoding`, `Trailer`, `Connection`, `Upgrade` and
+  `Accept-Encoding` are removed in any letter case, and the caller's `TransferEncoding` and `Trailer`
+  fields are cleared: they could change how the request is framed or routed.
+- Without `Accept-Encoding` the transport decompresses transparently, so the response limit applies
+  to the decompressed bytes. A response still marked with a `Content-Encoding` other than `identity`
+  fails.
+- If the validator returns a URL of another origin, or the caller set another `Host`, `Cookie`
+  headers are removed from the request and `Set-Cookie` from the response.
+- `CloseIdleConnections` is forwarded to the factory's transport.
 - The request body, of known or unknown length, is read up to the limit before anything is sent; a
   longer one fails and sends nothing. A refused request's body is closed.
 - No retries, no header allowlist, no error sanitising: `net/http` errors can quote URLs.
-- **Wrap the returned client's `Transport`; never replace it**, as the checks live there.
+- **Wrap the returned client's `Transport`; never replace it**, as the checks live there. A wrapper
+  must forward `CloseIdleConnections`, **the `e2ee` `keys/query` filter (section 6.3) included**.
+  Keep the client's `CheckRedirect` too.
 - As for `Send`, the factory's client must check IP addresses at dial time: URL validation alone
   does not stop DNS rebinding.
 
@@ -181,16 +194,19 @@ SSRF code.
 
 ```go
 // Encryptor turns the content of an m.room.message event into the content of
-// an m.room.encrypted event. github.com/styxworks/hermes/providers/matrix/e2ee
-// provides one. Implementations must be safe for concurrent use and must not
-// put secrets in errors.
+// an m.room.encrypted event. Hermes does not ship an implementation yet: one is
+// planned as a separate module, github.com/styxworks/hermes/providers/matrix/e2ee
+// (issue 199). Implementations must be safe for concurrent use and must not put
+// secrets in errors.
 type Encryptor interface {
 	Encrypt(ctx context.Context, req EncryptRequest) (json.RawMessage, error)
 }
 
 // EncryptRequest is one message to encrypt.
 type EncryptRequest struct {
-	// HomeserverURL is the checked base URL, without a trailing slash.
+	// HomeserverURL is the base URL, without a trailing slash. Only its form
+	// has been checked, NOT by the URLValidator: reach it only through
+	// (*transport.Wrapper).HTTPClient or an equivalent guard.
 	HomeserverURL string
 	// AccessToken is secret.
 	AccessToken string
@@ -221,22 +237,23 @@ encryptor and the `PUT` use the same ones.
 | Case | Result |
 |---|---|
 | `Encrypt` false | As today (plain `m.room.message`, also into encrypted rooms) |
-| `Encrypt` true, `Encryptor` nil or a typed nil pointer | Error before rendering or any request |
+| `Encrypt` true, `Encryptor` nil, or holding a nil pointer, map, slice, channel, function or unsafe pointer | Error before rendering or any request |
 | `Encryptor` returns an error | `failed to encrypt matrix message: %w`; nothing sent |
 | Result fails the check below | Error; nothing sent |
 | Otherwise | `PUT .../send/m.room.encrypted/{txnId}` through the Wrapper. Retries reuse ciphertext and ID |
 
 The result check is an **allowlist**: decode into a map; the only keys allowed are `algorithm`,
 `ciphertext`, `sender_key`, `session_id` and `device_id`, each a string; `algorithm` is
-`m.megolm.v1.aes-sha2`; `ciphertext` is not empty. The **re-marshaled map** is what is sent, so the
+`m.megolm.v1.aes-sha2`; `ciphertext` is not empty and is unpadded standard base64 (strict, no line
+breaks), so plain text echoed back is refused. The **re-marshaled map** is what is sent, so the
 bytes sent are the ones checked. (A denylist would miss the next plaintext field.)
 
 Unrendered or empty messages fail as today, before encryption.
 
 Registry (`register.go`): optional keys `"encrypt"` (bool) and `"encryptor"` (`matrix.Encryptor`).
 Strict, unlike other keys. Factory errors: `"encrypt"` present and not a bool, including `nil` and
-the string `"true"`; `"encryptor"` present as a typed nil pointer or a value that is not an
-`Encryptor`; `"encrypt": true` without an encryptor.
+the string `"true"`; `"encryptor"` present as `nil`, a nil value of any of the kinds above, or a
+value that is not an `Encryptor`; `"encrypt": true` without an encryptor.
 
 Package doc and `docs/providers/matrix.md` change from "not encrypted" to "not encrypted unless
 `Encrypt` is set".
@@ -501,9 +518,10 @@ recovery key re-pins and re-signs.
 ### 6.6 Account and device setup (documented for users)
 
 - Use a **dedicated bot account**, invited and joined to the room.
-- **Once, in Element, logged in as the bot:** set up recovery (this creates cross-signing and
-  secret storage) and keep the recovery key. **Then log that Element session out**, or it keeps
-  receiving room keys. Cross-signing and secret storage stay with the account.
+- **Once, in Element, logged in as the bot:** set up recovery with "Create recovery key" (this
+  creates cross-signing and secret storage) and keep the key. **Then use "Remove this device"** on
+  that Element session, or it keeps receiving room keys. Cross-signing and secret storage stay with
+  the account. User docs must use these two labels.
 - Create a **new device** for Hermes and give its token to nothing else:
   `POST /_matrix/client/v3/login` with `m.login.password`. A token copied from Element will not
   work: that device already has keys.
@@ -702,7 +720,8 @@ still free to change:
 
 **Manual run (gate for step 4):** local homeserver; cross-signing and recovery set up **in
 Element** for the bot; `Setup` with that recovery key; a message sent twice across a process
-restart; a second Element user reads both with "exclude insecure devices" on. Then take that
+restart; a second Element user reads both with the "exclude insecure devices" Labs flag on (not the
+"only send to verified users" setting). Then take that
 user's Element device offline, send **more than 50 messages from fresh processes** (claims go past
 its one-time keys into the fallback key), bring it online, and read them all.
 
@@ -713,7 +732,7 @@ its one-time keys into the fallback key), bring it online, and read them all.
 | 1 | `docs: plan Matrix encryption` | this file | n/a |
 | 2 | `feat: add a guarded HTTP client to the transport` | `transport/client.go`, `client_test.go`, `example_test.go` | Definition of Done |
 | 3 | `feat: add an opt-in encryptor to the Matrix provider` | `providers/matrix/{encrypt,matrix,register}.go` and tests | Definition of Done; independent of commit 2 |
-| 4 | `docs: document the Matrix encryption seam` | `docs/providers/matrix.md`, `README.md`, `docs/INTEGRATION.md`, `ARCHITECTURE.md` | docs site build |
+| 4 | `docs: document the Matrix encryption seam` | `docs/providers/{matrix,index}.md`, `README.md`, `docs/INTEGRATION.md`, `ARCHITECTURE.md`, `SECURITY.md`, doc comments in `transport/client.go` and `providers/matrix/encrypt.go`, this file | docs site build |
 | 5 | `docs: add the QA report` | `docs/reports/qa_report.md` | n/a |
 
 ### PR 2: the module
@@ -726,7 +745,7 @@ its one-time keys into the fallback key), bring it online, and read them all.
 | 4 | `ci: require the Matrix encryption module in coverage` | the "e2ee present" check in `test-coverage.sh` | script |
 | 5 | `feat: encrypt Matrix messages` | `Encrypt`, `ResetUser`, fake homeserver | as commit 3 |
 | 6 | `feat: set up and cross-sign the Matrix device` | `Setup`, `example_test.go`, integration test | as commit 3 |
-| 7 | `docs: document Matrix encryption` | module `README.md`, `docs/providers/matrix.md`, `README.md`, `SECURITY.md`, `ARCHITECTURE.md`, `CONTRIBUTING.md`, `CLAUDE.md` layout note | docs site build |
+| 7 | `docs: document Matrix encryption` | module `README.md`, `docs/providers/matrix.md`, `README.md`, `SECURITY.md`, `ARCHITECTURE.md`, `CONTRIBUTING.md`, `CLAUDE.md` layout note; drop "planned"/"not shipped yet" there, in `docs/INTEGRATION.md` and in the `matrix.Encryptor` doc comment | docs site build |
 | 8 | `docs: add the QA report` | `docs/reports/qa_report.md` | n/a |
 
 No `feat:` commit in PR 2 touches a root file. Merge title and body: section 8.2.

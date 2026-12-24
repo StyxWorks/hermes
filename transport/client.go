@@ -40,9 +40,10 @@ var (
 // http.DefaultTransport.
 //
 // A request outside the origin of baseURL is refused before the validator is
-// asked. A redirect target is validated first and then refused. The origin rule is the one for redirects in Send: the same host name,
-// ignoring ASCII case only, with the same scheme and port, or an upgrade from
-// http to https on the default ports.
+// asked. A redirect target outside the origin is validated first and then
+// refused. The origin rule is the one for redirects in Send: the same host
+// name, ignoring ASCII case only, with the same scheme and port, or an upgrade
+// from http to https on the default ports.
 //
 // Each request, and each redirect target, gets the checks of Send: query
 // authentication keys are rejected, the URLValidator must accept the URL, and

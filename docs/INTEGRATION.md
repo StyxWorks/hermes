@@ -82,7 +82,7 @@ lifecycle, your background job scheduler, or your config file format.
 
 The module has zero database/framework/HTTP-server knowledge by design: every environment-specific
 concern is a constructor-injected interface (`transport.ClientFactory`, `transport.URLValidator`,
-`email.Mailer`, `email.TemplateRenderer`). This is what makes it equally usable from a Gin+GORM web
+`email.Mailer`, `email.TemplateRenderer`, `matrix.Encryptor`). This is what makes it equally usable from a Gin+GORM web
 app, a CLI tool, or a serverless function â€” nothing in the module assumes any of those. It's also
 why the provider registry (`notify.New`) accepts a generic `map[string]any` rather than forcing a
 specific config-file format, struct tag convention, or framework binding: the registry boundary has
@@ -171,8 +171,9 @@ worked example in both constructor forms, and provider-specific notes/caveats â€
   `ConfigKey`/`URLs` modes for Apprise, which also does not retry a request that may have been
   delivered (server-side fan-out), so your client timeout must cover the whole fan-out.
 - **Matrix** (`providers/matrix`) sends to a room on a homeserver. Messages are not end-to-end
-  encrypted, even in encrypted rooms, and a homeserver on a private network needs your own
-  `URLValidator`: see [providers/matrix](providers/matrix.md) before you wire it in.
+  encrypted, even in encrypted rooms, unless you [supply an encryptor](#the-encryptor-seam), and a
+  homeserver on a private network needs your own `URLValidator`: see
+  [providers/matrix](providers/matrix.md) before you wire it in.
 - **Notifiarr** (`providers/notifiarr`) is a hosted service that posts to a Discord channel; the
   self-hosted Notifiarr client does not relay notifications. The API key is part of the request
   URL, and its success response has not been confirmed against a live account: see
@@ -199,6 +200,43 @@ if err != nil {
 	// module makes no decision for you beyond in-request retry/backoff.
 }
 ```
+
+### The encryptor seam
+
+`matrix.Config.Encryptor` is where Matrix end-to-end encryption plugs in. You implement one method,
+`Encrypt(ctx, matrix.EncryptRequest) (json.RawMessage, error)`, set `Config.Encrypt`, and `Send`
+posts the result instead of the plain message, or fails without sending it. Hermes does not ship an
+implementation yet: a separate module is
+[planned](https://github.com/StyxWorks/hermes/issues/199), so that hosts which do not encrypt get no
+new dependencies. The contract and an example are on
+[the Matrix page](providers/matrix.md#end-to-end-encryption).
+
+### Calling a provider's API yourself
+
+An encryptor, or other code of yours that must call a provider's API, can get a guarded client from
+the same `Wrapper`, so your `ClientFactory` and `URLValidator` apply to it too:
+
+```go
+client, err := wrapper.HTTPClient("https://api.example.com", transport.HTTPClientLimits{
+	MaxRequestBytes:  4 << 20, // zero means transport.MaxRequestBodyBytes
+	MaxResponseBytes: 4 << 20, // zero means transport.MaxResponseBodyBytes
+})
+```
+
+Use `Send` to deliver notifications; this client differs from it:
+
+- It is bound to the origin of the base URL (the base URL's path is not used). A request elsewhere is
+  refused.
+- There are no retries, no header allowlist and no error sanitising: its errors can quote URLs.
+- Framing and routing headers (`Host`, `Content-Length`, `Transfer-Encoding`, `Trailer`,
+  `Connection`, `Upgrade`, `Accept-Encoding`) are removed. A request body is read into memory before
+  it is sent.
+- Cookies are dropped if your validator returns a URL of another origin, or you set another `Host`.
+- The checks live in the client's `Transport`: wrap it if you need to, never replace it, and forward
+  `CloseIdleConnections`. Keep its `CheckRedirect` too.
+- As with `Send`, only dial-time checks in your `ClientFactory`'s client stop DNS rebinding.
+
+The doc comment of `Wrapper.HTTPClient` has the full contract.
 
 ### Template limits
 
@@ -233,7 +271,7 @@ a limit returns an error and sends nothing.
 
 `transport.Wrapper.Send`, and so every provider except email, stops waiting and retrying once `ctx`
 ends, including in the middle of a backoff delay. `providers/email` passes `ctx` to your `Mailer`,
-which decides how to honor it.
+and `providers/matrix` passes it to your `Encryptor`; each decides how to honor it.
 
 The destination is validated before anything is sent, and each redirect target again. The built-in
 validator's DNS lookup stops when `ctx` ends. A validator you supply with

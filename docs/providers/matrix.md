@@ -1,11 +1,14 @@
 # Matrix
 
 `providers/matrix` sends a message to a [Matrix](https://matrix.org/) room through a homeserver's
-Client-Server API, as one `m.room.message` event.
+Client-Server API, as one `m.room.message` event, or, with [encryption](#end-to-end-encryption) turned
+on, one `m.room.encrypted` event.
 
-**Messages are not end-to-end encrypted, even in encrypted rooms.** The provider does not detect
-encryption; a homeserver can accept the unencrypted event, and can then read its text. Encryption is
-tracked in [issue #199](https://github.com/StyxWorks/hermes/issues/199).
+**Messages are not end-to-end encrypted, even in encrypted rooms, unless you set `Encrypt` and supply
+an `Encryptor`.** The provider does not detect encryption; a homeserver can accept the unencrypted
+event, and can then read its text. Hermes provides the seam only: it does not ship an encryptor yet.
+One is planned as a separate module
+([issue #199](https://github.com/StyxWorks/hermes/issues/199)).
 
 ## Config
 
@@ -17,6 +20,8 @@ tracked in [issue #199](https://github.com/StyxWorks/hermes/issues/199).
 | `MsgType` | No | `"m.text"` (default) or `"m.notice"`. |
 | `Template` | No | JSON payload shape: `"minimal"` (default), `"detailed"`, or `"custom"` (uses `CustomTemplate`). An empty or unknown value with a non-empty `CustomTemplate` uses the custom one. |
 | `CustomTemplate` | No | A Go `text/template` string; see [Custom templates](#custom-templates). |
+| `Encrypt` | No | Turns on end-to-end encryption. If the message cannot be encrypted, `Send` returns an error and sends nothing. |
+| `Encryptor` | With `Encrypt` | Your `matrix.Encryptor`; see [End-to-end encryption](#end-to-end-encryption). Ignored by the typed constructor when `Encrypt` is false. |
 
 ## Usage
 
@@ -49,7 +54,7 @@ sender, err := notify.New("matrix", map[string]any{
 })
 ```
 
-The registry also reads `template` and `custom_template`.
+The registry also reads `template`, `custom_template`, `encrypt` and `encryptor`.
 
 ## What is sent
 
@@ -87,6 +92,113 @@ sender := matrix.New(matrix.Config{
 - Line breaks in a value are not turned into `<br>`, and HTML clients collapse runs of spaces.
 - When `formatted_body` is non-empty, `title` is not sent: include the title in both `message` and
   `formatted_body`, as above.
+
+## End-to-end encryption
+
+Encryption is off by default. You turn it on by supplying a `matrix.Encryptor`, which does all the
+Olm and Megolm work: device keys, sessions, key sharing, and deciding who gets a key. Hermes does not
+ship one yet. A separate module, `providers/matrix/e2ee`, is planned
+([issue #199](https://github.com/StyxWorks/hermes/issues/199)) and is not available to `go get`.
+
+```go
+type Encryptor interface {
+	Encrypt(ctx context.Context, req EncryptRequest) (json.RawMessage, error)
+}
+
+type EncryptRequest struct {
+	HomeserverURL string          // base URL, no trailing slash; NOT checked by the URLValidator
+	AccessToken   string          // secret
+	RoomID        string          // validated
+	Content       json.RawMessage // the plain m.room.message content
+}
+```
+
+A skeleton, with your encryption code behind the `seal` field:
+
+```go
+// encryptedContent is what Send accepts: these fields only, all strings.
+type encryptedContent struct {
+	Algorithm  string `json:"algorithm"` // "m.megolm.v1.aes-sha2"
+	Ciphertext string `json:"ciphertext"`
+	SenderKey  string `json:"sender_key"`
+	SessionID  string `json:"session_id"`
+	DeviceID   string `json:"device_id"`
+}
+
+type hostEncryptor struct {
+	wrapper *transport.Wrapper
+	// seal is your Olm/Megolm code. It reaches the homeserver only through
+	// client, and must be safe for concurrent use.
+	seal func(ctx context.Context, client *http.Client, req matrix.EncryptRequest) (encryptedContent, error)
+}
+
+var _ matrix.Encryptor = (*hostEncryptor)(nil)
+
+func (e *hostEncryptor) Encrypt(ctx context.Context, req matrix.EncryptRequest) (json.RawMessage, error) {
+	client, err := e.wrapper.HTTPClient(req.HomeserverURL, transport.HTTPClientLimits{})
+	if err != nil {
+		return nil, err
+	}
+	content, err := e.seal(ctx, client, req)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(content)
+}
+```
+
+Inject it through either constructor. `seal` stands for your function:
+
+```go
+encryptor := &hostEncryptor{wrapper: wrapper, seal: seal}
+
+sender := matrix.New(matrix.Config{
+	HomeserverURL: "https://matrix.example.org",
+	RoomID:        "!abc123:example.org",
+	AccessToken:   os.Getenv("MATRIX_ACCESS_TOKEN"),
+	Encrypt:       true,
+	Encryptor:     encryptor,
+}, wrapper)
+```
+
+```go
+sender, err := notify.New("matrix", map[string]any{
+	"transport":      wrapper,
+	"homeserver_url": "https://matrix.example.org",
+	"room_id":        "!abc123:example.org",
+	"access_token":   os.Getenv("MATRIX_ACCESS_TOKEN"),
+	"encrypt":        true,
+	"encryptor":      encryptor,
+})
+```
+
+What `Send` does with `Encrypt` set:
+
+- It never falls back to plain text. A missing or nil `Encryptor` (including a nil pointer, map,
+  slice, channel or function in the interface) is an error before anything is rendered or sent.
+- An error from the encryptor is returned wrapped (`failed to encrypt matrix message: ...`), and the
+  provider sends nothing.
+- The result must be a JSON object with no fields but `algorithm`, `ciphertext`, `sender_key`,
+  `session_id` and `device_id`, each a string. `algorithm` must be `m.megolm.v1.aes-sha2`, and
+  `ciphertext` non-empty, unpadded standard base64. Anything else is an error. What passed the check
+  is re-encoded and sent.
+- That check catches mistakes such as echoing the content back. It cannot tell whether the ciphertext
+  is really encrypted, or whether anyone in the room can read it: both are the encryptor's job, as is
+  checking that the room is encrypted.
+- Retries within one `Send` reuse the ciphertext and transaction ID.
+
+Writing an encryptor:
+
+- `HomeserverURL` has only had its form checked. Reach it only through
+  `(*transport.Wrapper).HTTPClient` or an equivalent guard. If you wrap that client's `Transport`,
+  forward `CloseIdleConnections`; never replace it.
+- Honor `ctx`: `Send` waits for `Encrypt` to return.
+- Keep secrets, including `AccessToken`, out of errors and logs. Errors from the client above can
+  quote URLs.
+
+In the registry, `encrypt` and `encryptor` are strict, unlike the other keys: `encrypt` must be a
+`bool` (`"true"` and `nil` are errors), an `encryptor` key that is present must hold a non-nil
+`matrix.Encryptor`, even with encryption off, and `encrypt: true` without one is an error.
 
 ## Notes / caveats
 
@@ -139,5 +251,5 @@ sender := matrix.New(matrix.Config{
 - The Matrix `errcode` is not surfaced.
 - The server's `error` text is left out, leaving only the status, when it shares 8 or more
   consecutive characters with a secret of the request. For Matrix that includes the room ID (so
-  often the server name) and the event type `m.room.message`. See the doc comment of
+  often the server name) and the event type (`m.room.message` or `m.room.encrypted`). See the doc comment of
   `transport.Wrapper.Send`.
