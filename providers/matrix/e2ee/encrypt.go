@@ -79,14 +79,11 @@ func (e *Encryptor) attempt(ctx context.Context, req matrix.EncryptRequest) (jso
 	}
 
 	c := &call{ctx: ctxQuiet, memory: memory, state: s}
-	c.mach = crypto.NewOlmMachine(client, &quiet, memory, settings)
+	c.mach = newMachine(client, memory, settings)
 	if err := c.mach.Load(ctxQuiet); err != nil {
 		return nil, nil, errors.New("e2ee: the Olm account could not be loaded")
 	}
 	defer c.mach.Destroy()
-	c.mach.SendKeysMinTrust = id.TrustStateCrossSignedTOFU
-	c.mach.DontStoreOutboundKeys = true
-	c.mach.DisableDeviceChangeKeyRotation = true // rotation is decided here
 
 	delete(users, s.UserID)
 	for userID := range users {
@@ -129,25 +126,31 @@ func (e *Encryptor) attempt(ctx context.Context, req matrix.EncryptRequest) (jso
 }
 
 // checkOwnDevice fails unless the homeserver publishes the pinned master key for
-// the bot, and this device, with its own keys, is signed by a self-signing key
-// that the pinned master key signed. Without this check mautrix would trust a
-// new master key on first use.
+// the bot, and this device is cross-signed under it. Without this check mautrix
+// would trust a new master key on first use.
 func (c *call) checkOwnDevice(answer keyAnswer, own *id.Device) error {
-	userID := c.state.UserID
-	selfSigning := answer.selfSigning[userID]
-	if answer.master[userID] != c.state.OwnMasterKey || selfSigning == "" || own == nil ||
-		own.SigningKey != c.memory.Account.SigningKey() || own.IdentityKey != c.memory.Account.IdentityKey() {
-		return ErrNotSetUp
-	}
-	keySigned, err := c.memory.IsKeySignedBy(c.ctx, userID, selfSigning, userID, c.state.OwnMasterKey)
-	if err != nil || !keySigned {
-		return ErrNotSetUp
-	}
-	deviceSigned, err := c.memory.IsKeySignedBy(c.ctx, userID, own.SigningKey, userID, selfSigning)
-	if err != nil || !deviceSigned {
+	if !crossSigned(c.ctx, c.memory, answer, c.state.UserID, c.state.OwnMasterKey, own, c.memory.Account) {
 		return ErrNotSetUp
 	}
 	return nil
+}
+
+// crossSigned reports whether a keys/query answer publishes master for userID,
+// and shows device, with the keys of account, signed by a self-signing key that
+// master signed. memory holds the signatures that mautrix verified in the
+// answer.
+func crossSigned(ctx context.Context, memory *crypto.MemoryStore, answer keyAnswer, userID id.UserID, master id.Ed25519, device *id.Device, account *crypto.OlmAccount) bool {
+	selfSigning := answer.selfSigning[userID]
+	if master == "" || answer.master[userID] != master || selfSigning == "" || device == nil ||
+		device.SigningKey != account.SigningKey() || device.IdentityKey != account.IdentityKey() {
+		return false
+	}
+	keySigned, err := memory.IsKeySignedBy(ctx, userID, selfSigning, userID, master)
+	if err != nil || !keySigned {
+		return false
+	}
+	deviceSigned, err := memory.IsKeySignedBy(ctx, userID, device.SigningKey, userID, selfSigning)
+	return err == nil && deviceSigned
 }
 
 // recipients sorts out which of the devices in the answer may be given the key,

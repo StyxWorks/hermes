@@ -5,6 +5,7 @@
 // An Encryptor implements matrix.Encryptor. It sends only: it has no /sync loop
 // and receives nothing.
 //
-// The package is not complete: it does not yet set up a device, which an
-// Encryptor needs before it can encrypt.
+// Before an Encryptor can encrypt, Setup cross-signs its device. That needs a
+// device from a new login, and an account that already has cross-signing and a
+// recovery key.
 package e2ee

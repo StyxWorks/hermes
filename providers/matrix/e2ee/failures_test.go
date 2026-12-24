@@ -24,7 +24,11 @@ func (e *env) clean(t *testing.T, err error) {
 	if httpErr := (mautrix.HTTPError{}); errors.As(err, &httpErr) {
 		t.Errorf("the error wraps a mautrix error: %v", err)
 	}
-	for _, secret := range []string{e.bot.token, serverText, "secret plain text", string(testPickleKey), "syt_secret"} {
+	secrets := []string{e.bot.token, serverText, "secret plain text", string(testPickleKey), "syt_secret"}
+	if e.recoveryKey != "" {
+		secrets = append(secrets, e.recoveryKey, strings.ReplaceAll(e.recoveryKey, " ", ""))
+	}
+	for _, secret := range secrets {
 		if strings.Contains(err.Error(), secret) {
 			t.Errorf("the error holds %q: %v", secret, err)
 		}

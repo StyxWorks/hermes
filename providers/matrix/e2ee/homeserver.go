@@ -11,6 +11,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/crypto"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
@@ -72,6 +73,17 @@ func requestError(ctx context.Context, step string, err error) error {
 		}
 	}
 	return fmt.Errorf("e2ee: %s failed: no usable answer", step)
+}
+
+// newMachine returns an OlmMachine for one call. It gives a room key only to
+// devices cross-signed by the identity first seen, keeps no copy of it, and
+// leaves it to this package to decide when a session ends.
+func newMachine(client *mautrix.Client, memory *crypto.MemoryStore, rooms *roomState) *crypto.OlmMachine {
+	mach := crypto.NewOlmMachine(client, &quiet, memory, rooms)
+	mach.SendKeysMinTrust = id.TrustStateCrossSignedTOFU
+	mach.DontStoreOutboundKeys = true
+	mach.DisableDeviceChangeKeyRotation = true
+	return mach
 }
 
 // roomState is the state of the one room of a call. It is the crypto.StateStore

@@ -39,6 +39,11 @@ type env struct {
 	cfg   Config
 	enc   *Encryptor
 
+	// Set by newSetupEnv: the bot account's Element session and the recovery
+	// key that it showed.
+	element     *peer
+	recoveryKey string
+
 	mu      sync.Mutex
 	skipped []Skipped
 	sent    int
@@ -50,7 +55,13 @@ func newEnv(t *testing.T, configure ...func(*Config)) *env {
 	e.bot = e.hs.addDevice(t, bot, botDevice).newIdentity(t)
 	e.hs.members[bot] = "join"
 	writeState(t, e.bot, e.store)
+	e.start(t, configure...)
+	return e
+}
 
+// start configures the Encryptor and makes it.
+func (e *env) start(t *testing.T, configure ...func(*Config)) {
+	t.Helper()
 	e.cfg = Config{
 		Wrapper:   testWrapper(),
 		Store:     e.store,
@@ -65,7 +76,6 @@ func newEnv(t *testing.T, configure ...func(*Config)) *env {
 		c(&e.cfg)
 	}
 	e.restart(t)
-	return e
 }
 
 // writeState stores what Setup will store for the device of p.

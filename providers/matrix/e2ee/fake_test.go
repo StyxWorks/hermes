@@ -61,6 +61,9 @@ type fakeHomeserver struct {
 	userSigning map[id.UserID]object
 	oneTimeKeys map[deviceID]map[string]any
 	inbox       map[deviceID][]toDeviceEvent
+	accountData map[id.UserID]map[string]json.RawMessage
+
+	mux *http.ServeMux
 
 	// override answers a request itself if it returns true.
 	override func(w http.ResponseWriter, r *http.Request) bool
@@ -83,8 +86,10 @@ func newFakeHomeserver(t *testing.T) *fakeHomeserver {
 		userSigning: map[id.UserID]object{},
 		oneTimeKeys: map[deviceID]map[string]any{},
 		inbox:       map[deviceID][]toDeviceEvent{},
+		accountData: map[id.UserID]map[string]json.RawMessage{},
 	}
 	mux := http.NewServeMux()
+	hs.mux = mux
 	const prefix = "/_matrix/client/v3"
 	mux.HandleFunc("GET "+prefix+"/account/whoami", hs.whoami)
 	mux.HandleFunc("GET "+prefix+"/rooms/{room}/state/{type}/{$}", hs.roomState)
@@ -95,6 +100,8 @@ func newFakeHomeserver(t *testing.T) *fakeHomeserver {
 	mux.HandleFunc("POST "+prefix+"/keys/device_signing/upload", hs.signingUpload)
 	mux.HandleFunc("POST "+prefix+"/keys/signatures/upload", hs.signaturesUpload)
 	mux.HandleFunc("PUT "+prefix+"/sendToDevice/{type}/{txn}", hs.sendToDevice)
+	mux.HandleFunc("GET "+prefix+"/user/{user}/account_data/{type}", hs.getAccountData)
+	mux.HandleFunc("PUT "+prefix+"/user/{user}/account_data/{type}", hs.putAccountData)
 	hs.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, maxFakeBody)
 		hs.mu.Lock()
@@ -334,6 +341,35 @@ func (hs *fakeHomeserver) sendToDevice(w http.ResponseWriter, r *http.Request) {
 			hs.inbox[to] = append(hs.inbox[to], toDeviceEvent{r.PathValue("type"), hs.caller(r).user, content})
 		}
 	}
+	reply(w, http.StatusOK, object{})
+}
+
+func (hs *fakeHomeserver) getAccountData(w http.ResponseWriter, r *http.Request) {
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	content, ok := hs.accountData[id.UserID(r.PathValue("user"))][r.PathValue("type")]
+	switch {
+	case hs.caller(r).user != id.UserID(r.PathValue("user")):
+		reply(w, http.StatusForbidden, object{"errcode": "M_FORBIDDEN", "error": "not yours"})
+	case !ok:
+		reply(w, http.StatusNotFound, object{"errcode": "M_NOT_FOUND", "error": "no such account data"})
+	default:
+		reply(w, http.StatusOK, content)
+	}
+}
+
+func (hs *fakeHomeserver) putAccountData(w http.ResponseWriter, r *http.Request) {
+	var content json.RawMessage
+	if !hs.decode(w, r, &content) {
+		return
+	}
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	user := hs.caller(r).user
+	if hs.accountData[user] == nil {
+		hs.accountData[user] = map[string]json.RawMessage{}
+	}
+	hs.accountData[user][r.PathValue("type")] = content
 	reply(w, http.StatusOK, object{})
 }
 

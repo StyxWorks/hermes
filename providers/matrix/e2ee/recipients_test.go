@@ -209,6 +209,9 @@ func TestDroppedKeyEntries(t *testing.T) {
 				e.restart(t)
 			}
 			e.hs.editQuery = func(answer map[string]object) {
+				if answer[tt.field][string(alice)] == nil {
+					return // a recipient asking about the bot
+				}
 				answer[tt.field][string(alice)] = secondKey(roundTrip(t, answer[tt.field][string(alice)]))
 			}
 

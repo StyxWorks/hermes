@@ -18,6 +18,15 @@ var (
 	// ErrNotSetUp means that the device is not set up, or that the bot's own
 	// cross-signing identity or the signature of its device has changed.
 	ErrNotSetUp = errors.New("e2ee: the device is not set up or its cross-signing has changed")
+	// ErrCrossSigningMissing means that the account has no cross-signing keys
+	// that are both published and held in secret storage.
+	ErrCrossSigningMissing = errors.New("e2ee: no cross-signing keys are published and held in secret storage")
+	// ErrRecoveryKeyRequired means that Setup cannot do its work, or confirm
+	// that it was done, without the recovery key.
+	ErrRecoveryKeyRequired = errors.New("e2ee: the recovery key is required to set up the device")
+	// ErrRecoveryKeyMismatch means that the recovery key is wrong, or that
+	// secret storage holds other cross-signing keys than those published.
+	ErrRecoveryKeyMismatch = errors.New("e2ee: the recovery key does not match the account's cross-signing identity")
 	// ErrRoomNotEncrypted means that encryption is not turned on in the room.
 	ErrRoomNotEncrypted = errors.New("e2ee: the room is not encrypted")
 	// ErrNoRecipients means that no other user would be able to read the
@@ -153,57 +162,21 @@ func (e *Encryptor) encryptLocked(ctx context.Context, req matrix.EncryptRequest
 	if req.AccessToken == "" || req.RoomID == "" || json.Unmarshal(req.Content, &object) != nil || object == nil {
 		return nil, nil, errors.New("e2ee: a request needs an access token, a room ID and a JSON object as content")
 	}
-	if err := e.acquire(ctx); err != nil {
-		return nil, nil, err
-	}
-	defer e.release()
-
-	returned := false
-	defer func() {
-		switch {
-		case !returned: // a panic: trust no session
-			e.cache = sessionCache{}
-		case err != nil:
+	err = e.locked(ctx, func() (err error) {
+		content, skipped, err = e.attempt(ctx, req)
+		if err != nil {
 			delete(e.cache.rooms, id.RoomID(req.RoomID))
 		}
-	}()
-	for restarts := 0; ; restarts++ {
-		content, skipped, err = e.attempt(ctx, req)
-		if !errors.Is(err, ErrConflict) || restarts == maxRestarts {
-			break
-		}
-	}
-	returned = true
+		return err
+	})
 	return content, skipped, err
 }
 
 // ResetUser forgets what is stored about a user (pinned identity, device keys,
 // Olm sessions), so that their current identity is trusted on next use. For the
 // bot's own user ID the device must then be set up again with the recovery key.
-func (e *Encryptor) ResetUser(ctx context.Context, userID string) (err error) {
-	defer func() {
-		if recover() != nil {
-			err = errPanic
-		}
-	}()
-	if err := e.acquire(ctx); err != nil {
-		return err
-	}
-	defer e.release()
-
-	returned := false
-	defer func() {
-		if !returned { // a panic: trust no session
-			e.cache = sessionCache{}
-		}
-	}()
-	for restarts := 0; ; restarts++ {
-		err = e.reset(ctx, id.UserID(userID))
-		if !errors.Is(err, ErrConflict) || restarts == maxRestarts {
-			returned = true
-			return err
-		}
-	}
+func (e *Encryptor) ResetUser(ctx context.Context, userID string) error {
+	return e.locked(ctx, func() error { return e.reset(ctx, id.UserID(userID)) })
 }
 
 func (e *Encryptor) reset(ctx context.Context, userID id.UserID) error {
@@ -223,6 +196,35 @@ func (e *Encryptor) reset(ctx context.Context, userID id.UserID) error {
 		doc.state.OwnMasterKey = ""
 	}
 	return e.codec.save(ctx, e.store, doc)
+}
+
+// locked runs f under the lock, and again, at most maxRestarts times, while it
+// returns ErrConflict. A panic ends every session and is returned as an error
+// that does not hold the panic value.
+func (e *Encryptor) locked(ctx context.Context, f func() error) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = errPanic
+		}
+	}()
+	if err := e.acquire(ctx); err != nil {
+		return err
+	}
+	defer e.release()
+
+	returned := false
+	defer func() {
+		if !returned { // a panic: trust no session
+			e.cache = sessionCache{}
+		}
+	}()
+	for restarts := 0; ; restarts++ {
+		if err = f(); !errors.Is(err, ErrConflict) || restarts == maxRestarts {
+			break
+		}
+	}
+	returned = true
+	return err
 }
 
 // acquire takes the lock, unless ctx ends first.

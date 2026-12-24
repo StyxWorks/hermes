@@ -20,6 +20,10 @@ type fakeStore struct {
 	saveErr  error
 	// conflicts is how many saves find that another writer was first.
 	conflicts int
+	// fail, if set, is asked about each save before it is made. With an error,
+	// apply says whether the blob is stored all the same.
+	fail     func(attempt int) (apply bool, err error)
+	attempts int
 }
 
 var _ Store = (*fakeStore)(nil)
@@ -31,6 +35,18 @@ func (s *fakeStore) Load(context.Context) ([]byte, uint64, error) {
 }
 
 func (s *fakeStore) Save(_ context.Context, blob []byte, revision uint64) error {
+	s.mu.Lock()
+	s.attempts++
+	attempt, fail := s.attempts, s.fail
+	s.mu.Unlock()
+	var apply bool
+	var failure error
+	if fail != nil {
+		// Called without the lock, so that it may use the store.
+		if apply, failure = fail(attempt); failure != nil && !apply {
+			return failure
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.saveErr != nil {
@@ -47,7 +63,7 @@ func (s *fakeStore) Save(_ context.Context, blob []byte, revision uint64) error 
 	s.blob = slices.Clone(blob)
 	s.revision++
 	s.saves++
-	return nil
+	return failure
 }
 
 func TestLoadEmptyStore(t *testing.T) {
