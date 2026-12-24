@@ -155,7 +155,9 @@ including Charon's "detailed" shape.
 
 **`email`.** The body keeps `\n` and `\t`; `\r\n` and a lone `\r` each become `\n`; other control
 characters are removed. The title is unchanged, so the subject stays one line. A host's
-`TemplateRenderer` now receives line breaks. Email needs no other change.
+`TemplateRenderer` now receives line breaks. A host's HTML renderer must preserve them (Charon's
+templates collapse them; follow-up StyxWorks/charon#2423). Hermes's email provider needs no other
+change.
 
 Proof: `providers/all/content_test.go` sends a marker title and body with no template to every
 provider and looks for both in **the field the service displays** (a test-owned table; `webpush` is
@@ -587,7 +589,7 @@ Nothing under `providers/matrix/e2ee` changes, so it gets no release.
 
 | Question | Recommended answer |
 |---|---|
-| Release PR A on its own, or batch it? | Batch, unless Charon needs the titles now. The secrecy gap is narrow (a server echoing a secret, or URL token, shorter than 8 characters). Either way Charon needs the Gotify rename. |
+| Release PR A on its own, or batch it? | **Decided: release PR A on its own**, so Charon picks up the titles with a small upgrade. Promote and release it before PR B merges. Charon needs the Gotify rename. |
 | Near the length limit, cut title plus body, or send the body alone? | Cut: the title names the event. The body's tail is lost, which sending the body alone would avoid. |
 | Mark the `webhook` and `ntfy` URLs secret? | Yes. Charon may still show them; that is its policy. |
 | Report `pinglet` as not self-hosted? | Yes; Charon keeps its own override. |
