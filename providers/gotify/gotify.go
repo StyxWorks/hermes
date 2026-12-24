@@ -90,8 +90,10 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 }
 
 // messageURL checks the base URL and returns the URL of its message endpoint,
-// with the path escaped as given and the query kept. The scheme is left to the
-// Wrapper's URLValidator. No error quotes raw.
+// with the query kept. Percent escapes in the path are kept as written, unless
+// the path also holds a character that needs escaping, such as a space or "é":
+// the path is then re-encoded as a whole, and %2F becomes "/". The scheme is
+// left to the Wrapper's URLValidator. No error quotes raw.
 func messageURL(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {

@@ -49,6 +49,8 @@ rejects the old key.
   full `.../message` endpoint also works. Trailing slashes are removed and a query is kept. A server
   mounted under a path that itself ends in `/message` must be written `.../message/message`. A reverse
   proxy that publishes the endpoint under another path has to serve `<path>/message`.
+- A sub-path holding both `%2F` and a character that needs escaping (such as `é`) must be written
+  fully escaped, or `%2F` is sent as `/`.
 - Gotify's `?token=` links are not supported: the transport rejects authentication keys in the query.
   Set `Token` instead.
 - `Token` is sent in a request header (`X-Gotify-Key`), not embedded in the URL or body — don't log

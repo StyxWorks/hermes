@@ -83,6 +83,16 @@ func TestClientSendBuildsMessageURL(t *testing.T) {
 	}
 }
 
+// The round tripper cannot show a bare "?": parsing keeps it apart from the
+// query, so assert on the resolved URL itself.
+func TestMessageURLDropsBareQuestionMark(t *testing.T) {
+	const want = "https://g.example/message"
+	got, err := messageURL("https://g.example/message?")
+	if err != nil || got != want {
+		t.Fatalf("messageURL = %q, %v; want %q", got, err, want)
+	}
+}
+
 func TestClientSendRejectsBadBaseURL(t *testing.T) {
 	const (
 		marker        = "zzsecret"
