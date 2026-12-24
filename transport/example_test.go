@@ -73,6 +73,40 @@ func ExampleWithURLValidator() {
 	// Output: destination URL validation failed
 }
 
+// Get an *http.Client for code that calls a provider's API itself. It only
+// reaches the origin of the base URL, and checks every request like Send does.
+func ExampleWrapper_HTTPClient() {
+	// In production, supply a ClientFactory with dial-time address checks.
+	w := transport.NewWrapper()
+
+	client, err := w.HTTPClient("https://api.example.com", transport.HTTPClientLimits{
+		MaxResponseBytes: 4 << 20,
+	})
+	if err != nil {
+		log.Printf("build client: %v", err)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.example.com/v1/account", nil)
+	if err != nil {
+		log.Printf("build request: %v", err)
+		return
+	}
+	req.Header.Set("Authorization", "Bearer not-a-real-token")
+
+	// There are no retries, and this error can quote the URL.
+	resp, err := client.Do(req)
+	if err != nil {
+		log.Printf("request: %v", err)
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	log.Printf("status %d", resp.StatusCode)
+}
+
 // The default validator refuses plain HTTP and private or reserved addresses.
 func ExampleDefaultURLValidator() {
 	for _, rawURL := range []string{

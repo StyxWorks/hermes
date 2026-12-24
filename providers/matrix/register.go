@@ -22,6 +22,12 @@ import (
 //   - "template" (string, optional): "minimal" (default), "detailed", or
 //     "custom".
 //   - "custom_template" (string, optional): used when template is "custom".
+//   - "encrypt" (bool, optional): turns on end-to-end encryption.
+//   - "encryptor" (Encryptor, optional): required when "encrypt" is true.
+//
+// Unlike the other keys, "encrypt" and "encryptor" are strict: a value of the
+// wrong type, nil included, is an error, so that a mistake cannot turn
+// encryption off.
 func init() {
 	notify.Register("matrix", func(config map[string]any) (notify.Sender, error) {
 		w, ok := config["transport"].(*transport.Wrapper)
@@ -35,6 +41,19 @@ func init() {
 			MsgType:        regconfig.StringField(config, "msg_type"),
 			Template:       regconfig.StringField(config, "template"),
 			CustomTemplate: regconfig.StringField(config, "custom_template"),
+		}
+		if v, present := config["encrypt"]; present {
+			if cfg.Encrypt, ok = v.(bool); !ok {
+				return nil, fmt.Errorf(`matrix: config["encrypt"] must be a bool`)
+			}
+		}
+		if v, present := config["encryptor"]; present {
+			if cfg.Encryptor, ok = v.(Encryptor); !ok || isNil(cfg.Encryptor) {
+				return nil, fmt.Errorf(`matrix: config["encryptor"] must be a non-nil matrix.Encryptor`)
+			}
+		}
+		if cfg.Encrypt && cfg.Encryptor == nil {
+			return nil, fmt.Errorf(`matrix: config["encryptor"] is required when config["encrypt"] is true`)
 		}
 		return New(cfg, w), nil
 	})

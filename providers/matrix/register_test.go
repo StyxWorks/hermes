@@ -66,3 +66,60 @@ func TestRegister_RegisteredUnderExpectedName(t *testing.T) {
 		t.Errorf("expected %q registered, got %v", "matrix", notify.RegisteredTypes())
 	}
 }
+
+func TestRegister_Encryption(t *testing.T) {
+	enc := &fakeEncryptor{}
+	for name, tt := range map[string]struct {
+		config  map[string]any
+		encrypt bool
+		enc     Encryptor
+	}{
+		"absent":                {map[string]any{}, false, nil},
+		"on":                    {map[string]any{"encrypt": true, "encryptor": enc}, true, enc},
+		"configured but off":    {map[string]any{"encrypt": false, "encryptor": enc}, false, enc},
+		"encryptor alone":       {map[string]any{"encryptor": enc}, false, enc},
+		"off without encryptor": {map[string]any{"encrypt": false}, false, nil},
+	} {
+		tt.config["transport"] = transport.NewWrapper()
+		sender, err := notify.New("matrix", tt.config)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if got := sender.(*Client).cfg; got.Encrypt != tt.encrypt || got.Encryptor != tt.enc {
+			t.Errorf("%s: config was not threaded through", name)
+		}
+	}
+}
+
+func TestRegister_BadEncryptionReturnsError(t *testing.T) {
+	const (
+		notBool      = `matrix: config["encrypt"] must be a bool`
+		notEncryptor = `matrix: config["encryptor"] must be a non-nil matrix.Encryptor`
+		missing      = `matrix: config["encryptor"] is required when config["encrypt"] is true`
+	)
+	for name, tt := range map[string]struct {
+		config map[string]any
+		want   string
+	}{
+		"encrypt nil":           {map[string]any{"encrypt": nil}, notBool},
+		"encrypt string":        {map[string]any{"encrypt": "true"}, notBool},
+		"encrypt number":        {map[string]any{"encrypt": 1}, notBool},
+		"encryptor nil":         {map[string]any{"encryptor": nil}, notEncryptor},
+		"encryptor typed nil":   {map[string]any{"encryptor": (*fakeEncryptor)(nil)}, notEncryptor},
+		"encryptor wrong type":  {map[string]any{"encryptor": "zzsecret"}, notEncryptor},
+		"encryptor bad but off": {map[string]any{"encrypt": false, "encryptor": 1}, notEncryptor},
+		"on without encryptor":  {map[string]any{"encrypt": true}, missing},
+		"encryptor nil func":    {map[string]any{"encryptor": funcEncryptor(nil)}, notEncryptor},
+		"encryptor nil map":     {map[string]any{"encryptor": mapEncryptor(nil)}, notEncryptor},
+	} {
+		tt.config["transport"] = transport.NewWrapper()
+		sender, err := notify.New("matrix", tt.config)
+		if err == nil || err.Error() != tt.want {
+			t.Errorf("%s: want %q, got %v", name, tt.want, err)
+		}
+		if sender != nil {
+			t.Errorf("%s: expected a nil Sender", name)
+		}
+	}
+}

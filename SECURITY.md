@@ -48,6 +48,30 @@ where notifications go. Areas of particular interest:
   should supply their own `WithClientFactory` and `WithURLValidator`.
 - A host that replaces either of those owns the SSRF policy it supplies.
 
+**Guarded HTTP client (`transport.Wrapper.HTTPClient`)**
+
+- The client is bound to the origin of its base URL. A request outside it is refused before the
+  `URLValidator` is asked. Each request and redirect target goes through the validator and is sent to
+  the URL the validator returns. Redirects follow the rules above.
+- Headers that could change how a request is framed or routed are removed. Cookies are dropped when
+  the destination origin or `Host` differs from the request's.
+- Request and response bodies are capped. There are no retries, no header allowlist and no error
+  sanitising: its errors can quote URLs.
+- The checks live in the returned client's `Transport` and `CheckRedirect`. Replacing them removes
+  the checks. DNS rebinding is not stopped here either.
+
+**Matrix end-to-end encryption**
+
+- Matrix messages are not end-to-end encrypted unless `matrix.Config.Encrypt` is set and the host
+  supplies an `Encryptor`. Hermes does not ship one yet
+  ([planned](https://github.com/styxworks/hermes/issues/199)).
+- With `Encrypt` set, the provider never falls back to plain text, and sends only an
+  `m.room.encrypted` event whose content has the expected fields. It cannot verify that the
+  ciphertext is really encrypted or who can read it: that is the encryptor's job.
+- The encryptor receives the access token and the plain content. The homeserver URL it receives has
+  not been through the `URLValidator`; it must reach it only through a guard such as `HTTPClient`.
+- A way to make the provider send plain text with `Encrypt` set is in scope.
+
 **Credentials in providers**
 
 - Provider credentials are supplied by the host in each `Config`; Hermes has no storage of its own.

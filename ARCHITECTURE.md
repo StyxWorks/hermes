@@ -15,7 +15,8 @@ It has four layers:
    (`Register`/`New`/`RegisteredTypes` in `factory.go`) that ties everything below together.
 2. **`transport`** — the shared, SSRF-safe outbound HTTP primitive (`transport.Wrapper`) that every
    HTTP-based provider dispatches through: destination validation, retry/backoff, redirect
-   re-validation, and request/response size caps.
+   re-validation, and request/response size caps. `Wrapper.HTTPClient` gives code that speaks a
+   provider's API itself a guarded `*http.Client` under the same validator and client factory.
 3. **`providers/*`** — one package per notification service (`apprise`, `discord`, `slack`,
    `gotify`, `notifiarr`, `pushover`, `ntfy`, `telegram`, `pinglet`, `matrix`, `webhook`, `email`,
    `webpush`), each exposing a typed `Config` struct, a `New(...)` constructor, and a `Client`
@@ -26,9 +27,32 @@ It has four layers:
 The module never assumes anything about the host application. Every environment-specific concern —
 the HTTP client, the SSRF policy, the SMTP transport, HTML templates — is a constructor-injected
 interface supplied by the caller (`transport.ClientFactory`, `transport.URLValidator`,
-`email.Mailer`, `email.TemplateRenderer`). This is why `hermes` must never import
+`email.Mailer`, `email.TemplateRenderer`, `matrix.Encryptor`). This is why `hermes` must never import
 anything from a host application's own module — see the non-negotiable design rule in
 [CLAUDE.md](./CLAUDE.md).
+
+### 1.1 Two ways out through `transport`
+
+| | `Wrapper.Send` | `Wrapper.HTTPClient` |
+|---|---|---|
+| Used by | every HTTP-based provider | code that needs a real `*http.Client`, such as a `matrix.Encryptor` |
+| Destination | one URL per request | bound to one origin |
+| Methods | `POST`, `PUT` | any |
+| Retries, header allowlist, error sanitising | yes | no |
+| `URLValidator` on requests and redirect targets, redirect rules, body limits | yes | yes (limits are per client) |
+
+`HTTPClient` puts its checks in the client's `RoundTripper` and redirect hook, so a wrapper must keep
+both and forward `CloseIdleConnections`. It lives in `transport` so there is one copy of the SSRF
+code.
+
+### 1.2 The Matrix encryptor seam
+
+With `matrix.Config.Encrypt`, the Matrix `Client` builds the plain event content, hands it to
+`Config.Encryptor`, checks the returned `m.room.encrypted` content against an allowlist of fields,
+and sends that through `Wrapper.Send`. It never falls back to plain text. No encryptor ships with
+this module: one is planned as a separate Go module
+([issue #199](https://github.com/StyxWorks/hermes/issues/199)), which keeps its dependencies out of
+this one.
 
 ## 2. The `Sender` contract
 
@@ -101,7 +125,8 @@ providers/<name>/
 - HTTP-based providers: `func New(cfg Config, w *transport.Wrapper) *Client` — `w` is the shared
   dispatch primitive (see `transport.NewWrapper`), constructed once per host application and
   threaded into every HTTP-based provider's `New`. Never construct your own `*http.Client` inside a
-  provider package; always dispatch through the injected `*transport.Wrapper`.
+  provider package; always dispatch through the injected `*transport.Wrapper` (`HTTPClient` where a
+  real client is unavoidable, §1.1).
 - `email` is the one exception: `func New(cfg Config) *Client` — no `*transport.Wrapper` parameter,
   because email never dials HTTP itself (it hands off to `cfg.Mailer`).
 
@@ -159,6 +184,8 @@ Key/type conventions:
 - Behavioral/non-serializable values (interfaces, closures — see `providers/email/register.go`) are
   type-asserted directly out of the map under their own well-known key; there is no generic
   extraction helper for these because they're inherently provider-specific.
+- A key that switches a safety property on is strict: `providers/matrix` rejects a wrong-typed or
+  nil `"encrypt"` or `"encryptor"` rather than defaulting, so a mistake cannot turn encryption off.
 - **Factories must return an error, never panic, on bad/missing config.** A missing `"transport"`
   key or a config with a required field wrong-typed is a *caller* mistake at runtime (e.g. Charon's
   adapter built the map wrong) — return `fmt.Errorf`, not `panic`. Contrast with `Register` itself

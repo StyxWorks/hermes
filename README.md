@@ -187,6 +187,14 @@ through:
 - Rejects destination URLs carrying credentials, fragments, or common auth-looking query
   parameters (`token`, `auth`, `apikey`, `api_key`).
 
+The list above describes `Send`. For code that has to speak a provider's API itself,
+`(*transport.Wrapper).HTTPClient(baseURL, limits)` returns an `*http.Client` that is bound to that
+origin, validates every request and redirect, and caps bodies, but has no retries, header allowlist
+or error sanitising. It serves, for example, a `matrix.Encryptor`, the seam for Matrix end-to-end
+encryption: Hermes does not ship an encryptor yet, and one is
+[planned](https://github.com/StyxWorks/hermes/issues/199). See
+[the Matrix page](./docs/providers/matrix.md#end-to-end-encryption).
+
 ```go
 wrapper := transport.NewWrapper(
 	transport.WithAllowHTTP(false),          // reject plain HTTP (and loopback) destinations

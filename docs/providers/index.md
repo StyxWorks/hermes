@@ -17,7 +17,7 @@ provider-specific notes/caveats.
 | [Discord](discord.md) | Posts to a Discord webhook. |
 | [Email](email.md) | Sends email through a host-supplied `Mailer`; the one provider not built on `transport.Wrapper`. |
 | [Gotify](gotify.md) | Pushes to a self-hosted [Gotify](https://gotify.net/) server. |
-| [Matrix](matrix.md) | Sends to a [Matrix](https://matrix.org/) room through a homeserver (not end-to-end encrypted). |
+| [Matrix](matrix.md) | Sends to a [Matrix](https://matrix.org/) room through a homeserver (not end-to-end encrypted unless you supply an encryptor). |
 | [Notifiarr](notifiarr.md) | Posts to a Discord channel through [Notifiarr](https://notifiarr.com)'s passthrough integration (hosted service). |
 | [Ntfy](ntfy.md) | Publishes to an [ntfy](https://ntfy.sh/) topic. |
 | [Pinglet](pinglet.md) | Publishes to a [Pinglet](https://pinglet.dev) topic (hosted push). |
