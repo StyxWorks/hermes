@@ -69,7 +69,8 @@ Changes:
 
 1. `Send` checks the provider's message, as written and percent-decoded, against `Secrets` with that
    rule, **before** it is cut to 100 characters, so a secret split by the cut is still found. The
-   existing 8-character-run check stays. The boundary condition keeps a short value such as `ab1` from
+   existing 8-character-run check stays, and still reads only the cut excerpt: only the `Secrets`
+   check reads the full message. The boundary condition keeps a short value such as `ab1` from
    withholding every excerpt that happens to contain those letters inside a word.
 2. Each HTTP provider fills `Secrets` with its whole secret values, trimmed as sent, **and** the
    secret parts below. `transport` does not guess which part of a URL is secret; the provider does.
@@ -83,12 +84,13 @@ Changes:
 | discord | the token: the segment after the ID in `/webhooks/{id}/{token}`. Another path shape: the generic split |
 | slack | the last path segment (the existing regex fixes the shape) |
 | webhook, webpush (`endpoint`) | the generic split: every path segment and query value |
-| ntfy | the topic and every query value |
+| ntfy | the generic split (which covers the topic) |
 | apprise | each of `urls`: the text after `://` split at `/ @ : ? & = ,`, without parsing it as a URL; after the first `?`, a piece followed by `=` is a parameter name (`to`, `user`) and is left out |
 | telegram | the part of `bot_token` after `:` |
 | gotify, matrix, notifiarr, pinglet, pushover | nothing: the whole value is the secret |
 
-Parts are passed as written and percent-decoded. The generic split and the `apprise` split leave out
+The generic split takes a query pair without `=` whole, as `requestSecrets` does today. Parts are
+passed as written and percent-decoded. The generic split and the `apprise` split leave out
 route and option words, so ordinary excerpts survive: `api`, `hook`, `hooks`, `webhook`, `webhooks`,
 `services`, `send`, `message`, `messages`, `notify`, `yes`, `no`, `true`, `false`, and `v` followed by
 digits. The splitting lives in one new package, `providers/internal/secretparts`, with its own tests.
