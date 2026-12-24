@@ -426,6 +426,9 @@ the persisted state.
   call. Its `Transport` is **wrapped** (never replaced) with a filter on `keys/query` responses: it
   drops entries for users that were not asked for, and any `master_keys` or `self_signing_keys`
   entry that does not hold exactly one key (mautrix would store all of them, in random order).
+  It also drops any `master_keys`, `self_signing_keys` or `user_signing_keys` entry whose `usage`
+  is not exactly the single usage of that field, because mautrix stores a key under the usages its
+  entry lists, not under the field it arrived in.
   Surviving entries are **kept as the raw JSON received**, never re-encoded from structs, so their
   signatures still verify. A user without a pin whose entry was dropped has no usable identity and
   is skipped. For a pinned user, a dropped `master_keys` entry leaves the pinned key in force
