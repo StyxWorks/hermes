@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/rs/zerolog v1.35.1
-	github.com/styxworks/hermes v0.9.1-0.20261224155056-cc8e8b2a623d
+	github.com/styxworks/hermes v0.10.0
 	maunium.net/go/mautrix v0.34.0
 )
 
