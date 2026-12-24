@@ -69,7 +69,7 @@ of `"homeserver_url"`. `New`, `Send` and `Client` signatures are unchanged.
 `gotify.Config.BaseURL` doc comment must say: the Gotify server address, e.g.
 `https://gotify.example.com`, sub-path allowed; `/message` is appended unless the path already ends
 in it; a `token` query parameter is sent as `X-Gotify-Key` when `Token` is empty; userinfo and a
-fragment are rejected; required.
+fragment are rejected; required. A `BaseURL` that carries `?token=` is a secret; prefer `Token`.
 
 `gotify.Config.Token` doc comment gains: takes precedence over a `token` query parameter in
 `BaseURL`.
@@ -92,7 +92,7 @@ An unexported function in `gotify.go` returns the request URL and the query toke
 first, before rendering, as it checks the URL today. Rules, in order:
 
 1. Trim outer space. Empty: `gotify base URL is not configured`.
-2. `url.Parse`. A parse error or empty `Host` (which includes a value with no scheme):
+2. `url.Parse`. A parse error, an empty `Scheme` (so `//host` too) or an empty `Host`:
    `gotify base URL is invalid`. The parse error is not wrapped.
 3. Userinfo, or any `#` in the trimmed value:
    `gotify base URL must not contain userinfo or a fragment`.
@@ -103,11 +103,15 @@ first, before rendering, as it checks the URL today. Rules, in order:
    the transport rejects them as today.
 5. Path: take `EscapedPath()` and remove all trailing slashes. If the last segment, unescaped, is
    exactly `message`, use the path as is; otherwise append `/message`. No other cleaning.
-6. Result: `scheme://host` + path, plus `?` and the kept query only when it is not empty.
+6. Result: the origin, built as `(&url.URL{Scheme: u.Scheme, Host: u.Host}).String()` as Matrix's
+   `resolveBaseURL` does (plain concatenation breaks an IPv6 zone such as `[fe80::1%25eth0]`), then
+   the path, plus `?` and the kept query only when it is not empty.
 
 The scheme is left to the URL validator. `X-Gotify-Key` is the trimmed `Config.Token`, else the
 query token, else omitted. The query token is never sent in the URL and never appears in an error;
-as a header value the transport already redacts it from provider error hints.
+as a header value the transport already redacts it from provider error hints (values of 8 or more
+characters). A query token holding a control character is rejected with
+`gotify token in the base URL is invalid`.
 
 | `base_url` | Request URL |
 |---|---|
@@ -147,7 +151,8 @@ with the resolved base URL.
 ## 4. Implementation plan
 
 Before commit 2, bring the §3.10 text (`fc89d04`, on `origin/main`) onto this branch: merge PR #258
-into `development`, then merge `origin/development` into the branch. Merge, never rebase.
+into `development` (it is still a draft, so mark it ready first), then merge `origin/development`
+into the branch. Merge, never rebase.
 
 Every code commit is Red (failing tests), Green, then `go vet`, `staticcheck` and coverage. Test
 runs use the capped form from `CLAUDE.md`.
@@ -158,8 +163,11 @@ runs use the capped form from `CLAUDE.md`.
   beats the query token; repeated and empty `token` pairs; `Token=x` and `token=x;a=1` still
   rejected with nothing sent; each error in rules 1 to 3, using a marker secret that must not appear
   in the error. A 4xx response echoing a query token of 8 or more characters must not show it.
+  A recording `URLValidator` never receives the query token. With `Token` also set, the query token
+  is absent from the URL and the header holds `Token`. `//host` and a query token with CR/LF give
+  their fixed errors.
 - Both `register_test.go`: `base_url` is threaded through; old key alone, old key with `base_url`,
-  and old key with an empty value all return the exact §3.2 error and a nil Sender.
+  and old key with an empty, `nil` or non-string value all return the exact §3.2 error and a nil Sender.
 - Matrix: rename in `matrix_test.go`, `encrypt_test.go`, `register_test.go`; update the expected
   error strings; `providers/all/error_hint_test.go` uses `base_url`.
 
@@ -169,7 +177,7 @@ runs use the capped form from `CLAUDE.md`.
 |---|---|---|
 | `providers/gotify/{gotify,register}.go` | field, key, doc comments, errors | 3 |
 | `providers/gotify/{gotify_test,register_test,example_test}.go` | new name; example uses the server address | 3 |
-| `docs/providers/gotify.md` | table and examples; `/message` and `?token=` behaviour; one line "renamed from `url` in v0.10.0" | 3 |
+| `docs/providers/gotify.md` | table and examples; `/message` and `?token=` behaviour, saying such a `base_url` is a secret and `Token` is preferred; one line "renamed from `url` in v0.10.0" | 3 |
 | `providers/matrix/{matrix,register}.go` | field, key, doc comments, errors | 4 |
 | `providers/matrix/{matrix_test,encrypt_test,register_test,example_test}.go` | new name | 4 |
 | `providers/all/error_hint_test.go` | new key | 4 |
@@ -220,7 +228,8 @@ there when release-please runs on the breaking commits; shipping it in the same 
 CI builds the nested module twice: with `GOWORK=off` against its pinned root, and with a temporary
 `go.work` against this checkout. The tests can only satisfy both if the pin includes the rename.
 
-1. **Push the branch** so that commit 4 is fetchable. From here on, do not rebase or amend it; the
+1. **Push the branch** (from the main session; a hook blocks subagent pushes) so that commit 4 is
+   fetchable. Settle the messages and footers of commits 3 and 4 first. From here on, do not rebase or amend it; the
    pin names its hash, which merge commits preserve.
 2. In `providers/matrix/e2ee`: `GOWORK=off go get github.com/styxworks/hermes@<commit 4 hash>`,
    then `GOWORK=off go mod tidy`.
@@ -254,7 +263,7 @@ Gate: `bash docs-site/scripts/sync-docs.sh && (cd docs-site && zensical build --
   with `BREAKING CHANGE`. Use `Refs #198`; the issue stays open for categories.
 - **Promotion PR into `main`:** "Create a merge commit", default title. Commits 3 and 4 reach `main`
   intact with their `!` and footers, which is what release-please reads.
-- **Check the release PR before merging it:** version 0.10.0, two breaking entries, no e2ee release.
+- **Check the release PR before merging it:** version 0.10.0, two breaking entries (plus a Bug Fixes entry for `00ab9c1`, expected), no e2ee release.
   If it proposes 1.0.0, do not merge it.
 - **After the v0.10.0 tag:** move e2ee's requirement from the pseudo-version to `v0.10.0` with a
   `fix(deps):` PR into `development` (do it by hand if Renovate does not), which releases e2ee
