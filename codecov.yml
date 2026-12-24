@@ -1,0 +1,7 @@
+# Without this, Codecov requires new code to be covered as well as the base
+# branch already is. Match the per-package minimum of scripts/test-coverage.sh.
+coverage:
+  status:
+    patch:
+      default:
+        target: 85%

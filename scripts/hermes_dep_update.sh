@@ -15,6 +15,9 @@ export PATH="$GOPATH_BIN:$PATH"
 
 cd "$REPO_ROOT" || exit 1
 
+# Root module only, whether or not there is a local go.work.
+export GOWORK=off
+
 echo "============================================================================"
 echo "Updating: $REPO_ROOT"
 echo "============================================================================"

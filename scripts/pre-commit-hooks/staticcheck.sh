@@ -32,4 +32,8 @@ fi
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
 
-"$STATICCHECK" ./...
+# Every module, each without a go.work: `./...` stops at a nested go.mod.
+MODULES="$(bash scripts/list-go-modules.sh)"
+for module in $MODULES; do
+    (cd "$module" && GOWORK=off "$STATICCHECK" ./...)
+done

@@ -42,16 +42,42 @@ bash scripts/test-coverage.sh     # tests with coverage
 go test -tags=integration ./...
 ```
 
-Every package you touch needs at least 85% coverage. The script fails only when total coverage is
-below 85%, so also check the per-package figures it prints.
+Every package needs at least 85% coverage; the script fails if one is below it. It tests every
+module, each with `GOWORK=off`. The other `./...` commands above cover only the module you run them
+in.
 
 Git hooks are optional and configured in [`lefthook.yml`](./lefthook.yml); they also need
 `shellcheck` and `actionlint`.
 
+### The nested module
+
+`providers/matrix/e2ee` is a Go module of its own. To build it against your checkout of the root
+instead of the version its `go.mod` requires, make a workspace at the repository root:
+
+```sh
+go work init . ./providers/matrix/e2ee
+```
+
+**Never commit `go.work` or `go.work.sum`** (both are ignored). CI also builds the module with
+`GOWORK=off`, which is what consumers get, so run that before opening a pull request:
+
+```sh
+cd providers/matrix/e2ee
+GOWORK=off go build ./...
+GOWORK=off go vet ./...
+GOWORK=off staticcheck ./...
+```
+
+- A `feat:`, `fix:` or `perf:` commit for this module must touch only files under its directory, or
+  it releases the root module too.
+- The required mautrix version is pinned by a test (`version_test.go`): change both by hand, after
+  reading what changed.
+
 ## Code rules
 
 - Never import anything from `github.com/Wikid82/charon/*`.
-- Library packages have no third-party imports.
+- Library packages of the root module have no third-party imports. Only `providers/matrix/e2ee` has
+  them.
 - Anything specific to the host application (HTTP client, URL validation, SMTP, templates) is an
   interface or function passed in by the caller.
 - Every exported identifier has a doc comment that starts with its name.

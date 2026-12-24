@@ -2,6 +2,9 @@ coverage.out
 coverage.txt
 dist/
 *.test
+# Local only: ties the root and nested modules together for development.
+go.work
+go.work.sum
 scripts/tempCodeRunnerFile.sh
 
 # Documentation site (docs-site/): sources are copied in by scripts/sync-docs.sh,

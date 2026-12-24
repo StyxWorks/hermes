@@ -9,7 +9,7 @@
   "baseBranchPatterns": ["development"],
   "semanticCommitType": "fix",
   "semanticCommitScope": "deps",
-  "postUpdateOptions": ["npmDedupe"],
+  "postUpdateOptions": ["npmDedupe", "gomodTidy"],
   "skipInstalls": false,
   "timezone": "America/New_York",
   "dependencyDashboard": {
@@ -117,6 +117,12 @@
       "enabled": false,
       "semanticCommitType": "fix",
       "semanticCommitScope": "deps"
+    },
+    {
+      "description": "mautrix is v0.x and does the encryption: update it by a reviewed PR",
+      "matchManagers": ["gomod"],
+      "matchPackageNames": ["maunium.net/go/mautrix"],
+      "automerge": false
     }
   ]
 }

@@ -19,6 +19,10 @@ planned services are tracked in [issue #116](https://github.com/StyxWorks/hermes
 the maintainer adds to over time. Being listed there is not a request to build it. Add a provider
 only when the maintainer asks for that one, and add each without changing the existing public API.
 
+Layout: a feature that needs third-party libraries is a nested Go module with its own `go.mod`, so
+only its users pull them in. `providers/matrix/e2ee` (Matrix encryption) is the one so far. `./...`
+at the root does not reach it; `scripts/test-coverage.sh` tests every module.
+
 ## Non-negotiable design rule
 
 **This module must never import anything from `github.com/Wikid82/charon/*`.** It has no GORM, no

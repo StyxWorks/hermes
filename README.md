@@ -191,9 +191,9 @@ The list above describes `Send`. For code that has to speak a provider's API its
 `(*transport.Wrapper).HTTPClient(baseURL, limits)` returns an `*http.Client` that is bound to that
 origin, validates every request and redirect, and caps bodies, but has no retries, header allowlist
 or error sanitising. It serves, for example, a `matrix.Encryptor`, the seam for Matrix end-to-end
-encryption: Hermes does not ship an encryptor yet, and one is
-[planned](https://github.com/StyxWorks/hermes/issues/199). See
-[the Matrix page](./docs/providers/matrix.md#end-to-end-encryption).
+encryption. An experimental one ships as a separate Go module,
+[`providers/matrix/e2ee`](./providers/matrix/e2ee/README.md), so its dependencies reach only hosts
+that use it. See [the Matrix page](./docs/providers/matrix.md#end-to-end-encryption).
 
 ```go
 wrapper := transport.NewWrapper(
@@ -312,4 +312,6 @@ vulnerabilities list, and what the built-in SSRF protection does and does not co
 
 ## License
 
-MIT — see [LICENSE](./LICENSE).
+MIT — see [LICENSE](./LICENSE). The optional
+[Matrix encryption module](./providers/matrix/e2ee/README.md#dependencies-and-licences) depends on
+`maunium.net/go/mautrix` and `go.mau.fi/util`, which are MPL-2.0.
