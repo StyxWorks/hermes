@@ -85,7 +85,7 @@ Changes:
 | slack | the last path segment (the existing regex fixes the shape) |
 | webhook, webpush (`endpoint`) | the generic split: every path segment and query value |
 | ntfy | the generic split (which covers the topic) |
-| apprise | each of `urls`: the text after `://` split at `/ @ : ? & = ,`, without parsing it as a URL; after the first `?`, a piece followed by `=` is a parameter name (`to`, `user`) and is left out |
+| apprise | each of `urls`: the text after `://` split at `/ @ : ? & = ,`, without parsing it as a URL; after the first `?`, a piece that directly follows that `?` or a `&` and is followed by `=` is a parameter name (`to`, `user`) and is left out |
 | telegram | the part of `bot_token` after `:` |
 | gotify, matrix, notifiarr, pinglet, pushover | nothing: the whole value is the secret |
 
@@ -145,8 +145,8 @@ Telegram 4096, counted in UTF-16 code units, the strictest way the service could
 
 1. If the combined text is within the limit, send it.
 2. Else, if `message` alone is within it, cut the combined text to the limit, on a rune boundary.
-   If that would keep none of a non-empty `message`, send `message` alone: a body is never cut away
-   entirely. With an empty `message` the title is cut.
+   If that would keep nothing but whitespace of a `message` that holds more, send `message` alone: a
+   body is never cut away entirely. With an empty or blank `message` the title is cut.
 3. Else send `message` alone, as today.
 
 Slack truncates long text itself, so no cut. Implementation confirms both limits against the service
