@@ -80,6 +80,12 @@ type Request struct {
 	// that needs a repeated PUT to be idempotent must make the URL identify
 	// the operation.
 	Method string
+
+	// Secrets holds secret values of this request, such as a token or the secret part of a URL. If the
+	// provider's error message contains one, ignoring case, no excerpt of it is reported. A value shorter
+	// than 8 characters counts only where no letter or digit is directly next to it. Empty strings are
+	// ignored.
+	Secrets []string
 }
 
 // Result describes a successful dispatch.
@@ -220,19 +226,28 @@ func NewWrapper(opts ...Option) *Wrapper {
 //
 // A final status of 300 or more is reported as "provider returned status N",
 // followed by ": " and a short excerpt of the response's error message when
-// there is one. The excerpt is left out if it shares a run of 8 or more
-// characters with a secret of the request: a path segment, query value or
-// userinfo of the URL (as given, as validated and, when the response names it,
-// after a redirect), an Authorization or X-Gotify-Key value (for Basic, also
-// the decoded user name and password), or a whitespace-separated word of a
-// string value in a JSON body. The comparison ignores case and also reads the
-// excerpt percent-decoded.
+// there is one. The excerpt is left out in two cases. Both comparisons ignore
+// case and read the text as written and percent-decoded.
 //
-// This is not a complete guarantee. Not covered are values shorter than 8
-// characters, anything the ClientFactory's client adds, bodies that are not
-// JSON, JSON object keys and all but the last value of a duplicated key, host
-// names, and other transformations such as HTML entities, "+" for a space or a
-// split value. Up to 7 characters of a longer secret can show.
+//   - The whole message, not only the excerpt cut from it, contains a value of
+//     req.Secrets. A value shorter than 8 characters counts only where no letter
+//     or digit is directly next to it.
+//   - The excerpt shares a run of 8 or more characters with a secret found in
+//     the request: a path segment, query value or userinfo of the URL (as given,
+//     as validated and, when the response names it, after a redirect), an
+//     Authorization or X-Gotify-Key value (for Basic, also the decoded user name
+//     and password), or a whitespace-separated word of a string value in a JSON
+//     body.
+//
+// This is not a complete guarantee. A value of req.Secrets shorter than 8
+// characters that is echoed directly against other letters or digits is shown,
+// and a longer one is matched only whole: a part of it is left to the second
+// comparison. That one does not cover values shorter than 8 characters, anything
+// the ClientFactory's client adds, bodies that are not JSON, JSON object keys and
+// all but the last value of a duplicated key, or host names, and up to 7
+// characters of a longer secret can pass it. Neither covers a server that
+// transforms a secret before echoing it, such as with HTML entities, "+" for a
+// space or a split value.
 //
 // A response body that cannot be read or closed is reported with a fixed
 // reason, never the underlying error's text.
@@ -363,7 +378,7 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 		}
 
 		if resp.StatusCode >= http.StatusMultipleChoices {
-			hint := extractProviderErrorHint(body)
+			hint := extractProviderErrorHint(body, req.Secrets...)
 			if hint != "" && !hintRepeatsSecret(hint, requestSecrets(req.URL, destURL, resp.Request, headers, req.Body)) {
 				return nil, fmt.Errorf("provider returned status %d: %s", resp.StatusCode, hint)
 			}
@@ -660,8 +675,9 @@ func isCertificateError(err error) bool {
 // extractProviderErrorHint attempts to extract a short, human-readable
 // error description from a JSON error response body. Only well-known
 // fields are extracted to avoid accidentally surfacing sensitive or
-// overlong content from arbitrary providers.
-func extractProviderErrorHint(body []byte) string {
+// overlong content from arbitrary providers. It returns "" if the whole
+// message, before it is cut short, holds one of secrets (see messageHoldsSecret).
+func extractProviderErrorHint(body []byte, secrets ...string) string {
 	if len(body) == 0 {
 		return ""
 	}
@@ -677,6 +693,9 @@ func extractProviderErrorHint(body []byte) string {
 		s, ok := v.(string)
 		if !ok || strings.TrimSpace(s) == "" {
 			continue
+		}
+		if messageHoldsSecret(s, secrets) {
+			return ""
 		}
 		if len(s) > 100 {
 			s = s[:100] + "..."
