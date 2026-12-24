@@ -14,19 +14,25 @@ import (
 // Expected config keys:
 //   - "transport" (required): *transport.Wrapper — the shared dispatch
 //     primitive; see transport.NewWrapper.
-//   - "url" (string): the Gotify server's message push endpoint.
+//   - "base_url" (string): the Gotify server address, sub-path allowed; see
+//     Config.BaseURL.
 //   - "token" (string, optional): the Gotify application token.
 //   - "template" (string, optional): "minimal" (default), "detailed", or
 //     "custom".
 //   - "custom_template" (string, optional): used when template is "custom".
+//
+// The former "url" key is an error, whatever its value: it is now "base_url".
 func init() {
 	notify.Register("gotify", func(config map[string]any) (notify.Sender, error) {
 		w, ok := config["transport"].(*transport.Wrapper)
 		if !ok || w == nil {
 			return nil, fmt.Errorf(`gotify: config["transport"] must be a non-nil *transport.Wrapper`)
 		}
+		if _, present := config["url"]; present {
+			return nil, fmt.Errorf(`gotify: config["url"] was renamed to config["base_url"]`)
+		}
 		cfg := Config{
-			URL:            regconfig.StringField(config, "url"),
+			BaseURL:        regconfig.StringField(config, "base_url"),
 			Token:          regconfig.StringField(config, "token"),
 			Template:       regconfig.StringField(config, "template"),
 			CustomTemplate: regconfig.StringField(config, "custom_template"),

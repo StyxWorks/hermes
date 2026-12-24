@@ -13,8 +13,8 @@ import (
 // Push a message to a Gotify server.
 func Example() {
 	client := gotify.New(gotify.Config{
-		URL:   "https://gotify.example.com/message",
-		Token: "not-a-real-token",
+		BaseURL: "https://gotify.example.com",
+		Token:   "not-a-real-token",
 	}, transport.NewWrapper())
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

@@ -100,11 +100,11 @@ func TestIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 		return encryptor, matrix.New(matrix.Config{
-			HomeserverURL: env["URL"],
-			RoomID:        env["ROOM"],
-			AccessToken:   bot.AccessToken,
-			Encrypt:       true,
-			Encryptor:     encryptor,
+			BaseURL:     env["URL"],
+			RoomID:      env["ROOM"],
+			AccessToken: bot.AccessToken,
+			Encrypt:     true,
+			Encryptor:   encryptor,
 		}, wrapper)
 	}
 	request := e2ee.SetupRequest{HomeserverURL: env["URL"], AccessToken: bot.AccessToken}

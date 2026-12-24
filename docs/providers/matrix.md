@@ -13,7 +13,7 @@ event, and can then read its text. An encryptor ships as a separate, experimenta
 
 | Field | Required | Description |
 |---|---|---|
-| `HomeserverURL` | Yes | Base URL of the homeserver's Client-Server API, e.g. `https://matrix.example.org`, optionally with a sub-path. Userinfo, a query and a fragment are rejected. |
+| `BaseURL` | Yes | Base URL of the homeserver's Client-Server API, e.g. `https://matrix.example.org`, optionally with a sub-path. Userinfo, a query and a fragment are rejected. |
 | `RoomID` | Yes | Room ID, e.g. `!abc123:example.org`, or `!abc123` in newer room versions. Must start with `!` and be at most 255 bytes. Room aliases (`#name:server`) are not supported. |
 | `AccessToken` | Yes | Access token of the sending account, sent as `Authorization: Bearer <token>`. |
 | `MsgType` | No | `"m.text"` (default) or `"m.notice"`. |
@@ -30,9 +30,9 @@ Typed constructor:
 wrapper := transport.NewWrapper(transport.WithAllowHTTP(false))
 
 sender := matrix.New(matrix.Config{
-	HomeserverURL: "https://matrix.example.org",
-	RoomID:        "!abc123:example.org",
-	AccessToken:   os.Getenv("MATRIX_ACCESS_TOKEN"),
+	BaseURL:     "https://matrix.example.org",
+	RoomID:      "!abc123:example.org",
+	AccessToken: os.Getenv("MATRIX_ACCESS_TOKEN"),
 }, wrapper)
 
 err := sender.Send(ctx, notify.Message{
@@ -45,15 +45,18 @@ Registry form:
 
 ```go
 sender, err := notify.New("matrix", map[string]any{
-	"transport":      wrapper,
-	"homeserver_url": "https://matrix.example.org",
-	"room_id":        "!abc123:example.org",
-	"access_token":   os.Getenv("MATRIX_ACCESS_TOKEN"),
-	"msg_type":       "m.text",
+	"transport":    wrapper,
+	"base_url":     "https://matrix.example.org",
+	"room_id":      "!abc123:example.org",
+	"access_token": os.Getenv("MATRIX_ACCESS_TOKEN"),
+	"msg_type":     "m.text",
 })
 ```
 
 The registry also reads `template`, `custom_template`, `encrypt` and `encryptor`.
+
+`base_url` was renamed from `homeserver_url` in v0.10.0 (`Config.HomeserverURL` is now
+`Config.BaseURL`); the registry rejects the old key.
 
 ## What is sent
 
@@ -75,10 +78,10 @@ and pass the whole string to `toJSON`:
 
 ```go
 sender := matrix.New(matrix.Config{
-	HomeserverURL: "https://matrix.example.org",
-	RoomID:        "!abc123:example.org",
-	AccessToken:   os.Getenv("MATRIX_ACCESS_TOKEN"),
-	Template:      "custom",
+	BaseURL:     "https://matrix.example.org",
+	RoomID:      "!abc123:example.org",
+	AccessToken: os.Getenv("MATRIX_ACCESS_TOKEN"),
+	Template:    "custom",
 	CustomTemplate: `{
 		"message": {{toJSON (printf "%s\n%s" .Title .Message)}},
 		"formatted_body": {{toJSON (printf "<h4>%s</h4><p>%s</p>" (html .Title) (html .Message))}}
@@ -144,22 +147,22 @@ Inject it through either constructor:
 
 ```go
 sender := matrix.New(matrix.Config{
-	HomeserverURL: "https://matrix.example.org",
-	RoomID:        "!abc123:example.org",
-	AccessToken:   os.Getenv("MATRIX_ACCESS_TOKEN"),
-	Encrypt:       true,
-	Encryptor:     encryptor,
+	BaseURL:     "https://matrix.example.org",
+	RoomID:      "!abc123:example.org",
+	AccessToken: os.Getenv("MATRIX_ACCESS_TOKEN"),
+	Encrypt:     true,
+	Encryptor:   encryptor,
 }, wrapper)
 ```
 
 ```go
 sender, err := notify.New("matrix", map[string]any{
-	"transport":      wrapper,
-	"homeserver_url": "https://matrix.example.org",
-	"room_id":        "!abc123:example.org",
-	"access_token":   os.Getenv("MATRIX_ACCESS_TOKEN"),
-	"encrypt":        true,
-	"encryptor":      encryptor,
+	"transport":    wrapper,
+	"base_url":     "https://matrix.example.org",
+	"room_id":      "!abc123:example.org",
+	"access_token": os.Getenv("MATRIX_ACCESS_TOKEN"),
+	"encrypt":      true,
+	"encryptor":    encryptor,
 })
 ```
 
@@ -252,9 +255,9 @@ Set it as `Config.Encryptor` (or `"encryptor"`) as above, for example
   don't log headers, and don't print a `Config`.
 - `m.notice` is meant for bots, but Matrix's default push rules do not notify for it.
 
-**Homeserver URL and network**
+**Base URL and network**
 
-- `HomeserverURL` is the base URL, not the server name: no `.well-known` discovery is done. Do not
+- `BaseURL` is the base URL, not the server name: no `.well-known` discovery is done. Do not
   append `/_matrix/client`; the provider adds the API path.
 - A sub-path holding both `%2F` and a character that needs escaping (such as `é`) must be written
   fully escaped, or `%2F` is sent as `/`.

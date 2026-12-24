@@ -243,8 +243,8 @@ Every provider package's tests should cover, mirroring the existing providers' p
 ### 3.9 Config validation/error handling conventions
 
 The registry's factory layer validates *structurally* the keys that cannot default (`transport`,
-`mailer`, `matrix`'s `encrypt`/`encryptor`) and returns an error naming the key. Other settings read
-as empty when missing or wrong-typed.
+`mailer`, `matrix`'s `encrypt`/`encryptor`) and returns an error naming the key. It also rejects the
+old key of a renamed setting (§3.10). Other settings read as empty when missing or wrong-typed.
 The underlying `Config`-consuming `New`/`Send` still perform their own **semantic** validation
 exactly as they do today (e.g. Discord's webhook-host allowlist, Slack's URL-shape regex, Pushover's
 required user key/API token). The registry layer is a validation step *in front of*, not *instead
@@ -264,7 +264,8 @@ Compatibility:
 - A provider that needs a third-party library is its own nested module from the start. It is left
   out of `providers/all` and of any category, so that other users do not inherit the dependency.
 - A released setting name is public API, and renaming it is a breaking change. Factories read a
-  missing string key as empty, so a caller still using the old name gets no compile error.
+  missing string key as empty, so a caller still using the old name gets no compile error. A renamed
+  setting's factory therefore rejects the old key with an error naming the new one.
 
 Setting names for new providers (the config map key is the snake_case form of the `Config` field
 name, §3.5):
@@ -276,12 +277,6 @@ name, §3.5):
   `access_token`).
 - `template` and `custom_template` for message templates.
 - A name defined by an outside standard keeps that name (`webpush`: `endpoint`, `p256dh`, `auth`).
-
-Existing names that do not yet follow these rules:
-
-- Matrix `homeserver_url` is a server address and is due to become `base_url`.
-- Gotify `url` is the full `/message` endpoint. Whether it becomes a `base_url` (the server root) is
-  still open, tracked in #198.
 
 ## 4. The registry internals
 
@@ -321,12 +316,14 @@ Under this module's semver policy:
 
 - **Adding a new provider package** (a new `providers/<name>` with its own `Register` call) is a
   `feat:`/**minor**-version change — it's additive; no existing provider's API surface changes.
-- **Changing `Register`, `New`, `Factory`, or `RegisteredTypes`'s signature** is a **breaking/major**
-  -version change — every provider package's `register.go` and every host application calling
-  `notify.New` directly depends on these exact shapes.
-- **Changing an existing provider's typed `Config`/`New`/`Send` signature** is also
-  breaking/major, unchanged from this module's policy before the registry existed — the registry
-  doesn't relax this.
+- **Changing `Register`, `New`, `Factory`, or `RegisteredTypes`'s signature** is a **breaking**
+  change — every provider package's `register.go` and every host application calling `notify.New`
+  directly depends on these exact shapes.
+- **Changing an existing provider's typed `Config`/`New`/`Send` signature** is also breaking,
+  unchanged from this module's policy before the registry existed — the registry doesn't relax this.
+
+Before 1.0, a breaking change bumps the **minor** version, not the major (`bump-minor-pre-major` in
+`release-please-config.json`). From 1.0.0 on, it bumps the major version.
 
 `providers/matrix/e2ee` is versioned on its own, with tags `providers/matrix/e2ee/vX.Y.Z`. A commit
 counts toward the root module's release unless all its files are under that directory.

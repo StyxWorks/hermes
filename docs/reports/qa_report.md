@@ -1,141 +1,118 @@
-# QA / Security Report: Matrix encryption module (PR 2)
+# QA / Security Report: align the server address setting names
 
 - **Date**: 2026-12-24
-- **Scope**: `git diff feed0d7..HEAD` (`62ea357` to `2822759`) on `feat/matrix-e2ee-module`: CI and
-  release support for nested modules, and the new module `providers/matrix/e2ee`.
+- **Scope**: `origin/development..f65e07a` on `feat/align-setting-names`: Gotify `url` to
+  `base_url`, Matrix `homeserver_url` to `base_url`, rejection of the old keys, the e2ee module pin,
+  and `bump-minor-pre-major` in release-please.
 - **Reference**: `docs/plans/current_spec.md`.
-- **Verdict: PASS for the code. No CRITICAL or HIGH findings.** One MEDIUM release finding, which
-  should be fixed before the pull request is opened. Two LOW findings. No code was changed.
-- **Nothing was tested against a live homeserver.** Results come from the module's fake homeserver,
-  probes against it and reading the code, including the parts of mautrix v0.34.0 it calls.
-- The module documentation comes after this review and was not reviewed.
+- **Verdict: PASS. No CRITICAL, HIGH or MEDIUM findings.** No code was changed by this review.
+- Trivy was not run (see section 4). Nothing was sent to a live Gotify or Matrix server.
 
 ## 1. Findings
 
-### MEDIUM-1: a `feat:` commit of the module would also release the root module
+No blocking findings. The items below are informational.
 
-`0bffddf` (`feat: encrypt Matrix messages`) changes `providers/matrix/e2ee/` and also
-`docs/plans/current_spec.md`. release-please `exclude-paths` leaves a commit out of the root package
-only when **all** of its files are under an excluded path. The root package would therefore count this
-`feat:`, cut a minor release with no root code change, and list the encryption feature in the root
-changelog. Published Go tags cannot be taken back. This breaks the rule in spec section 8.2.
+| # | Item | Remediation |
+|---|---|---|
+| INFO-1 | A nonsense IPv6 zone such as `https://[::%25a1é;]` passes `gotify`'s own checks but is rebuilt into a URL that does not parse. It fails closed: `invalid destination URL`, nothing sent. Matrix builds the origin the same way (read in the code, not probed) | None needed |
+| INFO-2 | The changelog will carry only the two `BREAKING CHANGE` footers. Spec section 3.4 also lists that an empty fragment (`.../message#`) is now rejected and that a custom `URLValidator` now sees the resolved URL, including `/message` | Optionally mention both in the release notes |
+| INFO-3 | `go mod tidy -diff` on the root reports `go.sum` differences. This branch does not change `go.mod` or `go.sum` (both match `origin/development`), and no CI gate runs the command | Handle separately |
+| INFO-4 | The CodeQL "known gap" in `CLAUDE.md` and `codeql.yml` looks out of date: see section 4 | Confirm on the PR run, then update both |
+| INFO-5 | With the system `go` (1.26.8) switching toolchain automatically, the local `govulncheck` fails to load packages. It passes with Go 1.27.5 first on `PATH`. Local setup only | None in this repository |
 
-Checked with `git show --name-only` on each commit: it is the only `feat:` commit that touches a file
-outside the module. The effect on release-please is from its documented rule; it was not run.
+## 2. Security review
 
-**Remediation:** during the planned rebase, move the `current_spec.md` change out of `0bffddf` into a
-`docs:` or `chore:` commit. No `origin/feat/matrix-e2ee-module` ref exists locally, so this needs no
-force push.
+### Gotify URL building (`messageURL`)
 
-### LOW-1: one unparsable member event stops every send
+- **SSRF validation still applies to the resolved URL.** `messageURL` only builds a string. The
+  `transport.Wrapper` query-key check and `URLValidator` run on the result, and that same string is
+  dispatched. `transport/` is unchanged by this branch.
+- Probed through `Send` with the default validator, with no request made in any case: plain HTTP,
+  loopback, `localhost`, link-local (including `169.254.169.254`), RFC 1918, IPv4-mapped loopback,
+  IPv6 ULA, `0.0.0.0`, non-HTTP schemes, userinfo, a backslash host trick, a fragment, scheme-less
+  and host-less forms, bad escapes and ports, and `token`, `auth`, `apikey` and `api_key` query keys
+  (also upper case, percent-encoded and after `;`).
+- **The origin is not altered.** Over a table of scheme, host, path and query combinations and
+  300,000 bounded random inputs, every parsable result kept the scheme, host name, port and query of
+  the input, had no userinfo or fragment, and ended in a `message` segment. The one exception to
+  "parsable" is INFO-1.
+- **Redirects** (fake transport): 307 cross-origin, 308 to link-local, 307 to plain HTTP, 301, 302
+  and a redirect adding `?token=` were refused after one request. A same-origin 307 loop stopped
+  after 10 requests.
+- **No URL or token in errors.** A marker placed in the path, query, userinfo and token did not
+  appear in any error from these probes, including when the provider's response echoed it back.
+  `messageURL` errors are fixed strings and the parse error is not wrapped.
+- `?token=` support was not added, as decided.
 
-The member list is parsed as a whole, with a strict parser. A probe that added a lone UTF-16
-surrogate (`"\ud800"`) to one member event made `Encrypt` fail with
-`list the room's members failed: no usable answer`. It fails closed: nothing is sent.
+### Retry behaviour
 
-Whether a real homeserver ever serves such an event was **not** verified; a server that enforces
-canonical JSON should refuse it.
+Unchanged. `Send` builds the same `transport.Request` fields apart from the URL value. Probed:
+200, 400 and 401 made one request; 429, 500 and a network error made three, each with the same URL,
+method and `X-Gotify-Key`.
 
-**Remediation:** check this against Synapse. If it can be served, re-encode the members answer
-leniently in `keyFilter`, or decode it event by event, with a test.
+### Old keys, Matrix, e2ee
 
-### LOW-2: a member can exhaust limits that stop every send
+- Both factories reject the old key whenever it is present, with a fixed message holding no value.
+- Matrix URL handling is unchanged apart from names and error text.
+- The e2ee pin `v0.9.1-0.20261224155056-cc8e8b2a623d` resolves through the module proxy with sums
+  matching `go.sum`, and commit `cc8e8b2` is on the pushed branch.
+- The released `providers/matrix/e2ee/v0.1.0` library code compiles against this root.
+- The token now goes to `<path>/message` on the same origin as before.
 
-The `keys/query` answer is capped at 16 MiB. The 16 KiB per-entry filter runs after that cap, so it
-does not help once the whole answer is too large. A probe with an 18 MiB answer, all of it one
-member's devices, made `Encrypt` fail with `query keys failed: no usable answer`. It fails closed.
+### Test strength
 
-From reading the code, not probed: a few member accounts with many cross-signed devices can pass the
-1000 eligible device limit, which also fails the send. About 20 accounts at 500 devices each can fill
-the 10000 stored devices, after which new devices get no key until `ResetUser`.
+12 mutations on a scratch clone were all caught: removing each of the userinfo, fragment, scheme and
+host checks; quoting the input in an error; dropping `/message`; using the unescaped path; trimming
+one slash only; dropping the query; concatenating the origin; and disabling each old-key rejection.
 
-**Remediation:** document these in the module README. `AllowedUsers` already limits the damage,
-because users that are not listed are left out of the query. Querying users in batches would be a
-later improvement.
+## 3. Gates
 
-## 2. Gates
-
-All test runs were memory-capped (8 GB, no swap) with a timeout, on a copy of HEAD in a scratch
-directory. Because the module builds only with a local `go.work` until root `v0.9.0` is released, the
-copy used a temporary `replace` to this checkout of the root, with `GOWORK=off`.
+Test runs were memory-capped (8 GB, no swap) with `-timeout 60s`.
 
 | Gate | Result |
 |---|---|
-| Root: `go build`, `go vet`, `staticcheck`, the last two also with `-tags=integration` | PASS |
-| Module: the same, with `CGO_ENABLED=0` for the build | PASS |
-| `gofmt -l .` | PASS (empty) |
+| Root: `go build`, `go vet`, `go vet -tags=integration`, `staticcheck` | PASS |
+| e2ee, `GOWORK=off`: `CGO_ENABLED=0 go build`, `go vet` (both), `staticcheck` | PASS |
+| `gofmt -l` on tracked Go files | PASS (empty) |
 | `scripts/test-coverage.sh`, both modules | PASS |
-| Root coverage | total 96.7%, lowest package 87.1% (`providers/webpush`) |
-| Module coverage (minimum 85%) | 95.7% |
-| `go test -race -count=5`, module | PASS |
-| `go test -race -count=3`: `transport`, `providers/matrix`, `providers/all` | PASS |
-| `go test -shuffle=on -count=8`, module | PASS |
-| `go test -tags=integration`, module | **Skipped**: no homeserver configured |
-| govulncheck v1.11.0, root and module | PASS: no vulnerabilities |
-| Semgrep (`p/golang`, `p/secrets`) | PASS: no findings. Its default ignore list skips test files |
-| gitleaks (`feed0d7..HEAD`) | PASS: no leaks |
-| Grype 0.124.0 (`dir:.`) | PASS: none. Its catalog includes `maunium.net/go/mautrix` v0.34.0 |
-| gosec (through golangci-lint) | No real issue in changed code. `codec.go:56` G407 is a false positive: the nonce is nil and GCM makes a random one. Other hits are in tests or in files this change does not touch |
-| actionlint, shellcheck, JSON syntax of the release and Renovate configs | PASS |
-| Charon import grep (`*.go`, `go.mod`, `go.sum`) | PASS (no hits) |
-| Root `go.mod`, `go.sum` | Unchanged |
+| Coverage | root 96.8% total, lowest `providers/webpush` 87.1%, `gotify` 100%, `matrix` 98.3%; e2ee 95.7% |
+| `go test -tags=integration ./...`, root | PASS |
+| e2ee tests, `GOWORK=off` | PASS |
+| e2ee tests with a temporary `go.work` outside the checkout | PASS; confirmed it used this checkout |
+| e2ee homeserver integration test | **Skipped**: no homeserver configured |
+| `-race -shuffle=on -count=3`: `gotify`, `matrix`, `providers/all`, `transport` | PASS |
+| `-race`, e2ee (extra, not in CI) | PASS in batches of 8 tests (101 tests). The whole package in one run exceeds 60s under `-race` |
+| `go mod verify` both modules, `go mod tidy -diff` e2ee | PASS |
+| Docs: `sync-docs.sh` and `zensical build --strict` (scratch clone) | PASS |
+| `release-please-config.json` parses | PASS |
+| Charon import grep (Go files, `go.mod`, `go.sum`) | PASS (no hits) |
+| Old names | Only rejection code, its tests, rename notes, generated changelogs, plan and reports, and the `HomeserverURL` request fields the spec keeps |
 
-Run govulncheck locally with the Go 1.27.5 `bin` directory first on `PATH`, or it fails to load the
-standard library.
+## 4. Scanners
 
-### Not run
-
-- **CodeQL does not count as covering this code.** When the pull request runs, the `autobuild` log
-  must show both modules and no "requires newer Go version" (see `CLAUDE.md`).
-- Trivy (not installed). CI itself. release-please and a Renovate dry run.
-- A negative test of the coverage script's "module not found" check, and `go mod verify` and
-  `go mod tidy -diff` for the module: the command was blocked by the session's permission check.
-  The first was read in the script.
-- Mutation testing.
-- The manual run of spec section 10. It is a release gate and this review does not replace it.
-
-## 3. Security review
-
-| Area | Result |
+| Scanner | Result |
 |---|---|
-| SSRF | Every request of the module, secret storage included, goes through the client from `Wrapper.HTTPClient`. The key filter wraps its transport and does not replace it. No other HTTP client, no discovery, no media |
-| Fail closed | No path sends plain text. Only five string fields leave the encryptor, and the provider checks them again. No failing probe returned content |
-| Secret leakage | mautrix errors are never wrapped or formatted. Logging is discarded on the client, the machine and the context. Panic values are dropped. Examples and fixtures use made-up credentials |
-| State sealing | AES-256-GCM, random nonce, HKDF-derived keys, version as additional data. A damaged or unknown blob is an error. Rollback of pins is a documented limit |
-| Sessions | Never persisted. Dropped when the account in the state changes, on a panic, and per room on any failed call |
-| Concurrency | The session cache is used only under the lock, `OnSkipped` runs outside it, `-race` is clean |
-| Retries and amplification | 2 retries per request with at most 2 s backoff, at most 3 restarts on `ErrConflict` |
-| Identity checks | A changed device key, a changed master key and a self-signing key that the pinned master did not sign all exclude the device. `Setup` writes nothing before the recovery key matches the published identity |
+| `govulncheck` v1.11.0, root and e2ee | PASS: no vulnerabilities (see INFO-5) |
+| Semgrep 1.190.0 (`p/golang`, `p/secrets`) and its CI gate | PASS: 0 findings. The default ignore list skips test files |
+| Grype 0.124.0 (`dir:.`) and its CI gate | PASS: no blocking findings |
+| `check-suppressions.sh` | PASS: 0 entries |
+| gitleaks (`origin/development..HEAD`) | PASS: no leaks |
+| actionlint | PASS |
+| CodeQL, local CLI 2.27.6, `security-and-quality`, root module, and the findings gate | PASS: 0 results. The database contains the changed `gotify` and `matrix` files |
+| **Trivy** | **Not run**: not installed and no local image |
 
-### Later hardening commits (`fac324b`, `010bf14`, `2822759`)
+CodeQL: the latest CI run on `development` (run 51618080695, CLI 2.27.7) logged extraction of the
+`gotify` files. The only `requires newer Go version` text in its log is the workflow's own reminder.
+That run is not of this branch, so check the `autobuild` log of the PR run too.
 
-- Probes with one hostile cross-signed member skipped only that member, and the other recipient could
-  decrypt: zero, short, malformed and line-broken identity keys, a short self-signing key, a short
-  master key, a one-time key with a bad curve point, and a lone surrogate in a device entry.
-- Counting identity key claims only among eligible devices holds: ineligible devices stay below the
-  trust level mautrix needs to send a key, and the shared set is checked against the eligible set.
-- While the room key is shared, every answer goes through the `keys/claim` filter, so a `keys/query`
-  made by mautrix at that point would skip the key filter. No such path is reachable: every user
-  passed to the share already has a device list in the per-call store.
-- A 45 s fuzz run of `blunt`, `filterKeys` and `filterClaim` (inputs capped at 64 KiB) found no panic,
-  no length change and no invalid output.
+Also not reproduced locally: SARIF uploads, the cosign verification of scanner downloads, the Codecov
+upload, and release-please itself (the 0.10.0 result is from reading its config and documented rule).
 
-## 4. CI and release configuration
+## 5. Before and after merging
 
-- The nested-module steps are inside the required jobs, so they gate merges. A failure in any module
-  stops the loop.
-- The "Test nested modules against this root" step was reproduced: `go work init` wrote the workspace
-  outside the checkout and the tests passed.
-- The govulncheck SARIF path rewrite ran without error, but with no findings, so it was **not**
-  exercised on a real result.
-- `release-please-config.json`: apart from MEDIUM-1, check the first release PR for the tag
-  `providers/matrix/e2ee/v0.1.0` and that the root tag keeps its `vX.Y.Z` form.
-- Only `maunium.net/go/mautrix` is held back from automerge and pinned by a test. The module's other
-  dependencies follow the normal rules.
-
-## 5. For the documentation commit
-
-- `SECURITY.md` says the library's packages import no third-party modules, and that Hermes ships no
-  `Encryptor`. Both need updating.
-- Note the MPL-2.0 licence of mautrix and `go.mau.fi/util`, the limits in LOW-2, and that CodeQL does
-  not yet cover the code.
+1. Three commits (`4b6b8fc`, `ffc17fd`, `f65e07a`) are not pushed yet.
+2. Merge with a merge commit, never squash or rebase: the e2ee pin names commit `cc8e8b2`.
+3. Title the feature PR `chore:`, as in spec section 6. Checked per commit: neither `!` commit
+   touches the e2ee module, and the only commit that does is `chore:` and touches nothing else.
+4. The release PR should propose 0.10.0 for the root and nothing for e2ee.
+5. After the tag, move the e2ee pin to `v0.10.0`.
