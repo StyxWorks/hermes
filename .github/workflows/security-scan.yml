@@ -111,7 +111,7 @@ jobs:
       # GOWORK=off scans it against the versions its go.mod selects.
       - name: Scan e2ee module (SARIF)
         id: scan-e2ee
-        if: always() && hashFiles('providers/matrix/e2ee/go.mod') != ''
+        if: always()
         env:
           GOWORK: 'off'
         run: |
