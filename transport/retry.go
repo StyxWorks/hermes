@@ -53,7 +53,7 @@ func shouldRetry(resp *http.Response, err error) bool {
 }
 
 // errMethodChangingRedirect marks a redirect refused because following it
-// would turn the POST into a bodyless GET.
+// would turn the request into a bodyless GET.
 var errMethodChangingRedirect = errors.New("redirect would change the request method")
 
 // errCrossOriginRedirect marks a redirect refused because it leaves the origin

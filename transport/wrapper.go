@@ -47,7 +47,7 @@ type URLValidator func(rawURL string, allowHTTP bool) (string, error)
 
 // Request is a single outbound notification dispatch request.
 type Request struct {
-	// URL is the destination to POST Body to. Percent escapes in its path are
+	// URL is the destination to send Body to. Percent escapes in its path are
 	// sent as written. A path holding a character that must be escaped, such
 	// as a space or "é", is re-encoded as a whole, so an escaped "/" (%2F) in
 	// that path is sent as "/". Write such a URL fully escaped.
@@ -73,6 +73,13 @@ type Request struct {
 	// *net.OpError with Op "dial" only before any byte of the request is
 	// sent.
 	RetryOnlyIfUnsent bool
+
+	// Method is the HTTP method: "POST" or "PUT", matched exactly. Empty
+	// means "POST". Send returns an error for any other value and sends
+	// nothing. Retries repeat the same method, URL and Body, so a caller
+	// that needs a repeated PUT to be idempotent must make the URL identify
+	// the operation.
+	Method string
 }
 
 // Result describes a successful dispatch.
@@ -246,6 +253,15 @@ func NewWrapper(opts ...Option) *Wrapper {
 // does not always mean ctx ended: a client timeout while the response body is
 // being read matches context.DeadlineExceeded too.
 func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
+	method := req.Method
+	switch method {
+	case "":
+		method = http.MethodPost
+	case http.MethodPost, http.MethodPut:
+	default:
+		return nil, errors.New("unsupported request method")
+	}
+
 	if len(req.Body) > MaxRequestBodyBytes {
 		return nil, fmt.Errorf("request payload exceeds maximum size")
 	}
@@ -274,7 +290,7 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 			attemptCtx, state = withAttemptState(ctx)
 		}
 
-		httpReq, reqErr := http.NewRequestWithContext(attemptCtx, http.MethodPost, safeRequestURL.String(), bytes.NewReader(req.Body))
+		httpReq, reqErr := http.NewRequestWithContext(attemptCtx, method, safeRequestURL.String(), bytes.NewReader(req.Body))
 		if reqErr != nil {
 			return nil, fmt.Errorf("create outbound request: %w", reqErr)
 		}
