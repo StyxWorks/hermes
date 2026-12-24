@@ -292,7 +292,9 @@ type Config struct {
 	Store     Store              // required
 	PickleKey []byte             // required, at least 32 random bytes; secret
 	// OnSkipped is told about each recipient that was not given the key.
-	// Required, so that partial delivery is never silent. It must not block.
+	// Required, so that partial delivery is never silent. It is called after
+	// the Encryptor's lock is released and before Encrypt returns, so it may
+	// call ResetUser. It must not block.
 	OnSkipped func(context.Context, Skipped)
 	// AllowedUsers, if not empty, limits the keys to these user IDs and the
 	// bot's own devices.
@@ -383,6 +385,9 @@ live in the `Encryptor`, and are handed to the per-call `MemoryStore` by referen
   state blob cannot reuse a Megolm index or a consumed Olm chain: none is in it. No revision
   comparison is needed for this.
 - Sessions are never copied back or rewound. A failed call drops the room's Megolm session.
+- The session cache belongs to one account: its identity key, user ID and device ID. When the
+  loaded state's account differs (the `Store` contents were replaced), **all** sessions, delivered
+  and unreachable sets are discarded before anything else is done with them.
 - Processes sharing one `Store` each have their own sessions.
 - A restored blob still rolls **pins** back (section 7), and the account's keys stay the same.
 
@@ -391,8 +396,9 @@ to it, makes a new Megolm session per room, and sends about 2.2 KB per device. F
 host this happens at start and at rotation. **Short-lived hosts** (a CLI run, cron, serverless, or
 an `Encryptor` built per message) pay it **on every send**: recipients store a new session each
 time, homeservers may rate limit, and a device that stays offline can run out of one-time keys, after
-which its fallback key is used, or, without one, it is skipped. Documented; Charon should keep one
-`Encryptor` per process.
+which its fallback key is used, or, without one, it is skipped. One-time keys are shared by everyone
+who writes to that device, so **a short-lived host also drains keys that other senders need**.
+Documented; Charon should keep one `Encryptor` per process.
 
 A `ctx`-aware lock serialises calls on one Encryptor. Across processes, the revision check protects
 the persisted state.
@@ -402,8 +408,12 @@ the persisted state.
 - `Wrapper.HTTPClient(req.HomeserverURL, ...)` with 16 MiB request and response limits, one per
   call. Its `Transport` is **wrapped** (never replaced) with a filter on `keys/query` responses: it
   drops entries for users that were not asked for, and any `master_keys` or `self_signing_keys`
-  entry that does not hold exactly one key (mautrix would store all of them, in random order). That
-  user then has no usable identity and is skipped.
+  entry that does not hold exactly one key (mautrix would store all of them, in random order).
+  Surviving entries are **kept as the raw JSON received**, never re-encoded from structs, so their
+  signatures still verify. A user without a pin whose entry was dropped has no usable identity and
+  is skipped. For a pinned user, a dropped `master_keys` entry leaves the pinned key in force
+  (devices stay eligible if the self-signing key is signed by it); a dropped `self_signing_keys`
+  entry gets their devices skipped.
 - `mautrix.Client`: `DefaultHTTPRetries` 2, short `DefaultHTTPBackoff`, `MaxHTTPBackoff` 2s.
 - Logging off: `zerolog.New(io.Discard)` on the client, the machine **and** the context passed to
   mautrix. Not `zerolog.Nop().WithContext`, which does not attach a disabled logger to a context
@@ -437,7 +447,7 @@ the persisted state.
    - else eligible. More than 1000 eligible devices is an error.
 8. Reuse the room's session only if it is not expired, the shared-history flag is unchanged, and the
    eligible devices (user, device, identity key) equal the stored **delivered plus unreachable**
-   sets, and the retry time has not passed. Otherwise drop it, share a new one, and record who
+   sets, and, **only if the unreachable set is not empty**, the retry time has not passed. Otherwise drop it, share a new one, and record who
    **received** it (`OGSAlreadyShared`); the rest are unreachable, with a retry time one hour
    ahead. So a device that permanently has no key costs one extra rotation per hour, not one per
    send. It is reported on every send.
@@ -450,6 +460,9 @@ Own cross-signed devices are given the key, as Matrix clients do, so the owner o
 can read the room; their trust rests on the master key from secret storage.
 
 `ErrConflict` from a save restarts the whole call, at most 3 times.
+
+Skips are collected during the call and passed to `OnSkipped` after the lock is released (also when
+the call ends in `ErrNoRecipients`), once, from the last attempt.
 
 ### 6.5 `Setup` flow
 
@@ -489,7 +502,8 @@ recovery key re-pins and re-signs.
 
 - Use a **dedicated bot account**, invited and joined to the room.
 - **Once, in Element, logged in as the bot:** set up recovery (this creates cross-signing and
-  secret storage) and keep the recovery key.
+  secret storage) and keep the recovery key. **Then log that Element session out**, or it keeps
+  receiving room keys. Cross-signing and secret storage stay with the account.
 - Create a **new device** for Hermes and give its token to nothing else:
   `POST /_matrix/client/v3/login` with `m.login.password`. A token copied from Element will not
   work: that device already has keys.
@@ -622,7 +636,8 @@ Changes to `renovate.json`: add `"gomodTidy"` to `postUpdateOptions`, and append
 
 **Limit of the first rule:** it does not cover security fix PRs. Renovate turns
 `vulnerabilityAlerts` into rules appended after ours, with `force`, so its `automerge: true` wins
-(read in Renovate's `lib/workers/repository/init/vulnerability.ts`). See decision M10.
+(read in Renovate's `lib/workers/repository/init/vulnerability.ts`). The version test (section 9)
+closes this: any bump fails CI until a human commits the new version to it. See decision M10.
 
 `fix(deps):` on the module releases only the module; a dependency shared with the root releases
 both.
@@ -643,6 +658,11 @@ both.
   - Round trip; reuse within one Encryptor; new session after a new Encryptor; rotation on join,
     leave, new device, visibility change, expiry, retry time.
   - **Restore an old state blob, send, and the recipient decrypts.**
+  - **Replace the `Store` contents (another account) under one Encryptor, send, and the recipient
+    decrypts.**
+  - `OnSkipped` calling `ResetUser` does not deadlock (the test has its own timeout).
+  - Dropped key entries: unpinned user skipped; pinned user per section 6.3; surviving signatures
+    verify.
   - Unverified, identity changed, **changed device identity key**, no one-time key, omitted user,
     multi-key `master_keys`, own device only gives `ErrNoRecipients`, `AllowedUsers`, `ResetUser`.
   - `Setup`: every branch; **failure at each step (each request, each save) followed by a retry
@@ -653,6 +673,9 @@ both.
     version.
   - No error text contains the token, keys or server text, including after a forced panic. With
     `zerolog.DefaultContextLogger` set to a capturing logger (restored afterwards), it gets nothing.
+  - **Version pin:** a test reads the module's `go.mod` and fails unless the required
+    `maunium.net/go/mautrix` version equals a constant in the test file, so every bump, security fix
+    PRs included, needs a human commit.
   - **Field guard:** reflect over the mautrix structs the state codec copies (`OlmAccount`,
     `id.Device`, the cross-signing key type, `MemoryStore`) and fail on an unknown exported field,
     so a bump cannot silently drop state.
@@ -669,18 +692,22 @@ Two PRs with a root release between them, so the module can require a real versi
 is built before that release**, so `HTTPClient` and `Encryptor` are proven by their user while
 still free to change:
 
-1. Write PR 1's commits.
-2. On the stacked branch `feat/matrix-e2ee-module` (not yet pushed), write the module against a
+1. **First**, before any module code is built around it: with throwaway code, run the `Setup`
+   steps of section 6.5 against cross-signing and secret storage **created in Element** (local
+   homeserver). If it fails, stop and revisit M9.
+2. Write PR 1's commits.
+3. On the stacked branch `feat/matrix-e2ee-module` (not yet pushed), write the module against a
    local, uncommitted `go.work`, with `go.mod` requiring `v0.8.0` for the time being. Run its tests
    and the manual run below.
-3. Fix PR 1's API if needed. Merge PR 1; promote and release `v0.9.0`.
-4. Rebase the module branch, make the commit that adds `go.mod` require `v0.9.0` (the branch is
+4. Fix PR 1's API if needed. Merge PR 1; promote and release `v0.9.0`.
+5. Rebase the module branch, make the commit that adds `go.mod` require `v0.9.0` (the branch is
    unpushed, so no force push), check each commit with `GOWORK=off`, open PR 2.
 
-**Manual run (gate for step 3):** local homeserver; cross-signing and recovery set up **in
+**Manual run (gate for step 4):** local homeserver; cross-signing and recovery set up **in
 Element** for the bot; `Setup` with that recovery key; a message sent twice across a process
-restart; a second Element user reads both with "exclude insecure devices" on. This is the first
-test of Element-created secret storage.
+restart; a second Element user reads both with "exclude insecure devices" on. Then take that
+user's Element device offline, send **more than 50 messages from fresh processes** (claims go past
+its one-time keys into the fallback key), bring it online, and read them all.
 
 ### PR 1: root module (this branch)
 
@@ -735,4 +762,4 @@ codec of commit 3; `Setup` arrives in commit 6.
 | M7 | Allowlist against a server injecting members | Add optional `AllowedUsers` in v1. Without it an injected member receives the key |
 | M8 | A `Login` helper so a host can ask for a password instead of a token | Not in v1; document the `curl` call |
 | M9 | Does `Setup` create cross-signing? | No. v1 requires it to exist (set up once in Element) and only signs the bot device. Creating it can be added later |
-| M10 | Automerge for `maunium.net/go/mautrix` | Off. Accept that security fix PRs still automerge when CI passes. The alternative, removing `automerge` from `vulnerabilityAlerts`, changes every dependency |
+| M10 | Automerge for `maunium.net/go/mautrix` | Off, including security fixes: the Renovate rule plus the version test (section 9). A security fix then waits for a human commit |
