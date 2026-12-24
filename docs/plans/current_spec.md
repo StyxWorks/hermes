@@ -616,7 +616,7 @@ Not verified there: `baseBranchPatterns`, automerge, commit titles, artifact upd
 rules in `renovate.json` have no path filter, so they apply to the module: `development`,
 automerge (majors manual), indirect deps tracked, `fix(deps):`.
 
-Changes to `renovate.json`: add `"gomodTidy"` to `postUpdateOptions`, and append two rules:
+Changes to `renovate.json`: add `"gomodTidy"` to `postUpdateOptions`, and append one rule:
 
 ```json
 {
@@ -624,17 +624,14 @@ Changes to `renovate.json`: add `"gomodTidy"` to `postUpdateOptions`, and append
   "matchManagers": ["gomod"],
   "matchPackageNames": ["maunium.net/go/mautrix"],
   "automerge": false
-},
-{
-  "description": "Raising the module's required root version must not release the module",
-  "matchManagers": ["gomod"],
-  "matchFileNames": ["providers/matrix/e2ee/go.mod"],
-  "matchPackageNames": ["github.com/styxworks/hermes"],
-  "semanticCommitType": "chore"
 }
 ```
 
-**Limit of the first rule:** it does not cover security fix PRs. Renovate turns
+The module's requirement on `github.com/styxworks/hermes` follows the normal rules (`fix(deps):`,
+automerged), so each root release is followed by a module patch release once that update reaches
+`main` (decision M6).
+
+**Limit of this rule:** it does not cover security fix PRs. Renovate turns
 `vulnerabilityAlerts` into rules appended after ours, with `force`, so its `automerge: true` wins
 (read in Renovate's `lib/workers/repository/init/vulnerability.ts`). The version test (section 9)
 closes this: any bump fails CI until a human commits the new version to it. See decision M10.
@@ -758,7 +755,7 @@ codec of commit 3; `Setup` arrives in commit 6.
 | M3 | Non-cross-signed recipient devices: excluded, or an option to include them | Exclude, no option in v1 (adding one later breaks nothing). Users with an unverified device will not read alerts on it |
 | M4 | A user's identity changes: pin first seen, or accept any cross-signed | Pin, with `ResetUser` |
 | M5 | Some recipients cannot get the key: send anyway and report, or fail | Send and report, with `OnSkipped` **required**; fail only when no other user can read. Failing would make hosts retry and post duplicates |
-| M6 | Renovate raising the module's root requirement after each root release | `chore:` for that one dependency (section 8.3), so it does not release the module |
+| M6 | Renovate raising the module's root requirement after each root release | Decided by the maintainer: `fix(deps):` like other dependencies, no special rule. The module releases after each root release |
 | M7 | Allowlist against a server injecting members | Add optional `AllowedUsers` in v1. Without it an injected member receives the key |
 | M8 | A `Login` helper so a host can ask for a password instead of a token | Not in v1; document the `curl` call |
 | M9 | Does `Setup` create cross-signing? | No. v1 requires it to exist (set up once in Element) and only signs the bot device. Creating it can be added later |
