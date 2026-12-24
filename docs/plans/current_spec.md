@@ -440,7 +440,9 @@ the persisted state.
   that one member cannot block every send. The `keys/claim` answer made while the room key is shared
   is filtered the same way: a device whose one-time keys do not decode is dropped from it and reported
   `SkipNoRoomKey`. In both answers an entry over 16 KiB is dropped too, and JSON nested more than
-  9000 deep is blunted first, so that one deep entry cannot make the whole answer unparsable.
+  9000 deep is blunted first, so that one deep entry cannot make the whole answer unparsable. Every
+  other successful answer is blunted too (member events and room settings), and a member event
+  without a string `membership` fails the send, so that no member is left out silently.
   Surviving entries are **kept as the raw JSON received**, never re-encoded from structs, so their
   signatures still verify. A user without a pin whose entry was dropped has no usable identity and
   is skipped. For a pinned user, a dropped `master_keys` entry leaves the pinned key in force

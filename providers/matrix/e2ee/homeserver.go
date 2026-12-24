@@ -139,7 +139,11 @@ func members(ctx context.Context, client *mautrix.Client, roomID id.RoomID, visi
 	}
 	users := map[id.UserID]bool{}
 	for _, evt := range resp.Chunk {
-		membership, _ := evt.Content.Raw["membership"].(string)
+		membership, ok := evt.Content.Raw["membership"].(string)
+		if !ok {
+			// Leaving this member out would be silent.
+			return nil, errors.New("e2ee: list the room's members failed: no usable answer")
+		}
 		if membership != string(event.MembershipJoin) &&
 			(membership != string(event.MembershipInvite) || visibility == event.HistoryVisibilityJoined) {
 			continue

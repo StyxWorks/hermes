@@ -22,8 +22,8 @@ const (
 )
 
 // blunt overwrites, in body, each array or object nested deeper than maxNesting
-// with a string of the same length, so that the answer can be parsed and the
-// entry that holds it dropped for its size.
+// with a string of the same length, so that the answer can be parsed. A key
+// entry that held one is then dropped for its size.
 func blunt(body []byte) {
 	depth, start, inString := 0, 0, false
 	for i := 0; i < len(body); i++ {
@@ -78,7 +78,9 @@ var keyUsage = map[string]string{
 // keys for the same reason.
 //
 // While asked or claiming is set, every successful answer is filtered, whatever
-// URL a redirect led to.
+// URL a redirect led to. Every other successful answer is blunted: one deeply
+// nested field in the event of a member or an admin would else make the list of
+// members or a room setting unreadable.
 type keyFilter struct {
 	next     http.RoundTripper
 	asked    map[id.UserID]bool
@@ -89,19 +91,22 @@ type keyFilter struct {
 // RoundTrip implements http.RoundTripper.
 func (f *keyFilter) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := f.next.RoundTrip(req)
-	if err != nil || (f.asked == nil && !f.claiming) || resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+	if err != nil || resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return resp, err
 	}
 	body, err := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	if err != nil {
-		return nil, errors.New("read the answer about keys failed")
+		return nil, errors.New("read the homeserver's answer failed")
 	}
-	var filtered []byte
-	if f.claiming {
+	filtered := body
+	switch {
+	case f.claiming:
 		filtered, err = filterClaim(body)
-	} else {
+	case f.asked != nil:
 		filtered, f.answer, err = filterKeys(body, f.asked)
+	default:
+		blunt(body)
 	}
 	if err != nil {
 		return nil, err

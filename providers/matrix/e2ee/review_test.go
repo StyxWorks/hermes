@@ -599,3 +599,104 @@ func TestOversizedEntryOfOneMember(t *testing.T) {
 		e.reads(t, alicePhone, m)
 	})
 }
+
+// splice serves the fake's answers to paths containing part with change applied
+// to the body.
+func (e *env) splice(part string, change func(body string) string) {
+	e.hs.override = func(w http.ResponseWriter, r *http.Request) bool {
+		if !strings.Contains(r.URL.Path, part) {
+			return false
+		}
+		recorded := httptest.NewRecorder()
+		e.hs.mux.ServeHTTP(recorded, r)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(recorded.Code)
+		_, _ = io.WriteString(w, change(recorded.Body.String()))
+		return true
+	}
+}
+
+// tooDeep is deeper than the parser accepts.
+var tooDeep = strings.Repeat("[", 12000) + strings.Repeat("]", 12000)
+
+func TestDeeplyNestedMemberEvent(t *testing.T) {
+	for name, field := range map[string][2]string{
+		"in the content":          {`"membership":`, `"x":` + tooDeep + `,"membership":`},
+		"in the previous content": {`"content":`, `"unsigned":{"prev_content":{"x":` + tooDeep + `}},"content":`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			alicePhone := e.member(t, alice, "ALICE")
+			bobPhone := e.member(t, bob, "BOB")
+			e.hs.members[bob] = "invite"
+			e.splice("/members", func(body string) string { return strings.ReplaceAll(body, field[0], field[1]) })
+
+			m := e.send(t)
+
+			e.wantSkipped(t)
+			e.reads(t, alicePhone, m)
+			e.reads(t, bobPhone, m)
+		})
+	}
+}
+
+// A member whose membership cannot be read may not be left out silently.
+func TestUnreadableMembership(t *testing.T) {
+	for name, field := range map[string]string{
+		"too deep": `"membership":` + tooDeep,
+		"an array": `"membership":["join"]`,
+		"a number": `"membership":5`,
+		"missing":  `"other":"join"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			e.member(t, alice, "ALICE") // the first event of the answer
+			e.member(t, bob, "BOB")
+			e.splice("/members", func(body string) string { return strings.Replace(body, `"membership":"join"`, field, 1) })
+
+			err := e.trySend(t)
+
+			if err == nil || err.Error() != "e2ee: list the room's members failed: no usable answer" {
+				t.Errorf("error = %v", err)
+			}
+		})
+	}
+}
+
+func TestDeeplyNestedRoomState(t *testing.T) {
+	deepField := func(body string) string { return strings.Replace(body, `{`, `{"x":`+tooDeep+`,`, 1) }
+	t.Run("encryption", func(t *testing.T) {
+		e := newEnv(t)
+		alicePhone := e.member(t, alice, "ALICE")
+		e.splice("m.room.encryption", deepField)
+
+		e.reads(t, alicePhone, e.send(t))
+	})
+	t.Run("history visibility", func(t *testing.T) {
+		e := newEnv(t)
+		alicePhone := e.member(t, alice, "ALICE")
+		bobPhone := e.member(t, bob, "BOB")
+		e.hs.members[bob] = "invite"
+		e.hs.visibility = "joined"
+		e.splice("m.room.history_visibility", deepField)
+
+		m := e.send(t)
+
+		e.reads(t, alicePhone, m)
+		e.cannotRead(t, bobPhone, m) // the setting is still read
+	})
+	t.Run("the setting itself", func(t *testing.T) {
+		e := newEnv(t)
+		e.member(t, alice, "ALICE")
+		e.hs.visibility = "joined"
+		e.splice("m.room.history_visibility", func(body string) string {
+			return strings.Replace(body, `"joined"`, tooDeep, 1)
+		})
+
+		err := e.trySend(t)
+
+		if err == nil || err.Error() != "e2ee: read the room's history visibility failed: no usable answer" {
+			t.Errorf("error = %v", err)
+		}
+	})
+}
