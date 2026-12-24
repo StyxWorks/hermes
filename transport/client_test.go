@@ -923,6 +923,48 @@ func TestHTTPClientIgnoresCallerTrailerAndTransferEncoding(t *testing.T) {
 	}
 }
 
+// HTTP/2 sends a request's trailers without the chunked encoding that HTTP/1.1
+// needs for them, so clearing TransferEncoding alone would not stop them.
+func TestHTTPClientIgnoresCallerTrailerOverHTTP2(t *testing.T) {
+	type received struct {
+		proto   int
+		body    string
+		trailer http.Header
+	}
+	got := make(chan received, 1)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		// Trailers are filled in only once the body has been read to its end.
+		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<10))
+		if err != nil {
+			t.Error(err)
+		}
+		got <- received{r.ProtoMajor, string(body), r.Trailer.Clone()}
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	w := newTestWrapper(WithClientFactory(func(bool, int) *http.Client {
+		return &http.Client{Transport: srv.Client().Transport, Timeout: 5 * time.Second}
+	}))
+	client := mustClient(t, w, srv.URL, HTTPClientLimits{})
+	t.Cleanup(client.CloseIdleConnections)
+	req := mustRequest(t, http.MethodPost, srv.URL+"/x", strings.NewReader("payload"))
+	req.Trailer = http.Header{"X-Trail": {"zzinjected"}}
+
+	if status, _, err := do(client, req); err != nil || status != http.StatusOK {
+		t.Fatalf("status %d, err %v", status, err)
+	}
+
+	r := <-got
+	if r.proto != 2 || r.body != "payload" {
+		t.Fatalf("proto %d, body %q, want HTTP/2 and the payload", r.proto, r.body)
+	}
+	if len(r.trailer) != 0 {
+		t.Errorf("trailer = %v, want none", r.trailer)
+	}
+}
+
 // A body that reads as chunked must not become a second request.
 func TestHTTPClientDoesNotSmuggleRequests(t *testing.T) {
 	const body = "0\r\n\r\nGET /smuggled HTTP/1.1\r\nHost: api.example.com\r\n\r\n"
