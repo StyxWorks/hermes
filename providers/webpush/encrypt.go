@@ -40,6 +40,31 @@ const aes128gcmHeaderSize = 16 + 4 + 1 + 65
 // plaintext of a single, final record.
 const paddingDelimiter = 0x02
 
+// decodeP256dh decodes a subscriber's public key and checks its length. Its
+// errors do not quote the value.
+func decodeP256dh(p256dhB64 string) ([]byte, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(p256dhB64)
+	if err != nil {
+		return nil, fmt.Errorf("webpush: p256dh: invalid base64url encoding: %w", err)
+	}
+	if len(raw) != 65 {
+		return nil, fmt.Errorf("webpush: p256dh: expected 65-byte uncompressed P-256 point, got %d bytes", len(raw))
+	}
+	return raw, nil
+}
+
+// decodeAuth is decodeP256dh for the subscriber's authentication secret.
+func decodeAuth(authB64 string) ([]byte, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(authB64)
+	if err != nil {
+		return nil, fmt.Errorf("webpush: auth: invalid base64url encoding: %w", err)
+	}
+	if len(raw) != 16 {
+		return nil, fmt.Errorf("webpush: auth: expected 16-byte secret, got %d bytes", len(raw))
+	}
+	return raw, nil
+}
+
 // encryptAES128GCM implements RFC 8291 Web Push message encryption. Given
 // the subscriber's base64url (no padding) encoded p256dh public key and
 // auth secret (from PushSubscription.getKey), and the plaintext
@@ -77,20 +102,13 @@ func encryptAES128GCMWithKeys(ephemeral *ecdh.PrivateKey, salt []byte, p256dhB64
 		return nil, fmt.Errorf("webpush: payload of %d bytes exceeds maximum plaintext size of %d bytes", len(plaintext), MaxPlaintextSize)
 	}
 
-	uaPublicRaw, err := base64.RawURLEncoding.DecodeString(p256dhB64)
+	uaPublicRaw, err := decodeP256dh(p256dhB64)
 	if err != nil {
-		return nil, fmt.Errorf("webpush: p256dh: invalid base64url encoding: %w", err)
+		return nil, err
 	}
-	if len(uaPublicRaw) != 65 {
-		return nil, fmt.Errorf("webpush: p256dh: expected 65-byte uncompressed P-256 point, got %d bytes", len(uaPublicRaw))
-	}
-
-	authSecret, err := base64.RawURLEncoding.DecodeString(authB64)
+	authSecret, err := decodeAuth(authB64)
 	if err != nil {
-		return nil, fmt.Errorf("webpush: auth: invalid base64url encoding: %w", err)
-	}
-	if len(authSecret) != 16 {
-		return nil, fmt.Errorf("webpush: auth: expected 16-byte secret, got %d bytes", len(authSecret))
+		return nil, err
 	}
 
 	subscriberPub, err := ecdh.P256().NewPublicKey(uaPublicRaw)

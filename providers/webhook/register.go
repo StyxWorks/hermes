@@ -1,7 +1,7 @@
 package webhook
 
 import (
-	"fmt"
+	"errors"
 
 	notify "github.com/styxworks/hermes"
 	"github.com/styxworks/hermes/providers/internal/regconfig"
@@ -15,19 +15,30 @@ import (
 //   - "transport" (required): *transport.Wrapper — the shared dispatch
 //     primitive; see transport.NewWrapper.
 //   - "url" (string): the arbitrary destination to POST to.
-//   - "template" (string, optional): "minimal" (default), "detailed", or
-//     "custom".
-//   - "custom_template" (string, optional): used when template is "custom".
+//   - "template" (string, optional): "minimal", "detailed" or "custom".
+//   - "custom_template" (string, optional): used, if not empty, when template
+//     is not "minimal" or "detailed"; without it the minimal payload is sent.
 func init() {
+	notify.RegisterDescription(description)
 	notify.Register("webhook", func(config map[string]any) (notify.Sender, error) {
 		w, ok := config["transport"].(*transport.Wrapper)
 		if !ok || w == nil {
-			return nil, fmt.Errorf(`webhook: config["transport"] must be a non-nil *transport.Wrapper`)
+			return nil, regconfig.Invalid("webhook", "transport",
+				errors.New(`webhook: config["transport"] must be a non-nil *transport.Wrapper`))
+		}
+		if err := regconfig.CheckFormerKeys(description, config); err != nil {
+			return nil, err
+		}
+		if err := regconfig.CheckTypes(description, config); err != nil {
+			return nil, err
 		}
 		cfg := Config{
 			URL:            regconfig.StringField(config, "url"),
 			Template:       regconfig.StringField(config, "template"),
 			CustomTemplate: regconfig.StringField(config, "custom_template"),
+		}
+		if err := cfg.validate(); err != nil {
+			return nil, err
 		}
 		return New(cfg, w), nil
 	})

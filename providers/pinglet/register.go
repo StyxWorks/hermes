@@ -1,7 +1,7 @@
 package pinglet
 
 import (
-	"fmt"
+	"errors"
 
 	notify "github.com/styxworks/hermes"
 	"github.com/styxworks/hermes/providers/internal/regconfig"
@@ -21,14 +21,22 @@ import (
 //   - "base_url" (string, optional): overrides https://pinglet.dev.
 //   - "priority" (string, optional): "silent", "normal" or "urgent".
 //   - "level" (string, optional): "info", "success", "warning" or "error".
-//   - "template" (string, optional): "minimal" (default), "detailed", or
-//     "custom".
-//   - "custom_template" (string, optional): used when template is "custom".
+//   - "template" (string, optional): "minimal", "detailed" or "custom".
+//   - "custom_template" (string, optional): used, if not empty, when template
+//     is not "minimal" or "detailed"; without it the minimal payload is sent.
 func init() {
+	notify.RegisterDescription(description)
 	notify.Register("pinglet", func(config map[string]any) (notify.Sender, error) {
 		w, ok := config["transport"].(*transport.Wrapper)
 		if !ok || w == nil {
-			return nil, fmt.Errorf(`pinglet: config["transport"] must be a non-nil *transport.Wrapper`)
+			return nil, regconfig.Invalid("pinglet", "transport",
+				errors.New(`pinglet: config["transport"] must be a non-nil *transport.Wrapper`))
+		}
+		if err := regconfig.CheckFormerKeys(description, config); err != nil {
+			return nil, err
+		}
+		if err := regconfig.CheckTypes(description, config); err != nil {
+			return nil, err
 		}
 		cfg := Config{
 			Namespace:      regconfig.StringField(config, "namespace"),
@@ -39,6 +47,9 @@ func init() {
 			Level:          regconfig.StringField(config, "level"),
 			Template:       regconfig.StringField(config, "template"),
 			CustomTemplate: regconfig.StringField(config, "custom_template"),
+		}
+		if err := cfg.validate(); err != nil {
+			return nil, err
 		}
 		return New(cfg, w), nil
 	})

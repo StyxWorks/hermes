@@ -27,6 +27,12 @@ var (
 	registry   = map[string]Factory{}
 )
 
+// normalizeName returns the form of a provider name that the registry and the
+// descriptions are keyed by.
+func normalizeName(name string) string {
+	return strings.ToLower(strings.TrimSpace(name))
+}
+
 // Register makes a provider Factory available under name (case-insensitive;
 // stored lowercased). Intended to be called from a provider package's
 // init(), mirroring database/sql.Register and image.RegisterFormat.
@@ -40,7 +46,7 @@ func Register(name string, factory Factory) {
 	if factory == nil {
 		panic("notify: Register called with nil Factory for " + name)
 	}
-	key := strings.ToLower(strings.TrimSpace(name))
+	key := normalizeName(name)
 	if key == "" {
 		panic("notify: Register called with empty name")
 	}
@@ -57,7 +63,7 @@ func Register(name string, factory Factory) {
 // registered or if the factory itself returns an error (e.g. a missing
 // required config key).
 func New(name string, config map[string]any) (Sender, error) {
-	key := strings.ToLower(strings.TrimSpace(name))
+	key := normalizeName(name)
 	registryMu.RLock()
 	factory, ok := registry[key]
 	registryMu.RUnlock()

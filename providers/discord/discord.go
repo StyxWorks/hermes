@@ -4,6 +4,7 @@ package discord
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	neturl "net/url"
@@ -11,6 +12,7 @@ import (
 	"strings"
 
 	notify "github.com/styxworks/hermes"
+	"github.com/styxworks/hermes/providers/internal/regconfig"
 	render "github.com/styxworks/hermes/providers/internal/render"
 	"github.com/styxworks/hermes/providers/internal/secretparts"
 	"github.com/styxworks/hermes/transport"
@@ -26,12 +28,13 @@ type Config struct {
 	// https://discord.com/api/webhooks/<id>/<token>.
 	WebhookURL string
 
-	// Template selects the JSON payload shape: "minimal" (default),
-	// "detailed", or "custom" (uses CustomTemplate).
+	// Template selects the JSON payload shape: "minimal", "detailed" or
+	// "custom". "custom", unset or any other value uses CustomTemplate if it
+	// is not empty, and otherwise the minimal payload.
 	Template string
 
 	// CustomTemplate is a user-supplied Go text/template string, used when
-	// Template is "custom".
+	// Template is not "minimal" or "detailed".
 	CustomTemplate string
 }
 
@@ -118,6 +121,18 @@ func isValidRedirectURL(rawURL string) bool {
 	return u.Hostname() != ""
 }
 
+// validate checks the settings, offline. The factory and Send both call it.
+func (c Config) validate() error {
+	err := ValidateWebhookURL(c.WebhookURL)
+	if err == nil && !isValidRedirectURL(c.WebhookURL) {
+		err = errors.New("invalid webhook url")
+	}
+	if err != nil {
+		return regconfig.Invalid("discord", "webhook_url", err)
+	}
+	return nil
+}
+
 // Send renders msg using the configured template, normalizes the payload
 // to Discord's expected shape (content/embeds), and dispatches it via the
 // shared transport.Wrapper.
@@ -128,11 +143,8 @@ func isValidRedirectURL(rawURL string) bool {
 // to 2000. "message" is sent without the title if it is over 2000 itself, or if
 // the cut would keep nothing of it but whitespace.
 func (c *Client) Send(ctx context.Context, msg notify.Message) error {
-	if err := ValidateWebhookURL(c.cfg.WebhookURL); err != nil {
+	if err := c.cfg.validate(); err != nil {
 		return err
-	}
-	if !isValidRedirectURL(c.cfg.WebhookURL) {
-		return fmt.Errorf("invalid webhook url")
 	}
 
 	tmplStr := render.SelectTemplate(c.cfg.Template, c.cfg.CustomTemplate, render.MinimalTemplate, render.DetailedTemplate)

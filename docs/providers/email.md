@@ -83,6 +83,16 @@ sender, err := notify.New("email", map[string]any{
 })
 ```
 
+## Build-time errors
+
+`notify.New` returns a `*notify.SettingError` naming the key, and `Send` returns it for the same
+values on a client from the typed constructor. Wrong Go types are checked by `notify.New` only.
+
+- `mailer`: missing, or not an `email.Mailer`.
+- `recipients`: no non-blank address.
+- `renderer`: not an `email.TemplateRenderer`.
+- `template_name`: not a `func(notify.Message) string`. A named func type is an error: convert it.
+
 ## Notes / caveats
 
 - `Send` removes ASCII control characters from `Title` and `Body` and trims both (defense-in-depth

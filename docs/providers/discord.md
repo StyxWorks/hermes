@@ -10,8 +10,8 @@ expected shape (`content`/`embeds`).
 | Field | Required | Description |
 |---|---|---|
 | `WebhookURL` | Yes | The Discord webhook destination, e.g. `https://discord.com/api/webhooks/<id>/<token>`. Must be HTTPS and resolve to `discord.com` or `canary.discord.com` — `Send` rejects anything else, including IP literals. |
-| `Template` | No | JSON payload shape: `"minimal"` (default), `"detailed"`, or `"custom"` (uses `CustomTemplate`). |
-| `CustomTemplate` | No | A Go `text/template` string used when `Template` is `"custom"`; must render a JSON object containing `content` or `embeds` (or a generic `message` field, which `Send` maps to `content`; see [Title and message](#title-and-message)). |
+| `Template` | No | JSON payload shape: `"minimal"`, `"detailed"` or `"custom"`. Unset, `"custom"` or any other value uses `CustomTemplate` if it is not empty, and otherwise the minimal payload. |
+| `CustomTemplate` | No | A Go `text/template` string used when `Template` is not `"minimal"` or `"detailed"`; must render a JSON object containing `content` or `embeds` (or a generic `message` field, which `Send` maps to `content`; see [Title and message](#title-and-message)). |
 
 ## Usage
 
@@ -50,6 +50,13 @@ with the built-in templates), the `content` sent is its `title` and `message` on
 
 **Upgrading:** earlier releases sent `message` alone. This also changes a custom template that
 outputs `title` and `message`: output `content` yourself to control the text.
+
+## Build-time errors
+
+`notify.New` returns a `*notify.SettingError` naming the key, and `Send` returns it for the same
+values on a client from the typed constructor. Wrong Go types are checked by `notify.New` only.
+
+- `webhook_url`: missing, or not an HTTPS URL on `discord.com` or `canary.discord.com`.
 
 ## Notes / caveats
 

@@ -119,9 +119,10 @@ Each built-in provider is its own package under `providers/`. The
 [provider index](./docs/providers/index.md) links to a page for each, with its config fields,
 examples and caveats.
 
-Every HTTP-based provider's `Config.Template` selects the JSON payload shape: `"minimal"` (default),
-`"detailed"`, or `"custom"` (uses `Config.CustomTemplate`, a Go `text/template` string with a
-`toJSON` helper function available, e.g. `{{toJSON .Message}}`). Rendering has fixed
+Every HTTP-based provider's `Config.Template` selects the JSON payload shape: `"minimal"`,
+`"detailed"` or `"custom"`. Unset, `"custom"` or any other value uses `Config.CustomTemplate` (a Go
+`text/template` string with a `toJSON` helper function available, e.g. `{{toJSON .Message}}`) if it
+is not empty, and otherwise the minimal payload. Rendering has fixed
 [size, step and time limits](./docs/INTEGRATION.md#template-limits).
 
 ## Provider registry
@@ -155,6 +156,15 @@ don't need runtime discovery, since it keeps full compile-time type safety. See
 [ARCHITECTURE.md](./ARCHITECTURE.md) for how to add a new provider to the registry, and
 [docs/INTEGRATION.md](./docs/INTEGRATION.md) for a full integration walkthrough into your own
 project.
+
+`notify.Describe(name)` returns a provider's display name, categories and settings, so that a host
+can list providers and draw a settings form without per-provider code. `notify.New` checks the
+settings and returns a `*notify.SettingError` naming the key. **Upgrading:** it now rejects stored
+settings that it used to accept; see [Describing providers](./docs/INTEGRATION.md#describing-providers).
+
+`providers/all` holds the providers of the root module only. A provider shipped as its own module
+needs its own blank import as well (there is none yet; `providers/matrix/e2ee` is an encryptor, not a
+provider).
 
 ## Transport: SSRF-safe dispatch with retries
 

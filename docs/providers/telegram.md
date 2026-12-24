@@ -10,8 +10,8 @@ to a configured chat.
 | `BotToken` | Yes | The Telegram bot token. Embedded directly in the dispatch URL path (`/bot<token>/sendMessage`) per the Telegram Bot API's own convention — not sent as a header. |
 | `ChatID` | Yes | The destination chat ID, sent as the payload's `chat_id` field. |
 | `BaseURL` | No | Overrides the Telegram Bot API base (default `https://api.telegram.org`). Intended for tests; leave empty in production. |
-| `Template` | No | JSON payload shape: `"minimal"` (default), `"detailed"`, or `"custom"` (uses `CustomTemplate`). |
-| `CustomTemplate` | No | A Go `text/template` string used when `Template` is `"custom"`; must render a JSON object containing a `text` field (or a generic `message` field, which `Send` maps to `text`; see [Title and message](#title-and-message)). |
+| `Template` | No | JSON payload shape: `"minimal"`, `"detailed"` or `"custom"`. Unset, `"custom"` or any other value uses `CustomTemplate` if it is not empty, and otherwise the minimal payload. |
+| `CustomTemplate` | No | A Go `text/template` string used when `Template` is not `"minimal"` or `"detailed"`; must render a JSON object containing a `text` field (or a generic `message` field, which `Send` maps to `text`; see [Title and message](#title-and-message)). |
 
 ## Usage
 
@@ -54,6 +54,16 @@ templates), the `text` sent is its `title` and `message` on separate lines.
 
 **Upgrading:** earlier releases sent `message` alone. This also changes a custom template that
 outputs `title` and `message`: output `text` yourself to control the text.
+
+## Build-time errors
+
+`notify.New` returns a `*notify.SettingError` naming the key, and `Send` returns it for the same
+values on a client from the typed constructor. Wrong Go types are checked by `notify.New` only.
+
+- `bot_token`: missing, or holding anything but letters, digits, `_`, `-` and `:` (surrounding space
+  is removed first).
+- `chat_id`: missing. It is a string: a number is an error.
+- `base_url`: not an `http` or `https` URL with a host, or with userinfo, a query or a fragment.
 
 ## Notes / caveats
 

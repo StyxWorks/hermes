@@ -22,11 +22,11 @@ been confirmed either.
 | `Name` | No | Application name Notifiarr records (default `"Hermes"`). A non-empty `notification.name` from a template wins; a rendered name that is not a string or `null` is an error. |
 | `Color` | No | Default embed color, six hex digits without `#`. Empty omits it. A non-empty `discord.color` from a template wins. |
 | `BaseURL` | No | Overrides `https://notifiarr.com`, for a proxy or a test server. **It receives the API key.** Userinfo, query and fragment are rejected. |
-| `Template` | No | JSON payload shape: `"minimal"` (default), `"detailed"`, or `"custom"` (uses `CustomTemplate`). `"detailed"` renders the same as `"minimal"`. |
-| `CustomTemplate` | No | A Go `text/template` string used when `Template` is `"custom"`. See [Custom templates](#custom-templates). |
+| `Template` | No | JSON payload shape: `"minimal"`, `"detailed"` or `"custom"`. Unset, `"custom"` or any other value uses `CustomTemplate` if it is not empty, and otherwise the minimal payload. `"detailed"` renders the same as `"minimal"`. |
+| `CustomTemplate` | No | A Go `text/template` string used when `Template` is not `"minimal"` or `"detailed"`. See [Custom templates](#custom-templates). |
 
 Surrounding white space is trimmed from `APIKey`, `ChannelID`, `Name`, `Color` and `BaseURL`. An
-invalid value makes `Send` fail without a request.
+invalid value makes `notify.New`, or `Send`, fail without a request.
 
 The built-in templates send `Message.Body` as the embed description and `Message.Title`, when set,
 as the embed title. `Message.Data` and `Message.EventType` are not sent, and nothing is put in
@@ -56,7 +56,7 @@ Registry form:
 sender, err := notify.New("notifiarr", map[string]any{
 	"transport":  wrapper,
 	"api_key":    os.Getenv("NOTIFIARR_API_KEY"),
-	"channel_id": "735481457153277994", // a string; a number reads as unset
+	"channel_id": "735481457153277994", // a string; a number is an error
 })
 ```
 
@@ -119,6 +119,15 @@ an empty or non-JSON body, is success. The error does not include the server's `
 
 Because `"success"` is unconfirmed, if passthrough answers with another word, delivered messages are
 reported as errors, and re-sending them posts them twice.
+
+## Build-time errors
+
+`notify.New` returns a `*notify.SettingError` naming the key, and `Send` returns it for the same
+values on a client from the typed constructor. Wrong Go types are checked by `notify.New` only.
+
+- `api_key`, `channel_id`: missing or malformed. A number for `channel_id` is an error.
+- `color`: not six hex digits.
+- `base_url`: not an `http` or `https` URL with a host, or with userinfo, a query or a fragment.
 
 ## Notes / caveats
 

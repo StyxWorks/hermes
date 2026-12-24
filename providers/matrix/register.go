@@ -1,7 +1,7 @@
 package matrix
 
 import (
-	"fmt"
+	"errors"
 
 	notify "github.com/styxworks/hermes"
 	"github.com/styxworks/hermes/providers/internal/regconfig"
@@ -19,9 +19,9 @@ import (
 //   - "room_id" (string): the ID of the room to send to.
 //   - "access_token" (string): the sending user's access token.
 //   - "msg_type" (string, optional): "m.text" (default) or "m.notice".
-//   - "template" (string, optional): "minimal" (default), "detailed", or
-//     "custom".
-//   - "custom_template" (string, optional): used when template is "custom".
+//   - "template" (string, optional): "minimal", "detailed" or "custom".
+//   - "custom_template" (string, optional): used, if not empty, when template
+//     is not "minimal" or "detailed"; without it the minimal payload is sent.
 //   - "encrypt" (bool, optional): turns on end-to-end encryption.
 //   - "encryptor" (Encryptor, optional): required when "encrypt" is true.
 //
@@ -32,13 +32,15 @@ import (
 // The former "homeserver_url" key is an error, whatever its value: it is now
 // "base_url".
 func init() {
+	notify.RegisterDescription(description)
 	notify.Register("matrix", func(config map[string]any) (notify.Sender, error) {
 		w, ok := config["transport"].(*transport.Wrapper)
 		if !ok || w == nil {
-			return nil, fmt.Errorf(`matrix: config["transport"] must be a non-nil *transport.Wrapper`)
+			return nil, regconfig.Invalid("matrix", "transport",
+				errors.New(`matrix: config["transport"] must be a non-nil *transport.Wrapper`))
 		}
-		if _, present := config["homeserver_url"]; present {
-			return nil, fmt.Errorf(`matrix: config["homeserver_url"] was renamed to config["base_url"]`)
+		if err := regconfig.CheckFormerKeys(description, config); err != nil {
+			return nil, err
 		}
 		cfg := Config{
 			BaseURL:        regconfig.StringField(config, "base_url"),
@@ -50,16 +52,25 @@ func init() {
 		}
 		if v, present := config["encrypt"]; present {
 			if cfg.Encrypt, ok = v.(bool); !ok {
-				return nil, fmt.Errorf(`matrix: config["encrypt"] must be a bool`)
+				return nil, regconfig.Invalid("matrix", "encrypt",
+					errors.New(`matrix: config["encrypt"] must be a bool`))
 			}
 		}
 		if v, present := config["encryptor"]; present {
 			if cfg.Encryptor, ok = v.(Encryptor); !ok || isNil(cfg.Encryptor) {
-				return nil, fmt.Errorf(`matrix: config["encryptor"] must be a non-nil matrix.Encryptor`)
+				return nil, regconfig.Invalid("matrix", "encryptor",
+					errors.New(`matrix: config["encryptor"] must be a non-nil matrix.Encryptor`))
 			}
 		}
 		if cfg.Encrypt && cfg.Encryptor == nil {
-			return nil, fmt.Errorf(`matrix: config["encryptor"] is required when config["encrypt"] is true`)
+			return nil, regconfig.Invalid("matrix", "encryptor",
+				errors.New(`matrix: config["encryptor"] is required when config["encrypt"] is true`))
+		}
+		if err := regconfig.CheckTypes(description, config); err != nil {
+			return nil, err
+		}
+		if err := cfg.validate(); err != nil {
+			return nil, err
 		}
 		return New(cfg, w), nil
 	})

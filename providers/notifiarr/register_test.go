@@ -1,6 +1,7 @@
 package notifiarr
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
@@ -44,17 +45,16 @@ func TestRegister_EveryConfigKeyReachesConfig(t *testing.T) {
 	}
 }
 
-func TestRegister_NumericChannelIDReadsAsUnset(t *testing.T) {
+// A Discord ID does not fit in a float64, so only a string is taken.
+func TestRegister_NumericChannelIDIsRejected(t *testing.T) {
 	sender, err := notify.New("notifiarr", map[string]any{
 		"transport":  transport.NewWrapper(),
 		"api_key":    testKey,
 		"channel_id": float64(735481457153277994),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := sender.(*Client).cfg.ChannelID; got != "" {
-		t.Errorf("ChannelID = %q, want empty", got)
+	var settingErr *notify.SettingError
+	if !errors.As(err, &settingErr) || settingErr.Key != "channel_id" || sender != nil {
+		t.Errorf("got sender %v and error %v, want a *notify.SettingError for channel_id", sender, err)
 	}
 }
 
