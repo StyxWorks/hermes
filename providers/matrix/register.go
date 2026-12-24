@@ -14,8 +14,8 @@ import (
 // Expected config keys:
 //   - "transport" (required): *transport.Wrapper — the shared dispatch
 //     primitive; see transport.NewWrapper.
-//   - "homeserver_url" (string): the base URL of the homeserver's
-//     Client-Server API.
+//   - "base_url" (string): the base URL of the homeserver's Client-Server
+//     API.
 //   - "room_id" (string): the ID of the room to send to.
 //   - "access_token" (string): the sending user's access token.
 //   - "msg_type" (string, optional): "m.text" (default) or "m.notice".
@@ -28,14 +28,20 @@ import (
 // Unlike the other keys, "encrypt" and "encryptor" are strict: a value of the
 // wrong type, nil included, is an error, so that a mistake cannot turn
 // encryption off.
+//
+// The former "homeserver_url" key is an error, whatever its value: it is now
+// "base_url".
 func init() {
 	notify.Register("matrix", func(config map[string]any) (notify.Sender, error) {
 		w, ok := config["transport"].(*transport.Wrapper)
 		if !ok || w == nil {
 			return nil, fmt.Errorf(`matrix: config["transport"] must be a non-nil *transport.Wrapper`)
 		}
+		if _, present := config["homeserver_url"]; present {
+			return nil, fmt.Errorf(`matrix: config["homeserver_url"] was renamed to config["base_url"]`)
+		}
 		cfg := Config{
-			HomeserverURL:  regconfig.StringField(config, "homeserver_url"),
+			BaseURL:        regconfig.StringField(config, "base_url"),
 			RoomID:         regconfig.StringField(config, "room_id"),
 			AccessToken:    regconfig.StringField(config, "access_token"),
 			MsgType:        regconfig.StringField(config, "msg_type"),

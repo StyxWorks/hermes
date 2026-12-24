@@ -7,7 +7,7 @@ endpoint.
 
 | Field | Required | Description |
 |---|---|---|
-| `URL` | Yes | The Gotify server's message push endpoint, e.g. `https://gotify.example.com/message`. |
+| `BaseURL` | Yes | The Gotify server address, e.g. `https://gotify.example.com`, sub-path allowed. `/message` is appended unless the path already ends in it. Userinfo and a fragment are rejected. |
 | `Token` | No | The Gotify application token. Sent as the `X-Gotify-Key` header when non-empty — in practice required for Gotify to accept the message. |
 | `Template` | No | JSON payload shape: `"minimal"` (default), `"detailed"`, or `"custom"` (uses `CustomTemplate`). |
 | `CustomTemplate` | No | A Go `text/template` string used when `Template` is `"custom"`; must render a JSON object containing a `message` field. |
@@ -20,8 +20,8 @@ Typed constructor:
 wrapper := transport.NewWrapper(transport.WithAllowHTTP(false))
 
 sender := gotify.New(gotify.Config{
-	URL:   "https://gotify.example.com/message",
-	Token: os.Getenv("GOTIFY_TOKEN"),
+	BaseURL: "https://gotify.example.com",
+	Token:   os.Getenv("GOTIFY_TOKEN"),
 }, wrapper)
 
 err := sender.Send(ctx, notify.Message{
@@ -35,13 +35,24 @@ Registry form:
 ```go
 sender, err := notify.New("gotify", map[string]any{
 	"transport": wrapper,
-	"url":       "https://gotify.example.com/message",
+	"base_url":  "https://gotify.example.com",
 	"token":     os.Getenv("GOTIFY_TOKEN"),
 })
 ```
 
+`base_url` was renamed from `url` in v0.10.0 (`Config.URL` is now `Config.BaseURL`); the registry
+rejects the old key.
+
 ## Notes / caveats
 
+- `/message` is appended to the path of `BaseURL` unless its last segment already is `message`, so a
+  full `.../message` endpoint also works. Trailing slashes are removed and a query is kept. A server
+  mounted under a path that itself ends in `/message` must be written `.../message/message`. A reverse
+  proxy that publishes the endpoint under another path has to serve `<path>/message`.
+- A sub-path holding both `%2F` and a character that needs escaping (such as `é`) must be written
+  fully escaped, or `%2F` is sent as `/`.
+- Gotify's `?token=` links are not supported: the transport rejects authentication keys in the query.
+  Set `Token` instead.
 - `Token` is sent in a request header (`X-Gotify-Key`), not embedded in the URL or body — don't log
   headers, and don't print a `Config`.
 - A self-hosted Gotify server is commonly on a private network or plain HTTP; the default

@@ -38,9 +38,9 @@ func TestProvidersReportStatusOnly(t *testing.T) {
 		"discord":  {"webhook_url": "https://discord.com/api/webhooks/000000/FAKE-NOT-A-REAL-SECRET"},
 		"slack":    {"webhook_url": "https://hooks.slack.com/services/T-FAKE-TEST/B-FAKE-TEST/FAKE-NOT-A-REAL-SECRET"},
 		"matrix": {
-			"homeserver_url": "https://matrix.example.org",
-			"room_id":        "!not-a-real-room:example.org",
-			"access_token":   "not-a-real-token",
+			"base_url":     "https://matrix.example.org",
+			"room_id":      "!not-a-real-room:example.org",
+			"access_token": "not-a-real-token",
 		},
 	} {
 		config["transport"] = wrapper

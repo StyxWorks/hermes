@@ -69,11 +69,11 @@ func Example() {
 
 	// One Encryptor serves every Client of the same device.
 	client := matrix.New(matrix.Config{
-		HomeserverURL: "https://matrix.example.org",
-		RoomID:        "!not-a-real-room:example.org",
-		AccessToken:   "not-a-real-token",
-		Encrypt:       true,
-		Encryptor:     encryptor,
+		BaseURL:     "https://matrix.example.org",
+		RoomID:      "!not-a-real-room:example.org",
+		AccessToken: "not-a-real-token",
+		Encrypt:     true,
+		Encryptor:   encryptor,
 	}, wrapper)
 
 	msg := notify.Message{Title: "Deploy finished", Body: "api v1.4.2 is live"}

@@ -14,9 +14,9 @@ import (
 // message is not end-to-end encrypted.
 func Example() {
 	client := matrix.New(matrix.Config{
-		HomeserverURL: "https://matrix.example.org",
-		RoomID:        "!not-a-real-room:example.org",
-		AccessToken:   "not-a-real-token",
+		BaseURL:     "https://matrix.example.org",
+		RoomID:      "!not-a-real-room:example.org",
+		AccessToken: "not-a-real-token",
 	}, transport.NewWrapper())
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

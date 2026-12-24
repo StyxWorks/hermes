@@ -47,7 +47,7 @@ func TestSendEncrypted(t *testing.T) {
 		"sender_key":"sk", "session_id":"sid", "device_id":"DEV"}`
 	enc := &fakeEncryptor{out: out}
 	cfg := encryptedCfg(enc)
-	cfg.HomeserverURL = " " + testHomeserver + "/hs/ "
+	cfg.BaseURL = " " + testHomeserver + "/hs/ "
 	cfg.RoomID = " " + testRoomID + "\n"
 	cfg.AccessToken = " " + testToken + " "
 	rt := &capturingRoundTripper{}
@@ -239,7 +239,7 @@ func TestSendEncryptionFailureSendsNothing(t *testing.T) {
 		"plain text": {out: `{"msgtype":"m.text","body":"x"}`},
 	} {
 		cfg := encryptedCfg(enc)
-		cfg.HomeserverURL = server.URL
+		cfg.BaseURL = server.URL
 		err := New(cfg, transport.NewWrapper(transport.WithAllowHTTP(true))).Send(context.Background(), notify.Message{Body: "x"})
 		if err == nil {
 			t.Errorf("%s: want an error", name)

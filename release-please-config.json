@@ -20,7 +20,8 @@
   "packages": {
     ".": {
       "include-component-in-tag": false,
-      "exclude-paths": ["providers/matrix/e2ee"]
+      "exclude-paths": ["providers/matrix/e2ee"],
+      "bump-minor-pre-major": true
     },
     "providers/matrix/e2ee": {
       "component": "providers/matrix/e2ee",
