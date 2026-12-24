@@ -82,6 +82,7 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 		URL:     target,
 		Headers: headers,
 		Body:    []byte(rendered),
+		Secrets: []string{strings.TrimSpace(c.cfg.Token)},
 	}); err != nil {
 		return fmt.Errorf("failed to send webhook: %w", err)
 	}

@@ -119,7 +119,8 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 			"Content-Type": "application/json",
 			"User-Agent":   render.DefaultUserAgent,
 		},
-		Body: body,
+		Body:    body,
+		Secrets: []string{userKey, apiToken},
 	}); err != nil {
 		return fmt.Errorf("failed to send webhook: %w", err)
 	}

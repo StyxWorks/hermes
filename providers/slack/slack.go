@@ -10,6 +10,7 @@ import (
 
 	notify "github.com/styxworks/hermes"
 	render "github.com/styxworks/hermes/providers/internal/render"
+	"github.com/styxworks/hermes/providers/internal/secretparts"
 	"github.com/styxworks/hermes/transport"
 )
 
@@ -56,6 +57,10 @@ func ValidateWebhookURL(rawURL string) error {
 // Send renders msg using the configured template, normalizes the payload
 // to Slack's expected shape (text/blocks), and dispatches it via the
 // shared transport.Wrapper.
+//
+// Slack shows no title of its own. When the payload has neither "text" nor
+// "blocks", the text sent is its "title" and "message" on separate lines.
+// Nothing is cut: Slack shortens long text itself.
 func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 	webhookURL := strings.TrimSpace(c.cfg.WebhookURL)
 	if webhookURL == "" {
@@ -77,14 +82,14 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 	}
 
 	// Slack requires either 'text' or 'blocks'; fall back to the generic
-	// 'message' field if neither is present.
+	// 'message' field, with its 'title', if neither is present.
 	if _, hasText := payload["text"]; !hasText {
 		if _, hasBlocks := payload["blocks"]; !hasBlocks {
 			messageValue, hasMessage := payload["message"]
 			if !hasMessage {
 				return fmt.Errorf("slack payload requires 'text' or 'blocks' field")
 			}
-			payload["text"] = messageValue
+			payload["text"] = render.MessageWithTitle(messageValue, payload["title"], 0)
 		}
 	}
 
@@ -99,7 +104,8 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 			"Content-Type": "application/json",
 			"User-Agent":   render.DefaultUserAgent,
 		},
-		Body: body,
+		Body:    body,
+		Secrets: append(secretparts.LastSegment(webhookURL), webhookURL),
 	}); err != nil {
 		return fmt.Errorf("failed to send webhook: %w", err)
 	}

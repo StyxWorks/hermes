@@ -11,7 +11,7 @@ expected shape (`content`/`embeds`).
 |---|---|---|
 | `WebhookURL` | Yes | The Discord webhook destination, e.g. `https://discord.com/api/webhooks/<id>/<token>`. Must be HTTPS and resolve to `discord.com` or `canary.discord.com` — `Send` rejects anything else, including IP literals. |
 | `Template` | No | JSON payload shape: `"minimal"` (default), `"detailed"`, or `"custom"` (uses `CustomTemplate`). |
-| `CustomTemplate` | No | A Go `text/template` string used when `Template` is `"custom"`; must render a JSON object containing `content` or `embeds` (or a generic `message` field, which `Send` maps to `content`). |
+| `CustomTemplate` | No | A Go `text/template` string used when `Template` is `"custom"`; must render a JSON object containing `content` or `embeds` (or a generic `message` field, which `Send` maps to `content`; see [Title and message](#title-and-message)). |
 
 ## Usage
 
@@ -38,6 +38,18 @@ sender, err := notify.New("discord", map[string]any{
 	"webhook_url": "https://discord.com/api/webhooks/123456789/abcDEF",
 })
 ```
+
+## Title and message
+
+Discord shows no title of its own. When the rendered payload has neither `content` nor `embeds` (as
+with the built-in templates), the `content` sent is its `title` and `message` on separate lines.
+
+- If that is over 2000 characters (counted in UTF-16 code units) and `message` alone is not, it is
+  cut to 2000.
+- `message` is sent without the title if it is over 2000 itself, or if the cut would keep nothing of it but spaces and line breaks.
+
+**Upgrading:** earlier releases sent `message` alone. This also changes a custom template that
+outputs `title` and `message`: output `content` yourself to control the text.
 
 ## Notes / caveats
 

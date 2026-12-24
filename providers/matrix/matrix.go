@@ -188,7 +188,8 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 			"User-Agent":    render.DefaultUserAgent,
 			"Authorization": "Bearer " + token,
 		},
-		Body: body,
+		Body:    body,
+		Secrets: []string{token},
 	}); err != nil {
 		return fmt.Errorf("failed to send webhook: %w", err)
 	}

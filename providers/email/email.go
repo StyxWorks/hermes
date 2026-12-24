@@ -15,6 +15,10 @@ import (
 // Mailer transports an already-composed email. The host application owns
 // SMTP configuration, authentication, and connection lifecycle — this
 // package never sees credentials.
+//
+// htmlBody can contain lines taken from the message, including a lone ".", when
+// a TemplateRenderer keeps its line breaks, so a hand-rolled SMTP Mailer must
+// dot-stuff.
 type Mailer interface {
 	Send(ctx context.Context, recipients []string, subject, htmlBody string) error
 }
@@ -22,6 +26,9 @@ type Mailer interface {
 // TemplateRenderer renders an HTML email body for a Message using a
 // host-selected template name. Optional: if the host doesn't supply one,
 // Client falls back to its own single neutral built-in template.
+//
+// msg.Body can hold line breaks ("\n") and tabs. HTML does not show them by
+// itself, so escape the body and then write its line breaks as "<br>".
 type TemplateRenderer interface {
 	Render(templateName string, msg notify.Message) (htmlBody string, err error)
 }
@@ -64,6 +71,11 @@ func New(cfg Config) *Client {
 // Send sanitizes msg's Title/Body, renders an HTML body (via cfg.Renderer
 // or the built-in default template), and hands the composed email to
 // cfg.Mailer.
+//
+// ASCII control characters are removed from both, and leading and trailing
+// whitespace is trimmed. The title, which makes the subject, is one line. The
+// body keeps its tabs and line breaks, with "\r\n" and a lone "\r" turned into
+// "\n".
 func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 	if c.cfg.Mailer == nil {
 		return fmt.Errorf("email: no Mailer configured")
@@ -81,7 +93,7 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 
 	msg = msg.Normalized()
 	msg.Title = sanitizeForEmail(msg.Title)
-	msg.Body = sanitizeForEmail(msg.Body)
+	msg.Body = sanitizeBody(msg.Body)
 
 	templateName := "default"
 	if c.cfg.TemplateName != nil {
@@ -106,14 +118,29 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 	return nil
 }
 
+// lineEndings turns every kind of line break into "\n".
+var lineEndings = strings.NewReplacer("\r\n", "\n", "\r", "\n")
+
 // sanitizeForEmail strips ASCII control characters (0x00-0x1F and 0x7F DEL)
 // and trims leading/trailing whitespace from untrusted strings before they
 // enter the email pipeline. The result is a normalized, single-line-safe
 // string. Defense-in-depth alongside whatever CRLF/header-injection
 // protections the host's Mailer implementation applies at the SMTP layer.
 func sanitizeForEmail(s string) string {
+	return stripControls(s, "")
+}
+
+// sanitizeBody is sanitizeForEmail for the body, which is not part of a header
+// and so keeps its tabs and line breaks, each written as "\n".
+func sanitizeBody(s string) string {
+	return stripControls(lineEndings.Replace(s), "\t\n")
+}
+
+// stripControls removes the ASCII control characters of s that are not in keep,
+// then trims leading and trailing whitespace.
+func stripControls(s, keep string) string {
 	stripped := strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7F {
+		if (r < 0x20 || r == 0x7F) && !strings.ContainsRune(keep, r) {
 			return -1
 		}
 		return r

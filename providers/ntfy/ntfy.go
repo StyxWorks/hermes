@@ -22,6 +22,7 @@ import (
 
 	notify "github.com/styxworks/hermes"
 	render "github.com/styxworks/hermes/providers/internal/render"
+	"github.com/styxworks/hermes/providers/internal/secretparts"
 	"github.com/styxworks/hermes/transport"
 )
 
@@ -132,6 +133,7 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 		URL:     target,
 		Headers: headers,
 		Body:    body,
+		Secrets: append(secretparts.URL(rawURL), rawURL, strings.TrimSpace(c.cfg.Token)),
 	}); err != nil {
 		return fmt.Errorf("failed to send webhook: %w", err)
 	}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html"
 	"log"
+	"strings"
 
 	notify "github.com/styxworks/hermes"
 	"github.com/styxworks/hermes/providers/email"
@@ -37,11 +38,13 @@ func Example() {
 }
 
 // textRenderer is a minimal email.TemplateRenderer. Message fields are
-// untrusted, so escape them (or use html/template).
+// untrusted, so escape them (or use html/template). HTML does not show the
+// body's line breaks by itself.
 type textRenderer struct{}
 
 func (textRenderer) Render(templateName string, msg notify.Message) (string, error) {
-	return fmt.Sprintf("<p class=%q>%s</p>", templateName, html.EscapeString(msg.Body)), nil
+	body := strings.ReplaceAll(html.EscapeString(msg.Body), "\n", "<br>")
+	return fmt.Sprintf("<p class=%q>%s</p>", templateName, body), nil
 }
 
 // bodyMailer prints only the rendered body.
