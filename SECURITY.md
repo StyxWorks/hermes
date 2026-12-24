@@ -63,14 +63,22 @@ where notifications go. Areas of particular interest:
 **Matrix end-to-end encryption**
 
 - Matrix messages are not end-to-end encrypted unless `matrix.Config.Encrypt` is set and the host
-  supplies an `Encryptor`. Hermes does not ship one yet
-  ([planned](https://github.com/styxworks/hermes/issues/199)).
+  supplies an `Encryptor`. An experimental one ships as a separate Go module,
+  [`providers/matrix/e2ee`](providers/matrix/e2ee/README.md).
 - With `Encrypt` set, the provider never falls back to plain text, and sends only an
   `m.room.encrypted` event whose content has the expected fields. It cannot verify that the
   ciphertext is really encrypted or who can read it: that is the encryptor's job.
 - The encryptor receives the access token and the plain content. The homeserver URL it receives has
   not been through the `URLValidator`; it must reach it only through a guard such as `HTTPClient`.
-- A way to make the provider send plain text with `Encrypt` set is in scope.
+- The `e2ee` module reaches the homeserver only through `HTTPClient`, and never persists Olm or
+  Megolm sessions. The host supplies the recovery key to `Setup` (not stored), the `PickleKey` that
+  seals the state, and the storage.
+- It trusts the first cross-signing identity it sees for a user, and without `AllowedUsers` gives the
+  key to any member the homeserver lists. Room members can exhaust limits that stop sends. See
+  [what it does not protect against](providers/matrix/e2ee/README.md#what-it-does-not-protect-against)
+  and its [limits](providers/matrix/e2ee/README.md#limits).
+- A way to make the provider send plain text with `Encrypt` set, or to make the module give a key to
+  a device that it documents as excluded, is in scope.
 
 **Credentials in providers**
 
@@ -106,16 +114,20 @@ This list is maintained by hand and reflects the date above. Newer results appea
 
 Limits of that result:
 
-- "Ships to consumers" matters because the library's packages import no third-party modules. The
-  requirements in `go.mod` come from the development-only `lefthook` tool directive. They are not
-  compiled into your build, although scanners that read the module graph may still list them.
+- "Ships to consumers" matters because the root module's packages import no third-party modules.
+  The requirements in its `go.mod` come from the development-only `lefthook` tool directive. They are
+  not compiled into your build, although scanners that read the module graph may still list them.
+- The separate `providers/matrix/e2ee` module does compile third-party modules (mautrix and its
+  dependencies) into a host that uses it. The dated result above predates it. On 2026-12-24
+  govulncheck 1.11.0 and Grype 0.124.0 reported no vulnerabilities with it included, and Semgrep no
+  findings; Trivy was not run.
 - The documentation site's Python requirements pin only the direct dependency, so its transitive
   dependencies are not covered.
 
 ### How findings are listed and suppressed
 
 1. Every known finding gets a row above, at every severity, whether or not it blocks CI. "Ships to
-   consumers" is checked per finding (for Go modules, with `go list -deps ./...`).
+   consumers" is checked per finding (for Go modules, with `go list -deps ./...` in each module).
 2. If a fix exists, the dependency is upgraded. It is not suppressed.
 3. A Critical or High finding with no available fix may be suppressed in
    [`.grype.yaml`](.grype.yaml) and/or [`.trivyignore.yaml`](.trivyignore.yaml), with a reason and a
@@ -150,4 +162,5 @@ scanner runs.
 | govulncheck | Go module at a pinned version | No cosign signature check. Installed with `go install`, which verifies modules against the Go checksum database by default. |
 
 CodeQL runs separately. Its Go extractor can lag behind the Go version in `go.mod`, in which case a
-passing run has not analysed the code.
+passing run has not analysed the code. It does not count as covering `providers/matrix/e2ee` until a
+run's log shows that module analysed.

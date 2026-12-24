@@ -14,10 +14,9 @@ import (
 const megolmAlgorithm = "m.megolm.v1.aes-sha2"
 
 // Encryptor turns the content of an m.room.message event into the content of
-// an m.room.encrypted event. Hermes does not ship an implementation yet: one is
-// planned as a separate module, github.com/styxworks/hermes/providers/matrix/e2ee
-// (issue 199). Implementations must be safe for concurrent use and must not put
-// secrets in errors.
+// an m.room.encrypted event. An experimental implementation is in the separate
+// module github.com/styxworks/hermes/providers/matrix/e2ee. Implementations
+// must be safe for concurrent use and must not put secrets in errors.
 type Encryptor interface {
 	// Encrypt returns the m.room.encrypted content for req. It holds only the
 	// fields "algorithm" (which is "m.megolm.v1.aes-sha2"), "ciphertext" (not
