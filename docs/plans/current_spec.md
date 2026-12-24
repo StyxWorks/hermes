@@ -15,9 +15,10 @@ Renovate tracks the new module like the main one; no `github.com/Wikid82/charon/
 ### Out of scope
 
 - Receiving or decrypting messages, `/sync`, key backup, interactive (emoji) verification, media.
-- Login and account creation. The host supplies an access token (section 6.6).
+- **Creating or resetting cross-signing keys.** The account must already have them (section 6.6).
+  Creating them can come later as a separate, additive method.
+- Login and account creation. The host supplies an access token.
 - Refreshing access tokens, appservice tokens without a device.
-- A recipient allowlist (section 12, decision M7).
 
 ## 2. Spike result: viable
 
@@ -27,14 +28,16 @@ accounts. The sender ran as a new process for each message, with only its state 
 
 | Claim | Result |
 |---|---|
-| A send-only client delivers a message a second client decrypts, with no `/sync` loop | Yes, including after restart, with the Megolm session reused |
+| A send-only client delivers a message a second client decrypts, with no `/sync` loop | Yes, including after restart. (The spike also reused the Megolm session across restarts; this design deliberately does not, section 6.2) |
 | All HTTP goes through Hermes URL validation and the host's client | Yes, by giving `mautrix.Client.Client` a guarded `*http.Client`. With plain HTTP disallowed, no request left |
 | A new recipient device or member gets keys; a departed member does not get the new session | Yes, by querying members and keys on every send |
 | A non-cross-signed bot is seen as unverified | Yes. After cross-signing it was `cross-signed-tofu` |
-| Cross-signing without the account password | Yes, for an account with no cross-signing keys (spec v1.11+) |
-| A replacement device can be signed with the recovery key alone | Yes |
+| A new device can be signed with the recovery key alone | Yes, **with cross-signing created by mautrix.** Cross-signing created by Element was not tested |
 | A new, empty state with an already used token is detected | Yes: the server already holds device keys |
 | A recipient that reset cross-signing is detected by a stored first-seen master key | Yes: `cross-signed-untrusted` |
+
+The spike also created cross-signing keys without the account password (spec v1.11+). Version 1
+does not use that.
 
 **Trap found:** `ShareGroupSession` succeeds, and the message is sent, when a recipient got no key
 (excluded as untrusted, or no one-time key and no fallback key). The encryptor must check who
@@ -55,23 +58,24 @@ All under `/_matrix/client/v3`. `/sync`, filters and `/keys/changes` are not use
 | New session, device without an Olm session | `POST /keys/claim` |
 | New session | `PUT /sendToDevice/m.room.encrypted/{txnId}` |
 | New session, excluded or unreachable devices | `PUT /sendToDevice/m.room_key.withheld/{txnId}` and `.../org.matrix.room_key.withheld/{txnId}` |
-| Setup | `POST /keys/query`, `POST /keys/upload`, `POST /keys/device_signing/upload`, `POST /keys/signatures/upload` |
-| Setup | `GET` and `PUT /user/{userId}/account_data/{type}` (`m.secret_storage.default_key`, `m.secret_storage.key.*`, `m.cross_signing.*`) |
+| Setup | `GET /account/whoami`, `POST /keys/query`, `POST /keys/upload`, `POST /keys/signatures/upload` |
+| Setup with a recovery key | `GET /user/{userId}/account_data/{type}` (`m.secret_storage.default_key`, `m.secret_storage.key.*`, `m.cross_signing.*`) |
 
-### 2.2 State that must persist
+### 2.2 State
+
+Persisted through the host's `Store`:
 
 | Item | Why |
 |---|---|
 | Bound user ID and device ID | Refuse a token for another device |
 | Olm account (pickled) and whether its keys were uploaded | The device identity |
-| Olm sessions per recipient identity key (pickle, timestamps) | Reuse without claiming new one-time keys |
-| Per room: outbound Megolm session (pickle, created, last used, max age, max messages, count, shared history, shared) and the set of devices that received it | Never reuse a message index; know when to rotate |
 | Device signing and identity keys per recipient | Refuse a changed key for a known device ID |
-| First-seen cross-signing master key per user | Trust on first use |
+| First-seen cross-signing master key per other user | Trust on first use |
+| The bot's own master key, taken from secret storage | Never trust the server's word for our own identity |
 
-Not needed: inbound Megolm sessions, one-time keys (none are uploaded), message indices,
-signatures (fetched again on each send), cross-signing private keys (the host keeps the recovery
-key). Measured size: 2.6 KB with one recipient device, about 1 KB per further device.
+Kept in memory only, never persisted: Olm sessions, outbound Megolm sessions, which devices
+received each. Not needed at all: inbound Megolm sessions, one-time keys (none are uploaded),
+signatures (fetched again on each send), cross-signing private keys.
 
 ### 2.3 Sizes
 
@@ -89,8 +93,6 @@ near 600, so the new client takes its own limits.
 - Element announced enforcement for April 2026; its
   [support page](https://docs.element.io/latest/element-support/device-verification/how-to-verify-devices/)
   now says the date is postponed, with one month's notice. Element Web has an opt-in setting.
-- `POST /keys/device_signing/upload` needs no user-interactive authentication when the account has
-  no master key yet (v1.11). Replacing keys does.
 - Default rotation: `rotation_period_ms` 604800000, `rotation_period_msgs` 100.
 - Encryption cannot be turned off once a room has it, so a server reporting an encrypted room as
   unencrypted is misbehaving.
@@ -100,22 +102,30 @@ near 600, so the new client takes its own limits.
 - `crypto.OlmMachine` needs a concrete `*mautrix.Client`, which needs an `*http.Client`. Reading
   `GET` responses and `errcode` through `transport.Wrapper.Send` is therefore not an option.
 - It uses `encoding/json/v2`; it builds with this repo's Go 1.27.5 without experiments.
-- `crypto.MemoryStore` has exported maps, so state can be loaded into it and read back.
+- `crypto.MemoryStore` has exported maps, so state and sessions can be put in and read back.
 - Defaults to override: responses up to 512 MiB; `MaxHTTPBackoff` 10 minutes (a `429` can sleep
   that long); `SendKeysMinTrust` unset (sends to every device).
-- `UpdateSession` failures are only logged. `HTTPError` carries the `*http.Request`, **including the
-  `Authorization` header**, and server-supplied text.
+- A device whose identity or signing key changed is kept with its **old** keys and marked
+  `TrustStateDeviceKeyMismatch`, but `ResolveTrustContext` ignores that mark and can still return
+  cross-signed TOFU.
+- The first-seen master key is kept (`First`), but every key in a `master_keys` entry is stored.
+- `HTTPError` carries the `*http.Request`, **including the `Authorization` header**, and
+  server-supplied text.
 - Breaking changes occur in minor releases (it is `v0.x`).
 
 ### 3.3 Existing code
 
-- `transport.Wrapper.Send` does `POST`/`PUT` only and exposes no client. `validateDestination` and
+- `transport.Wrapper.Send` does `POST`/`PUT` only and exposes no client. It sends to the URL the
+  validator **returned**, with `Host` overwritten (`buildSafeRequestURL`). `validateDestination` and
   `applyRedirectGuard` are unexported, so a guarded client must be built inside `transport`.
-- `matrix.Client.Send` builds the content, then sends once through the Wrapper with a fixed
-  transaction ID. Encryption slots between those two steps.
+- `matrix.Client.Send` builds the content (which always has `"m.mentions": {}`), then sends once
+  through the Wrapper with a fixed transaction ID. Encryption slots between those two steps.
+  mautrix leaves mentions inside the ciphertext unless `PlaintextMentions` is set.
 - A nested module may import this repo's `internal` packages (verified with `internal/testguard`).
   Root `go list ./...` does not see a nested module (verified).
 - Release `v0.8.0` (plain Matrix) is already on `main`, so the root changes here ship as `v0.9.0`.
+- Required checks on `development`: `Build, Vet, Lint, Test`, `govulncheck`, `Grype`, `Semgrep`,
+  `Trivy (filesystem)`, `Suppressions documented`, `CodeQL analysis (go)`.
 - No workflow runs GoReleaser. No change to `.goreleaser.yaml`.
 - The Charon extraction spec does not cover Matrix.
 
@@ -129,55 +139,71 @@ type HTTPClientLimits struct {
 	// MaxRequestBytes caps a request body. Zero or less means
 	// MaxRequestBodyBytes.
 	MaxRequestBytes int64
-	// MaxResponseBytes caps a response body, after any decompression. Zero or
-	// less means MaxResponseBodyBytes.
+	// MaxResponseBytes caps a response body as the client receives it, after
+	// decompression. Zero or less means MaxResponseBodyBytes.
 	MaxResponseBytes int64
 }
 
-// HTTPClient returns an *http.Client for code that speaks a provider's API
-// itself. ...
-func (w *Wrapper) HTTPClient(limits HTTPClientLimits) *http.Client
+// HTTPClient returns an *http.Client, bound to the origin of baseURL, for
+// code that speaks a provider's API itself. ...
+func (w *Wrapper) HTTPClient(baseURL string, limits HTTPClientLimits) (*http.Client, error)
 ```
 
 Contract (all goes in the doc comment):
 
-- Built from one call to the Wrapper's `ClientFactory`, on a copy. Its `Timeout`, `Jar`, transport
-  and `CheckRedirect` are kept; a nil transport means `http.DefaultTransport`.
-- Every request, and every redirect target, passes the same checks as `Send` (query-key rejection,
-  `URLValidator`, no userinfo or fragment). The built-in validator's lookup follows the request
-  context.
+- `baseURL` must be an `http` or `https` URL with a host and no userinfo, query or fragment. An
+  error is also returned if the `ClientFactory` returns nil.
+- Built from one call to the factory, on a copy. Its `Timeout`, `Jar`, transport and
+  `CheckRedirect` are kept; a nil transport means `http.DefaultTransport`.
+- A request outside the origin of `baseURL` is refused before the validator is asked. "Origin" is
+  the same rule as for redirects (`sameOrigin`).
+- Each request, and each redirect target, gets the checks of `Send` (query-key rejection,
+  `URLValidator`, no userinfo or fragment). The request is **cloned** and sent to the URL the
+  validator **returned**, with `Host` set from it, overriding any `Host` the caller set. The
+  caller's request is not modified. A relative redirect resolves against the URL as requested, and
+  the result is checked and rewritten again.
 - Same redirect rules as `Send`: only `307`/`308` within the origin.
-- A body over its limit fails with a fixed error. A refused request's body is closed.
+- `Accept-Encoding` is removed, so the transport decompresses transparently and the response limit
+  applies to the decompressed bytes. A response still marked with a `Content-Encoding` other than
+  `identity` fails.
+- The request body, of known or unknown length, is read up to the limit before anything is sent; a
+  longer one fails and sends nothing. A refused request's body is closed.
 - No retries, no header allowlist, no error sanitising: `net/http` errors can quote URLs.
-- A factory that returns nil yields a client whose every request fails.
+- **Wrap the returned client's `Transport`; never replace it**, as the checks live there.
+- As for `Send`, the factory's client must check IP addresses at dial time: URL validation alone
+  does not stop DNS rebinding.
 
-No change to `Send`. A `RoundTripper` alone was rejected: it would drop the factory's `Timeout` and
+No change to `Send`. A bare `RoundTripper` was rejected: it would drop the factory's `Timeout` and
 `CheckRedirect`. Re-implementing the guard in the nested module was rejected: two copies of the
 SSRF code.
 
 ### 4.2 `providers/matrix`: the opt-in seam (new file `providers/matrix/encrypt.go`)
 
 ```go
-// Encryptor turns the content of a room event into the content of an
-// m.room.encrypted event. github.com/styxworks/hermes/providers/matrix/e2ee
+// Encryptor turns the content of an m.room.message event into the content of
+// an m.room.encrypted event. github.com/styxworks/hermes/providers/matrix/e2ee
 // provides one. Implementations must be safe for concurrent use and must not
 // put secrets in errors.
 type Encryptor interface {
 	Encrypt(ctx context.Context, req EncryptRequest) (json.RawMessage, error)
 }
 
-// EncryptRequest is one event to encrypt.
+// EncryptRequest is one message to encrypt.
 type EncryptRequest struct {
+	// HomeserverURL is the checked base URL, without a trailing slash.
 	HomeserverURL string
 	// AccessToken is secret.
 	AccessToken string
-	RoomID      string
-	EventType   string          // "m.room.message"
-	Content     json.RawMessage // the plain event content
+	// RoomID is the validated room ID.
+	RoomID  string
+	Content json.RawMessage // the plain event content
 }
 ```
 
-`Config` gains two fields:
+`HomeserverURL` is the output of `resolveBaseURL` and `RoomID` the trimmed, validated value, so the
+encryptor and the `PUT` use the same ones.
+
+`Config` gains two fields, kept separate so a host can configure an encryptor and switch it off:
 
 ```go
 	// Encrypt turns on end-to-end encryption. If it is true and the message
@@ -190,24 +216,27 @@ type EncryptRequest struct {
 	Encryptor Encryptor
 ```
 
-The token travels in the request so the provider's config is the only source of credentials, and
-the encryptor can refuse a token that does not match its stored device.
-
 `Send` behaviour:
 
 | Case | Result |
 |---|---|
 | `Encrypt` false | As today (plain `m.room.message`, also into encrypted rooms) |
-| `Encrypt` true, `Encryptor` nil | Error before rendering or any request |
+| `Encrypt` true, `Encryptor` nil or a typed nil pointer | Error before rendering or any request |
 | `Encryptor` returns an error | `failed to encrypt matrix message: %w`; nothing sent |
-| Result is not a JSON object with `"algorithm":"m.megolm.v1.aes-sha2"` and a non-empty string `"ciphertext"`, or it has `body` or `formatted_body` | Error; nothing sent |
+| Result fails the check below | Error; nothing sent |
 | Otherwise | `PUT .../send/m.room.encrypted/{txnId}` through the Wrapper. Retries reuse ciphertext and ID |
+
+The result check is an **allowlist**: decode into a map; the only keys allowed are `algorithm`,
+`ciphertext`, `sender_key`, `session_id` and `device_id`, each a string; `algorithm` is
+`m.megolm.v1.aes-sha2`; `ciphertext` is not empty. The **re-marshaled map** is what is sent, so the
+bytes sent are the ones checked. (A denylist would miss the next plaintext field.)
 
 Unrendered or empty messages fail as today, before encryption.
 
 Registry (`register.go`): optional keys `"encrypt"` (bool) and `"encryptor"` (`matrix.Encryptor`).
-Strict, unlike other keys: an `"encrypt"` value that is present and not a bool (for example the
-string `"true"`) is a factory error, and so is `"encrypt": true` without a usable encryptor.
+Strict, unlike other keys. Factory errors: `"encrypt"` present and not a bool, including `nil` and
+the string `"true"`; `"encryptor"` present as a typed nil pointer or a value that is not an
+`Encryptor`; `"encrypt": true` without an encryptor.
 
 Package doc and `docs/providers/matrix.md` change from "not encrypted" to "not encrypted unless
 `Encrypt` is set".
@@ -236,7 +265,8 @@ Package doc and `docs/providers/matrix.md` change from "not encrypted" to "not e
 
 MPL-2.0 is file-level copyleft. Using it as an unmodified dependency keeps Hermes MIT. A host that
 ships a binary with it must say where the MPL source is (MPL 3.2); the module README says so. No
-mautrix code is copied into this repo.
+mautrix code is copied into this repo. The README also says that a consumer whose build selects a
+newer mautrix than the module requires is running an **untested** combination.
 
 ## 6. `e2ee` technical specification
 
@@ -244,7 +274,7 @@ mautrix code is copied into this repo.
 
 ```go
 // Store persists the encryption state of one Matrix device. The host
-// implements it (a file, a database row). The state is opaque.
+// implements it (a file, a database row). The state is opaque and encrypted.
 type Store interface {
 	// Load returns the saved state and its revision; nil, 0, nil if nothing
 	// is saved.
@@ -261,138 +291,212 @@ type Config struct {
 	Wrapper   *transport.Wrapper // required
 	Store     Store              // required
 	PickleKey []byte             // required, at least 32 random bytes; secret
-	// OnSkipped, if set, is told about each recipient that was not given the
-	// key. It must not block.
+	// OnSkipped is told about each recipient that was not given the key.
+	// Required, so that partial delivery is never silent. It must not block.
 	OnSkipped func(context.Context, Skipped)
+	// AllowedUsers, if not empty, limits the keys to these user IDs and the
+	// bot's own devices.
+	AllowedUsers []string
 }
 
 type Skipped struct {
 	UserID   string
-	DeviceID string // empty when the user has no usable device
+	DeviceID string // empty when the reason is about the user
 	Reason   SkipReason
 }
 
-type SkipReason string // "unverified", "identity changed", "no one-time key", "keys unavailable"
+// SkipReason says why a recipient got no key.
+type SkipReason string
+
+const (
+	SkipUnverified       SkipReason = "unverified"         // device not cross-signed
+	SkipIdentityChanged  SkipReason = "identity changed"   // user's master key differs from the first seen
+	SkipDeviceKeyChanged SkipReason = "device key changed" // known device ID, new keys
+	SkipNoRoomKey        SkipReason = "no room key"        // no one-time or fallback key
+	SkipKeysUnavailable  SkipReason = "keys unavailable"   // user omitted by the server, or has no device
+	SkipNotAllowed       SkipReason = "not allowed"        // member not in AllowedUsers
+)
 
 func New(cfg Config) (*Encryptor, error)
 
-// Encryptor implements matrix.Encryptor for one Matrix device. Share one
-// between all Senders that use that device.
+// Encryptor implements matrix.Encryptor for one Matrix device. Create one per
+// process and share it between all Senders that use that device.
 type Encryptor struct{ /* unexported */ }
 
 var _ matrix.Encryptor = (*Encryptor)(nil)
 
 func (e *Encryptor) Encrypt(ctx context.Context, req matrix.EncryptRequest) (json.RawMessage, error)
 
-// Setup uploads the device's keys and cross-signs it. Call it once before the
-// first Encrypt. Calling it again is safe.
-func (e *Encryptor) Setup(ctx context.Context, req SetupRequest) (SetupResult, error)
+// Setup uploads the device's keys and cross-signs the device with the
+// account's existing self-signing key. Call it before the first Encrypt.
+// Calling it again is safe.
+func (e *Encryptor) Setup(ctx context.Context, req SetupRequest) error
 
 // ResetUser forgets what is stored about a user (pinned identity, device keys,
-// Olm sessions), so that their current identity is trusted on next use.
+// Olm sessions), so that their current identity is trusted on next use. For
+// the bot's own user ID, Setup must then run again with the recovery key.
 func (e *Encryptor) ResetUser(ctx context.Context, userID string) error
 
 type SetupRequest struct {
 	HomeserverURL string
 	AccessToken   string // secret
-	RecoveryKey   string // secret; needed if the account already has cross-signing
-}
-
-type SetupResult struct {
-	UserID      string
-	DeviceID    string
-	Fingerprint string // of the device signing key, for manual verification
-	// RecoveryKey is set when Setup created one. Secret, and shown only here:
-	// save it, even when Setup also returns an error.
+	// RecoveryKey is the account's secret-storage recovery key. Secret.
+	// Required on the first Setup; not stored.
 	RecoveryKey string
 }
 
 var (
-	ErrNotSetUp            // Setup has not completed, or the device lost its cross-signature
+	ErrNotSetUp            // Setup has not completed, or our identity or cross-signature changed
 	ErrRoomNotEncrypted
-	ErrNoRecipients        // nobody would be able to read the message
+	ErrNoRecipients        // no other user would be able to read the message
 	ErrDeviceMismatch      // state and token belong to different devices, or state was lost
+	ErrCrossSigningMissing // no cross-signing keys published and held in secret storage
 	ErrRecoveryKeyRequired
+	ErrRecoveryKeyMismatch // wrong key, or secret storage holds another master key than published
 	ErrConflict            // Store: another writer saved first
 )
 ```
 
-Each error variable has a fixed message prefixed `e2ee:`.
+Each error variable has a fixed message prefixed `e2ee:`. `Setup` returns only an error: it creates
+no key, and the device ID is already known to the caller. A later method that creates
+cross-signing would be separate and additive.
 
-### 6.2 State format and storage
+### 6.2 State, sessions and storage
 
-- One JSON document with a version number (`1`). An unknown version is an error.
-- Secrets inside it are libolm-format pickles under `PickleKey`. IDs are readable.
-- Loaded into a fresh `crypto.MemoryStore` on **every** call and read back. The Encryptor keeps no
-  key material between calls, so a failed call leaves nothing half-updated in memory.
-- **Persist before send:** the guarded client is wrapped so that, before every non-`GET` request, a
-  changed state is saved; a failed save fails the request. A last save happens before `Encrypt`
-  returns ciphertext. This also covers the errors mautrix only logs.
-- `ErrConflict` restarts the whole call, at most 3 times.
-- A `ctx`-aware lock serialises calls on one Encryptor. Across processes, the revision check does:
-  the loser never sends its ciphertext.
-- **Never restore an old copy of the state** (from a backup, say): it rewinds the ratchets and can
-  reuse message keys. Create a new device instead. Documented; it cannot be detected reliably.
+**Persisted** (section 2.2):
+
+- One JSON document with a version number, sealed as a whole with AES-256-GCM (standard library),
+  under a key derived from `PickleKey` with HKDF-SHA256, a random nonce per save, and the format
+  version as additional data. A blob that does not open, or has an unknown version, is an error.
+  The account is also a libolm-format pickle inside it. Sealing stops anyone who can write to the
+  host's storage from swapping in their own pins.
+- Loaded into a fresh `crypto.MemoryStore` on every call. Saved only when the plain document
+  changed. `e2ee` itself calls `Save`, between mautrix calls and never inside an HTTP round trip,
+  so mautrix cannot wrap or retry a `Store` error.
+- Pins and device keys are saved **right after `keys/query`**, even if the call then fails. Only
+  users that were queried are saved; the bot's own pin is written only by `Setup`.
+
+**Sessions are never persisted.** Olm sessions, outbound Megolm sessions and their delivered sets
+live in the `Encryptor`, and are handed to the per-call `MemoryStore` by reference. So:
+
+- An `Encryptor` never resumes a session that existed before it, and a restored or rolled-back
+  state blob cannot reuse a Megolm index or a consumed Olm chain: none is in it. No revision
+  comparison is needed for this.
+- Sessions are never copied back or rewound. A failed call drops the room's Megolm session.
+- Processes sharing one `Store` each have their own sessions.
+- A restored blob still rolls **pins** back (section 7), and the account's keys stay the same.
+
+**Cost.** Each `Encryptor` claims one one-time key from every recipient device when it first sends
+to it, makes a new Megolm session per room, and sends about 2.2 KB per device. For a long-running
+host this happens at start and at rotation. **Short-lived hosts** (a CLI run, cron, serverless, or
+an `Encryptor` built per message) pay it **on every send**: recipients store a new session each
+time, homeservers may rate limit, and a device that stays offline can run out of one-time keys, after
+which its fallback key is used, or, without one, it is skipped. Documented; Charon should keep one
+`Encryptor` per process.
+
+A `ctx`-aware lock serialises calls on one Encryptor. Across processes, the revision check protects
+the persisted state.
 
 ### 6.3 Client setup
 
-- `Wrapper.HTTPClient` with 16 MiB request and response limits, one per call.
+- `Wrapper.HTTPClient(req.HomeserverURL, ...)` with 16 MiB request and response limits, one per
+  call. Its `Transport` is **wrapped** (never replaced) with a filter on `keys/query` responses: it
+  drops entries for users that were not asked for, and any `master_keys` or `self_signing_keys`
+  entry that does not hold exactly one key (mautrix would store all of them, in random order). That
+  user then has no usable identity and is skipped.
 - `mautrix.Client`: `DefaultHTTPRetries` 2, short `DefaultHTTPBackoff`, `MaxHTTPBackoff` 2s.
-- Logging off: discard loggers on the client, the machine **and** the context passed to mautrix, so
-  a logger the host put in `ctx` receives nothing.
-- `DontStoreOutboundKeys` true. `Destroy` the machine before returning.
-- `recover` in every exported method: mautrix panics on some internal failures.
+- Logging off: `zerolog.New(io.Discard)` on the client, the machine **and** the context passed to
+  mautrix. Not `zerolog.Nop().WithContext`, which does not attach a disabled logger to a context
+  without one, so the host's `zerolog.DefaultContextLogger` would receive the output.
+- `DontStoreOutboundKeys` true; `PlaintextMentions` and `MSC4392Relations` unset. `Destroy` the
+  machine before returning.
+- `recover` in every exported method, because mautrix panics on some internal failures. The
+  resulting error is fixed text: **never the panic value**, which may hold state.
 
 ### 6.4 `Encrypt` flow
 
-1. Load state. `whoami`; the user and device must match the state, else `ErrDeviceMismatch`. No
-   device ID in the answer is an error. Keys not uploaded: `ErrNotSetUp`.
-2. `m.room.encryption`: `M_NOT_FOUND` is `ErrRoomNotEncrypted`; any algorithm but
+1. Load state. No uploaded account or no own pin: `ErrNotSetUp`, with no request.
+2. `whoami`: user and device must match the state, else `ErrDeviceMismatch`. No device ID in the
+   answer is an error.
+3. `m.room.encryption`: `M_NOT_FOUND` is `ErrRoomNotEncrypted`; any algorithm but
    `m.megolm.v1.aes-sha2` is an error.
-3. History visibility (`M_NOT_FOUND` means `shared`). Targets: joined members, plus invited members
-   unless visibility is `joined` (client convention, as in matrix-js-sdk).
-4. `keys/query` for targets and self. Use only what this answer returns: users it omits are reported
-   "keys unavailable" and left out, not served from stored devices.
-5. The own device must be cross-signed by the pinned own master key, else `ErrNotSetUp`.
-6. Eligible: every other device with trust at least `TrustStateCrossSignedTOFU`
-   (`SendKeysMinTrust` set to the same). More than 1000 devices in the room is an error.
-7. Reuse the room's session only if it is not expired and both the eligible devices (user, device,
-   identity key) and the shared-history flag equal what is stored with it. Otherwise drop it, share
-   a new one, and record the devices that **received** it (`OGSAlreadyShared`). A device that got
-   no key therefore causes a new attempt on the next send.
-8. **Recipient rule:** at least one device of another user must have received the session, or, when
-   the room has no other member, one other device of the sender. Else `ErrNoRecipients`. Report the
-   rest through `OnSkipped`.
-9. Encrypt, save, return.
+4. History visibility (`M_NOT_FOUND` means `shared`). Targets: joined members, plus invited members
+   unless visibility is `joined` (client convention, as in matrix-js-sdk). With `AllowedUsers`, the
+   other members are dropped here and reported `SkipNotAllowed`.
+5. `keys/query` for targets and self. Use only what this answer returns: users it omits are
+   reported `SkipKeysUnavailable`, not served from stored devices. Save pins and device keys.
+6. The published own master key must equal the pinned one, and our device must be signed by a
+   self-signing key that it signed; else `ErrNotSetUp`. (Checked explicitly, or mautrix would
+   trust a new master key on first use.)
+7. For every other device:
+   - mautrix marked it `TrustStateDeviceKeyMismatch`: report `SkipDeviceKeyChanged` and remove it
+     from the per-call store before sharing (mautrix would otherwise resolve it as trusted).
+     `Device.Trust` is **never persisted**; the stored old keys keep the mismatch detectable.
+   - else trust below `TrustStateCrossSignedTOFU` (`SendKeysMinTrust` set to the same): report
+     `SkipUnverified` or `SkipIdentityChanged`.
+   - else eligible. More than 1000 eligible devices is an error.
+8. Reuse the room's session only if it is not expired, the shared-history flag is unchanged, and the
+   eligible devices (user, device, identity key) equal the stored **delivered plus unreachable**
+   sets, and the retry time has not passed. Otherwise drop it, share a new one, and record who
+   **received** it (`OGSAlreadyShared`); the rest are unreachable, with a retry time one hour
+   ahead. So a device that permanently has no key costs one extra rotation per hour, not one per
+   send. It is reported on every send.
+9. **Recipient rule:** at least one device of **another** user must hold the session, else
+   `ErrNoRecipients` and the session is dropped. The bot's own devices never count; a room with
+   only the bot fails.
+10. Encrypt and return.
+
+Own cross-signed devices are given the key, as Matrix clients do, so the owner of the bot account
+can read the room; their trust rests on the master key from secret storage.
+
+`ErrConflict` from a save restarts the whole call, at most 3 times.
 
 ### 6.5 `Setup` flow
 
-1. `whoami`; bind user and device to the state.
-2. New state: if the server already has keys for this device, `ErrDeviceMismatch` (the token was
-   used by another client, or the state was lost). Else create the account, save, upload identity
-   keys **without one-time keys**.
-3. Device already signed by the account's master key: return.
-4. Account has a master key: without `RecoveryKey`, `ErrRecoveryKeyRequired`; with it, read the
-   keys from secret storage and sign the device.
-5. No master key: if a default secret-storage key already exists, return an error (replacing its
-   pointer would orphan that account's secrets; use a dedicated account). Else, in this order:
-   create the storage key, upload the three private keys encrypted under it, set it as default,
-   publish the public keys, sign the device. Every failure before "publish" can simply be retried;
-   from "publish" on, `SetupResult.RecoveryKey` is returned even with an error.
+It writes two things to the server, the device's identity keys and one signature. It never writes
+account data or cross-signing keys, so it cannot damage the account.
 
-Use the individual mautrix functions, not `GenerateAndUploadCrossSigningKeys`, which drops the
-recovery key if a late step fails.
+1. `whoami`. The state, if not empty, must be for this user and device (`ErrDeviceMismatch`).
+2. `keys/query` own user. No published master key: `ErrCrossSigningMissing`.
+3. With `RecoveryKey`: read the default secret-storage key, verify the recovery key, read the
+   cross-signing private keys (`ErrCrossSigningMissing` if absent, `ErrRecoveryKeyMismatch` if the
+   key is wrong). **The master public key derived from secret storage must equal the published
+   one**, else `ErrRecoveryKeyMismatch`. Nothing has been written yet.
+4. Without `RecoveryKey`: succeed only if an own pin exists, equals the published master key, and
+   the device is already signed under it. Else `ErrRecoveryKeyRequired`. Stop here.
+5. Device keys, comparing with **the state's account keys**, not "any keys":
+   - server has none: create the account if the state has none, **save it first**, then upload
+     identity keys without one-time keys, and record that;
+   - server has keys equal to the state's account (both `ed25519` and `curve25519`): record them as
+     uploaded and continue, so a lost upload response can be retried;
+   - anything else (including keys with an empty state): `ErrDeviceMismatch`.
+6. If the device is not signed by the published self-signing key, sign and upload
+   (`SignOwnDevice`). Signing the master key with the device (`SignOwnMasterKey`) is not done.
+7. **Query again** and verify the chain (derived master signs self-signing key, which signs the
+   device). Only then pin the derived master as our own (replacing an old pin) and report success.
+
+`ErrConflict` restarts from step 1, at most 3 times. Every server write is idempotent, and no
+account is uploaded before it is saved, so the loser of a race loads the winner's account and
+continues with it.
+
+Use the individual mautrix functions, not `VerifyWithRecoveryKey` or
+`GenerateAndUploadCrossSigningKeys`: the first signs before the master key can be compared.
+
+After a cross-signing reset in Element, `Encrypt` returns `ErrNotSetUp`; `Setup` with the new
+recovery key re-pins and re-signs.
 
 ### 6.6 Account and device setup (documented for users)
 
 - Use a **dedicated bot account**, invited and joined to the room.
+- **Once, in Element, logged in as the bot:** set up recovery (this creates cross-signing and
+  secret storage) and keep the recovery key.
 - Create a **new device** for Hermes and give its token to nothing else:
   `POST /_matrix/client/v3/login` with `m.login.password`. A token copied from Element will not
   work: that device already has keys.
-- Run `Setup` once; store the recovery key.
-- After state loss: log in a new device, run `Setup` with the recovery key, update the token.
+- Run `Setup` with the recovery key. The host need not keep the key afterwards.
+- After state loss: log in a new device, start with an empty `Store`, run `Setup`, update the token.
 
-For Charon, the checkbox maps to `encrypt`; ticking it runs `Setup` and shows the recovery key.
+For Charon, the checkbox maps to `encrypt`; ticking it asks for the recovery key and runs `Setup`.
 
 ### 6.7 Errors
 
@@ -407,24 +511,32 @@ For Charon, the checkbox maps to `encrypt`; ticking it runs `Setup` and shows th
 |---|---|
 | Report the room as unencrypted | `ErrRoomNotEncrypted`; no plain text |
 | Add a device without cross-signing to a user | Excluded |
-| Replace a user's cross-signing identity after first contact | Excluded (pinned) |
-| Present a false identity at first contact | **Accepted.** Trust on first use |
-| **Add a member of its own to the room, or to the member list only** | **It gets the key.** Matrix membership is server-controlled; a bot has no human to notice. See decision M7 |
+| Change the keys of a known device ID | Excluded and reported |
+| Replace a user's cross-signing identity **after an identity was first seen** | Excluded (pinned) |
+| Present a false identity before any was seen | **Accepted.** Trust on first use |
+| **Re-list a removed but still cross-signed device** | **It gets the key.** The signature is still valid, so whoever holds that device's keys can read |
+| **Add a member of its own to the room, or to the member list only** | **It gets the key**, unless `AllowedUsers` is set. Matrix membership is server-controlled; a bot has no human to notice |
+| Present a false identity for the bot itself | `ErrNotSetUp`: our pin comes from secret storage |
 | Withhold devices or members | Denial of service; reported or `ErrNoRecipients` |
 | Huge or slow responses | Capped; bounded by the client timeout and `ctx` |
 | Redirect elsewhere | Refused |
 | Claim forged one-time keys | Signature check fails; device skipped |
 
+**State loss resets pins:** with a new or older state, the next identity seen is a first contact
+again (or, for a restored blob, an identity the user has since replaced is pinned again, and they
+are skipped until `ResetUser`).
+
 Metadata (sender, room, time, size) stays visible, as for any Matrix client.
 
-SSRF: every request goes through the Wrapper's validator and the host's client. Only the configured
-homeserver is contacted: no `.well-known`, no media.
+SSRF: every request goes through the Wrapper's validator and the host's client, bound to the
+configured homeserver's origin. No `.well-known`, no media.
 
 ### Known limitations (documented)
 
-- No `/sync`: the bot never answers key requests and cannot repair a broken Olm session
-  (`ResetUser` forces new ones). To-device messages sent to the bot stay queued on the server.
+- No `/sync`: the bot never answers key requests and cannot repair a broken Olm session (a restart
+  or `ResetUser` makes new ones). To-device messages sent to the bot stay queued on the server.
 - A user who resets their identity gets nothing until `ResetUser`.
+- The cost of short-lived hosts (section 6.2).
 
 ## 8. Repository changes
 
@@ -433,15 +545,19 @@ homeserver is contacted: no `.well-known`, no media.
 `go list ./...`, `go build`, `go vet`, `staticcheck` and `govulncheck` at the root **do not cover
 the new module today**.
 
+A new CI job would **not gate merges** (it is not a required check, and Renovate uses
+`platformAutomerge`). So the module's steps go **inside the existing required jobs**, with their
+names unchanged.
+
 | File | Change |
 |---|---|
-| `scripts/test-coverage.sh` | Loop over every directory holding a `go.mod` (skip hidden ones), with `GOWORK=off`, same per-package 85% rule; each writes its own `coverage.out`; any failure fails the script. Also fail if `providers/matrix/e2ee` is not among them |
-| `.github/workflows/ci.yml` | New job for the module: `CGO_ENABLED=0 go build`, vet, staticcheck, with `GOWORK=off` (the pinned root, what consumers get). A second step creates a temporary `go.work` for both modules and tests again, so a root change that breaks the module fails. Runs on every PR, no path filter. Codecov gets both files; `cache-dependency-path` lists both `go.sum` |
-| `security-scan.yml` govulncheck | Scan and gate each module; second SARIF with category `govulncheck-e2ee` |
-| `security-scan.yml` Semgrep, Grype, Trivy | No change expected: they scan the tree. **Not verified locally.** Confirm on the first run that mautrix appears in the Grype and Trivy catalogs |
-| `codeql.yml` | No change expected: the autobuilder searches for `go.mod` files (its log says "Found 1 go.mod files" today). Confirm it says 2 and has no extraction errors |
+| `scripts/test-coverage.sh` | Loop over every directory holding a `go.mod` (skip hidden ones), with `GOWORK=off`, same per-package 85% rule; each writes its own `coverage.out`; any failure fails the script. A later `ci:` commit also fails it if `providers/matrix/e2ee` is not among them |
+| `ci.yml`, job `Build, Vet, Lint, Test` | For each nested module, with `GOWORK=off` (the pinned root, what consumers get): `CGO_ENABLED=0 go build`, `go vet`, `go vet -tags=integration`, `staticcheck`; tests and coverage come from the script. Then a temporary `go.work` for both modules and test again, so a root change that breaks the module fails. No path filter. Codecov gets both files; `cache-dependency-path` lists both `go.sum` |
+| `security-scan.yml`, job `govulncheck` | In the same job: scan and gate the module too; second SARIF with category `govulncheck-e2ee` |
+| `security-scan.yml` Semgrep, Grype, Trivy | No change expected: they scan the tree. **Not verified.** Confirm on the first run that mautrix appears in the Grype and Trivy catalogs |
+| `codeql.yml` | No change expected, but **CodeQL does not count as covering the module until a run shows it**: today's log says "Found 1 go.mod files"; it must say 2, with no extraction errors |
 | `lefthook.yml`, `scripts/pre-commit-hooks/staticcheck.sh` | Vet and staticcheck both modules |
-| `scripts/hermes_dep_update.sh` | Add the module to `GO_MODULES`. (Its closing `go work sync` needs a `go.work`; with none committed, remove or guard it) |
+| `scripts/deps/go/*.sh` | These hold `GO_MODULES` and end with `go work sync`. Add the module to `GO_MODULES` only in the scripts whose dependency it has. `go work sync` needs a `go.work`, which is not committed: run it only if one exists |
 
 `testguard_coverage_test.go` already walks into the nested directory. The module's `main_test.go`
 calls `testguard.Run(m)`.
@@ -466,9 +582,9 @@ calls `testguard.Run(m)`.
 
 - No manifest entry is added; release-please creates it.
 - `exclude-paths` skips a commit for the root only when **all** its files are under the path.
-- This repo merges with merge commits, and a `feat:` merge title is a changelog entry of its own
-  (see `v0.8.0`). PR 2 touches root files, so **its merge title must be `chore:`**, or it releases
-  the root too.
+- This repo merges with merge commits, the merge message carries the PR body, and a `feat:` line in
+  it is a changelog entry of its own (see `v0.8.0`). PR 2 touches root files, so **its merge title
+  must be `chore:`, and no line of its body may start with `feat:` or `fix:`**.
 - Not verified without a token. Check the first release PR: tag `providers/matrix/e2ee/v0.1.0`,
   root version unchanged.
 
@@ -482,37 +598,64 @@ nested `go.mod`, no token):
   `github.com/styxworks/hermes` itself.
 - A dependency in both modules gets one branch, so one PR.
 
-Not verified there: `baseBranchPatterns`, automerge, commit titles, artifact updates. The rules in
-`renovate.json` have no path filter for `gomod`, so they apply unchanged: `development`, automerge
-(majors manual), indirect deps tracked, `fix(deps):`.
+Not verified there: `baseBranchPatterns`, automerge, commit titles, artifact updates. The `gomod`
+rules in `renovate.json` have no path filter, so they apply to the module: `development`,
+automerge (majors manual), indirect deps tracked, `fix(deps):`.
 
-Consequences: `fix(deps):` on the module releases only the module; a shared dependency releases
-both. Each root release produces a PR raising the module's required root version (decision M6).
+Changes to `renovate.json`: add `"gomodTidy"` to `postUpdateOptions`, and append two rules:
 
-Change: add `"gomodTidy"` to `postUpdateOptions`, so each module's `go.sum` stays tidy.
+```json
+{
+  "description": "mautrix is v0.x and does the encryption: update it by a reviewed PR",
+  "matchManagers": ["gomod"],
+  "matchPackageNames": ["maunium.net/go/mautrix"],
+  "automerge": false
+},
+{
+  "description": "Raising the module's required root version must not release the module",
+  "matchManagers": ["gomod"],
+  "matchFileNames": ["providers/matrix/e2ee/go.mod"],
+  "matchPackageNames": ["github.com/styxworks/hermes"],
+  "semanticCommitType": "chore"
+}
+```
 
-A mautrix bump automerges when CI passes, so the tests in section 9 are the gate. mautrix minor
-releases with breaking changes will fail CI and wait for a fix.
+**Limit of the first rule:** it does not cover security fix PRs. Renovate turns
+`vulnerabilityAlerts` into rules appended after ours, with `force`, so its `automerge: true` wins
+(read in Renovate's `lib/workers/repository/init/vulnerability.ts`). See decision M10.
+
+`fix(deps):` on the module releases only the module; a dependency shared with the root releases
+both.
 
 ## 9. Tests
 
-- **transport:** validator called for first request and redirect; blocked URL sends nothing; cross
-  origin, `302`, redirect loop (server stops after 50); request and response limits; factory
-  `Timeout` and `CheckRedirect` kept; nil factory client.
-- **matrix:** fake `Encryptor`; every row of the section 4.2 table; a failing encryptor leaves the
-  fake server with zero `PUT`s; registry strictness.
+- **transport:** foreign origin refused with no hit and no validator call; a **rewriting validator**
+  (the request arrives at the returned URL); a **caller `Host` override** is overwritten; a base URL
+  with a path; validator on redirects; `302` and cross-origin redirect refused; redirect loop
+  (server stops after 50); request limit with known and unknown length; response limit on a gzip
+  body; leftover `Content-Encoding`; factory `Timeout` and `CheckRedirect` kept; nil factory client.
+- **matrix:** fake `Encryptor`; every row of the section 4.2 table; each allowlist violation; a
+  failing encryptor leaves the fake server with zero `PUT`s; registry strictness including `nil` and
+  typed nil.
 - **e2ee:** an own fake homeserver (`httptest`) for the calls in 2.1, which **answers 500 after 500
   requests** and limits body sizes. Recipients are mautrix `OlmMachine`s against the same fake, so
   tests decrypt what was sent. No testify, no SQLite.
-  - Round trip; reuse after reload; rotation on join, leave, new device, visibility change, expiry.
-  - Unverified, identity changed, no one-time key, omitted user, `ErrNoRecipients`, `ResetUser`.
-  - Every `Setup` branch, including failure after publish returning the recovery key.
-  - `Store`: save failure means no `sendToDevice` and no ciphertext; conflict retry is bounded;
-    state from another device; unknown version.
-  - No error text contains the token, keys or server text.
+  - Round trip; reuse within one Encryptor; new session after a new Encryptor; rotation on join,
+    leave, new device, visibility change, expiry, retry time.
+  - **Restore an old state blob, send, and the recipient decrypts.**
+  - Unverified, identity changed, **changed device identity key**, no one-time key, omitted user,
+    multi-key `master_keys`, own device only gives `ErrNoRecipients`, `AllowedUsers`, `ResetUser`.
+  - `Setup`: every branch; **failure at each step (each request, each save) followed by a retry
+    that succeeds**, including a lost upload response; wrong recovery key and mismatched master
+    write nothing; conflict restart is bounded.
+  - `Store`: a failed save means no ciphertext and, if before sharing, no `sendToDevice`; pins are
+    kept when the call fails after `keys/query`; tampered blob; state from another device; unknown
+    version.
+  - No error text contains the token, keys or server text, including after a forced panic. With
+    `zerolog.DefaultContextLogger` set to a capturing logger (restored afterwards), it gets nothing.
   - **Field guard:** reflect over the mautrix structs the state codec copies (`OlmAccount`,
-    `OlmSession`, `OutboundGroupSession`, `TimeMixin`, `id.Device`, `MemoryStore`) and fail on an
-    unknown exported field, so an automerged bump cannot silently drop state.
+    `id.Device`, the cross-signing key type, `MemoryStore`) and fail on an unknown exported field,
+    so a bump cannot silently drop state.
 - **Integration** (`//go:build integration`, module only): skipped unless `HERMES_MATRIX_TEST_URL`
   and test credentials are set, loopback only. The module README gives the `docker run` commands.
   CI does not start a homeserver.
@@ -522,7 +665,22 @@ All test runs use the memory cap from `CLAUDE.md`.
 
 ## 10. Commit slicing and PR split
 
-Two PRs, with a root release between them, so the module can require a real version.
+Two PRs with a root release between them, so the module can require a real version. **The module
+is built before that release**, so `HTTPClient` and `Encryptor` are proven by their user while
+still free to change:
+
+1. Write PR 1's commits.
+2. On the stacked branch `feat/matrix-e2ee-module` (not yet pushed), write the module against a
+   local, uncommitted `go.work`, with `go.mod` requiring `v0.8.0` for the time being. Run its tests
+   and the manual run below.
+3. Fix PR 1's API if needed. Merge PR 1; promote and release `v0.9.0`.
+4. Rebase the module branch, make the commit that adds `go.mod` require `v0.9.0` (the branch is
+   unpushed, so no force push), check each commit with `GOWORK=off`, open PR 2.
+
+**Manual run (gate for step 3):** local homeserver; cross-signing and recovery set up **in
+Element** for the bot; `Setup` with that recovery key; a message sent twice across a process
+restart; a second Element user reads both with "exclude insecure devices" on. This is the first
+test of Element-created secret storage.
 
 ### PR 1: root module (this branch)
 
@@ -530,28 +688,27 @@ Two PRs, with a root release between them, so the module can require a real vers
 |---|---|---|---|
 | 1 | `docs: plan Matrix encryption` | this file | n/a |
 | 2 | `feat: add a guarded HTTP client to the transport` | `transport/client.go`, `client_test.go`, `example_test.go` | Definition of Done |
-| 3 | `feat: add an opt-in encryptor to the Matrix provider` | `providers/matrix/{encrypt,matrix,register}.go` and tests | Definition of Done; depends on 1 only |
+| 3 | `feat: add an opt-in encryptor to the Matrix provider` | `providers/matrix/{encrypt,matrix,register}.go` and tests | Definition of Done; independent of commit 2 |
 | 4 | `docs: document the Matrix encryption seam` | `docs/providers/matrix.md`, `README.md`, `docs/INTEGRATION.md`, `ARCHITECTURE.md` | docs site build |
 | 5 | `docs: add the QA report` | `docs/reports/qa_report.md` | n/a |
 
-Then promote and release `v0.9.0`.
-
-### PR 2: the module (new branch `feat/matrix-e2ee-module`)
+### PR 2: the module
 
 | # | Commit | Scope | Gate |
 |---|---|---|---|
-| 1 | `ci: cover nested Go modules` | section 8.1; works with one module too | actionlint, shellcheck, script passes (the "e2ee present" check comes in commit 3) |
-| 2 | `chore: release and update the nested module separately` | release-please, Renovate, `.gitignore` | JSON valid |
+| 1 | `ci: cover nested Go modules` | section 8.1 CI, coverage loop, hooks; passes with one module | actionlint, shellcheck, script |
+| 2 | `chore: release and update the nested module separately` | release-please, Renovate, `.gitignore`, `scripts/deps/go/*.sh` | JSON valid, shellcheck |
 | 3 | `feat: add the Matrix encryption module state` | `go.mod`, `go.sum`, state codec, `Store`, field guard | build, vet, staticcheck, tests, 85% |
-| 4 | `feat: encrypt Matrix messages` | `Encryptor.Encrypt`, `ResetUser`, fake homeserver | same |
-| 5 | `feat: set up and cross-sign the Matrix device` | `Setup`, `example_test.go`, integration test | same |
-| 6 | `docs: document Matrix encryption` | module `README.md`, `docs/providers/matrix.md`, `README.md`, `SECURITY.md`, `ARCHITECTURE.md`, `CONTRIBUTING.md`, `CLAUDE.md` layout note | docs site build |
-| 7 | `docs: add the QA report` | `docs/reports/qa_report.md` | n/a |
+| 4 | `ci: require the Matrix encryption module in coverage` | the "e2ee present" check in `test-coverage.sh` | script |
+| 5 | `feat: encrypt Matrix messages` | `Encrypt`, `ResetUser`, fake homeserver | as commit 3 |
+| 6 | `feat: set up and cross-sign the Matrix device` | `Setup`, `example_test.go`, integration test | as commit 3 |
+| 7 | `docs: document Matrix encryption` | module `README.md`, `docs/providers/matrix.md`, `README.md`, `SECURITY.md`, `ARCHITECTURE.md`, `CONTRIBUTING.md`, `CLAUDE.md` layout note | docs site build |
+| 8 | `docs: add the QA report` | `docs/reports/qa_report.md` | n/a |
 
-Commits 3 to 5 touch only `providers/matrix/e2ee/`. Merge title: `chore:` (section 8.2).
+No `feat:` commit in PR 2 touches a root file. Merge title and body: section 8.2.
 
-Commit 4 cannot be tested end to end without a set-up device: its tests create the cross-signing
-state with mautrix directly.
+Commit 5's tests create the cross-signing state with mautrix directly and write the state with the
+codec of commit 3; `Setup` arrives in commit 6.
 
 ## 11. Acceptance criteria
 
@@ -562,19 +719,20 @@ state with mautrix directly.
 - [ ] Root `go.mod` and `go.sum` unchanged
 - [ ] With `Encrypt` false, behaviour is unchanged
 - [ ] With `Encrypt` true, no path sends plain text
-- [ ] A manual run against a local homeserver: Element shows the message, from a cross-signed
-      device, with "exclude insecure devices" on
-- [ ] CI shows the module built, tested and scanned
+- [ ] The manual run of section 10 passes
+- [ ] The required checks build, test and vulnerability-scan the module
 
 ## 12. Decisions for the maintainer
 
 | # | Decision | Recommendation |
 |---|---|---|
 | M1 | Module location: `providers/matrix/e2ee` (long tag) or a top-level directory | `providers/matrix/e2ee` |
-| M2 | Release `v0.9.0` between the PRs, or one PR requiring a pseudo-version | Release between |
+| M2 | Release `v0.9.0` between the PRs, or one PR requiring a pseudo-version | Release between, but build the module against a local `go.work` **before** releasing |
 | M3 | Non-cross-signed recipient devices: excluded, or an option to include them | Exclude, no option in v1 (adding one later breaks nothing). Users with an unverified device will not read alerts on it |
 | M4 | A user's identity changes: pin first seen, or accept any cross-signed | Pin, with `ResetUser` |
-| M5 | Some recipients cannot get the key: send anyway and report, or fail | Send and report; fail only when nobody can read. Failing would make hosts retry and post duplicates |
-| M6 | Renovate raising the module's root requirement after each root release (releases the module) | Keep the same rules, as asked. To stop the extra releases, give that one dependency `semanticCommitType: chore` |
-| M7 | Recipient allowlist against a server injecting members | Not in v1; document the limit. Add `Config.AllowedUsers` if the homeserver is not trusted |
+| M5 | Some recipients cannot get the key: send anyway and report, or fail | Send and report, with `OnSkipped` **required**; fail only when no other user can read. Failing would make hosts retry and post duplicates |
+| M6 | Renovate raising the module's root requirement after each root release | `chore:` for that one dependency (section 8.3), so it does not release the module |
+| M7 | Allowlist against a server injecting members | Add optional `AllowedUsers` in v1. Without it an injected member receives the key |
 | M8 | A `Login` helper so a host can ask for a password instead of a token | Not in v1; document the `curl` call |
+| M9 | Does `Setup` create cross-signing? | No. v1 requires it to exist (set up once in Element) and only signs the bot device. Creating it can be added later |
+| M10 | Automerge for `maunium.net/go/mautrix` | Off. Accept that security fix PRs still automerge when CI passes. The alternative, removing `automerge` from `vulnerabilityAlerts`, changes every dependency |
