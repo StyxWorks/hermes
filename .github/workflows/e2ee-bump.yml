@@ -1,0 +1,113 @@
+name: e2ee-bump
+
+# Keeps the Hermes version that providers/matrix/e2ee requires current. It opens
+# a pull request into main that merges itself once main's required checks pass.
+#
+# Entry points:
+#   workflow_call       release-please.yml, after a release of the root module
+#   workflow_dispatch   by hand; an empty version means the latest root tag
+#
+# The pull request is created with the HERMES_BOT_TOKEN secret (a fine-grained
+# PAT), because GitHub starts no workflow runs for events caused by
+# GITHUB_TOKEN: the required checks would not run, and the merge would not start
+# release-please. Only the pull request and auto-merge steps receive the token.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: 'Root version tag (vX.Y.Z)'
+        required: true
+        type: string
+    secrets:
+      HERMES_BOT_TOKEN:
+        required: false # checked below, for a clearer error
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Root version tag (vX.Y.Z); empty for the latest'
+        required: false
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: e2ee-bump
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    name: Bump Hermes in the e2ee module
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check that the bot token is set
+        env:
+          HAS_TOKEN: ${{ secrets.HERMES_BOT_TOKEN != '' }}
+        run: |
+          if [[ "$HAS_TOKEN" != "true" ]]; then
+            echo "::error title=HERMES_BOT_TOKEN missing::Set the HERMES_BOT_TOKEN Actions secret (fine-grained PAT with Contents and Pull requests read/write). See ARCHITECTURE.md, Versioning note."
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0 # all tags
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Bump the required version
+        id: bump
+        env:
+          VERSION: ${{ inputs.version }}
+        run: bash scripts/e2ee-bump.sh
+
+      # The commit message releases the e2ee module. The title must not be a
+      # releasing one: the merge commit takes the title and body, and would add
+      # a second changelog entry. For the same reason no body line may start
+      # with feat, fix, deps, perf, revert or BREAKING CHANGE.
+      - name: Create pull request
+        id: cpr
+        if: steps.bump.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+        with:
+          token: ${{ secrets.HERMES_BOT_TOKEN }}
+          base: main
+          branch: bot/bump-e2ee-hermes
+          delete-branch: true
+          add-paths: |
+            providers/matrix/e2ee/go.mod
+            providers/matrix/e2ee/go.sum
+          commit-message: 'fix(deps): bump hermes to ${{ steps.bump.outputs.version }} in matrix e2ee module'
+          title: 'chore: bump hermes to ${{ steps.bump.outputs.version }} in the matrix e2ee module'
+          labels: |
+            dependencies
+            automated
+          body: |
+            Automated update of the Hermes version that `providers/matrix/e2ee` requires,
+            from `${{ steps.bump.outputs.previous }}` to `${{ steps.bump.outputs.version }}`.
+
+            Only `go.mod` and `go.sum` of that module change. The required checks on this
+            pull request build, vet and test it with `GOWORK=off`.
+
+            Auto-merge is enabled, so this merges once the required checks pass.
+            **Merge with a merge commit only.** A squash keeps just the title, and the
+            e2ee module would not be released.
+
+            Opened by `.github/workflows/e2ee-bump.yml`.
+
+      - name: Enable auto-merge
+        if: steps.bump.outputs.changed == 'true' && steps.cpr.outputs.pull-request-number != ''
+        env:
+          GH_TOKEN: ${{ secrets.HERMES_BOT_TOKEN }}
+          PR_NUMBER: ${{ steps.cpr.outputs.pull-request-number }}
+        run: gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --auto --merge
