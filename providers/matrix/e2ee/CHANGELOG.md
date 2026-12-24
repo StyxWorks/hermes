@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.2](https://github.com/StyxWorks/hermes/compare/providers/matrix/e2ee/v0.1.1...providers/matrix/e2ee/v0.1.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* **deps:** bump hermes to v0.11.0 in matrix e2ee module ([dd8de34](https://github.com/StyxWorks/hermes/commit/dd8de34df5f88cbbe0be8807df7c83d0bcbea21d))
+* **deps:** update hermes to v0.11.0 in go.sum ([005b39f](https://github.com/StyxWorks/hermes/commit/005b39fa20f88b99ed46ab85196970f7d6515ca3))
+
 ## [0.1.1](https://github.com/StyxWorks/hermes/compare/providers/matrix/e2ee/v0.1.0...providers/matrix/e2ee/v0.1.1) (2026-12-24)
 
 
