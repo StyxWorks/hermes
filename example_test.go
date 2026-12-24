@@ -104,3 +104,20 @@ func ExampleNew_missingConfig() {
 	fmt.Println(err)
 	// Output: discord: config["transport"] must be a non-nil *transport.Wrapper
 }
+
+// List a provider's settings, to draw its settings form without code for that
+// provider.
+func ExampleDescribe() {
+	d, ok := notify.Describe("gotify")
+	if !ok {
+		return // a provider without a description is still usable
+	}
+
+	fmt.Println(d.DisplayName, d.Categories)
+	for _, s := range d.Settings {
+		if s.HostProvided {
+			continue // your code supplies it, not the user
+		}
+		fmt.Printf("%s (%s) required=%t secret=%t\n", s.Label, s.Type, s.Required, s.Secret)
+	}
+}

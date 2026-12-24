@@ -2,9 +2,10 @@
 // notify.Factory's generic map[string]any config into the plain string/
 // string-slice fields most provider Config structs need. It is unexported
 // (internal) because it is registration-layer plumbing shared across
-// sibling providers/* packages, not part of this module's public API.
+// sibling providers/* packages, not part of this module's public API. It also
+// holds the description entries for the settings that providers share.
 //
-// Every helper here is deliberately lenient: a missing or wrong-typed key
+// Every Field helper here is deliberately lenient: a missing or wrong-typed key
 // yields the zero value rather than an error. Each provider's register.go
 // is responsible for deciding which of those zero values are actually
 // required (e.g. an empty WebhookURL) and returning a descriptive error at
