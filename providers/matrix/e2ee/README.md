@@ -5,8 +5,9 @@
 It is a Go module of its own, with its own version tags, so a host that does not use it gets none of
 its dependencies. It sends only: there is no `/sync` loop and nothing is received or decrypted.
 
-**Experimental.** No homeserver other than a local Synapse has been tried, and whether a device that
-was offline when a message was sent can read it later has not been tested.
+**Experimental.** No homeserver other than a local Synapse has been tried. There, an Element Web
+device that was offline while 60 messages were sent, each by a new process, could read all of them
+afterwards.
 
 ## Install
 

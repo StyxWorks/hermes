@@ -108,8 +108,9 @@ gets none of its dependencies, some of which are MPL-2.0 (`maunium.net/go/mautri
 go get github.com/styxworks/hermes/providers/matrix/e2ee
 ```
 
-It is **experimental**: no homeserver other than a local Synapse has been tried, and whether a device
-that was offline when a message was sent can read it later has not been tested.
+It is **experimental**: no homeserver other than a local Synapse has been tried. There, an Element Web
+device that was offline while 60 messages were sent, each by a new process, could read all of them
+afterwards.
 
 Read [its README](../../providers/matrix/e2ee/README.md) first: the bot needs a recovery key and a
 new device of its own, and the README covers the `Store` you implement, who gets a key, and the
