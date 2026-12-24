@@ -7,6 +7,21 @@ via [GoReleaser](https://goreleaser.com/) on every tagged release.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.9.0](https://github.com/StyxWorks/hermes/compare/v0.8.0...v0.9.0) (2026-12-24)
+
+
+### Features
+
+* add a guarded HTTP client and an opt-in Matrix encryptor ([#204](https://github.com/StyxWorks/hermes/issues/204)) ([3938188](https://github.com/StyxWorks/hermes/commit/3938188d983b25bfdb1ace89b590db04637dc0a7))
+* add a guarded HTTP client to the transport ([0d42d1b](https://github.com/StyxWorks/hermes/commit/0d42d1b46fdc8d9ba23bebccfb89f2ff3191b1f9)), refs [#199](https://github.com/StyxWorks/hermes/issues/199)
+* add an opt-in encryptor to the Matrix provider ([68c0368](https://github.com/StyxWorks/hermes/commit/68c0368510246a4d49d139fddd5e0ab732d3b905)), refs [#199](https://github.com/StyxWorks/hermes/issues/199)
+
+
+### Bug Fixes
+
+* check every query pair for authentication keys ([436cd94](https://github.com/StyxWorks/hermes/commit/436cd94c43e2635c7306a7ed64b60207f93121c0))
+* check every query pair for authentication keys ([#206](https://github.com/StyxWorks/hermes/issues/206)) ([9ba93f7](https://github.com/StyxWorks/hermes/commit/9ba93f7000c91e10b0bdaf86d44a21388f703499))
+
 ## [0.8.0](https://github.com/StyxWorks/hermes/compare/v0.7.2...v0.8.0) (2026-12-24)
 
 
