@@ -10,7 +10,7 @@
   <a href="https://pkg.go.dev/github.com/styxworks/hermes"><img src="https://pkg.go.dev/badge/github.com/styxworks/hermes.svg" alt="Go Reference"></a>
   <a href="https://github.com/StyxWorks/hermes/actions/workflows/ci.yml"><img src="https://github.com/StyxWorks/hermes/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://app.codecov.io/gh/StyxWorks/hermes"><img src="https://codecov.io/gh/StyxWorks/hermes/branch/main/graph/badge.svg" alt="Coverage"></a>
-  <a href="https://github.com/StyxWorks/hermes/releases/latest"><img src="https://img.shields.io/github/v/release/StyxWorks/hermes" alt="Latest release"></a>
+  <a href="https://github.com/StyxWorks/hermes/releases"><img src="https://img.shields.io/github/v/release/StyxWorks/hermes?filter=v*" alt="Latest release"></a>
   <a href="https://github.com/StyxWorks/hermes/blob/main/LICENSE"><img src="https://img.shields.io/github/license/StyxWorks/hermes" alt="License: MIT"></a>
 </p>
 
