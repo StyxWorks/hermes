@@ -110,11 +110,11 @@ func main() {
 
 	// One Encryptor serves every Sender of the same device.
 	sender := matrix.New(matrix.Config{
-		HomeserverURL: "https://matrix.example.org",
-		RoomID:        "!abc123:example.org",
-		AccessToken:   token,
-		Encrypt:       true,
-		Encryptor:     encryptor,
+		BaseURL:     "https://matrix.example.org",
+		RoomID:      "!abc123:example.org",
+		AccessToken: token,
+		Encrypt:     true,
+		Encryptor:   encryptor,
 	}, wrapper)
 
 	msg := notify.Message{Title: "Deploy finished", Body: "api v1.4.2 is live"}
@@ -128,12 +128,12 @@ Registry form, with the same `wrapper` and `encryptor`:
 
 ```go
 sender, err := notify.New("matrix", map[string]any{
-	"transport":      wrapper,
-	"homeserver_url": "https://matrix.example.org",
-	"room_id":        "!abc123:example.org",
-	"access_token":   os.Getenv("MATRIX_ACCESS_TOKEN"),
-	"encrypt":        true,
-	"encryptor":      encryptor,
+	"transport":    wrapper,
+	"base_url":     "https://matrix.example.org",
+	"room_id":      "!abc123:example.org",
+	"access_token": os.Getenv("MATRIX_ACCESS_TOKEN"),
+	"encrypt":      true,
+	"encryptor":    encryptor,
 })
 ```
 
