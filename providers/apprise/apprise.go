@@ -18,6 +18,7 @@ import (
 
 	notify "github.com/styxworks/hermes"
 	render "github.com/styxworks/hermes/providers/internal/render"
+	"github.com/styxworks/hermes/providers/internal/secretparts"
 	"github.com/styxworks/hermes/transport"
 )
 
@@ -291,6 +292,7 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 		URL:     target,
 		Headers: headers,
 		Body:    body,
+		Secrets: secretValues(key, urls, c.cfg.BasicAuthPassword),
 		// The server fans out before responding, so a repeat can
 		// duplicate notifications.
 		RetryOnlyIfUnsent: true,
@@ -298,6 +300,17 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 		return fmt.Errorf("failed to send apprise notification: %w", err)
 	}
 	return nil
+}
+
+// secretValues returns the values of transport.Request.Secrets: the
+// configuration key, each of the trimmed URLs with its parts, and the password.
+func secretValues(key string, urls []string, password string) []string {
+	secrets := []string{key, strings.TrimSpace(password)}
+	for _, u := range urls {
+		secrets = append(secrets, u)
+		secrets = append(secrets, secretparts.Apprise(u)...)
+	}
+	return secrets
 }
 
 // resolveBaseURL validates and normalizes Config.BaseURL. Unlike
@@ -324,7 +337,7 @@ func normalizeEnum(field, value string, allowed map[string]bool) (string, error)
 		return "", nil
 	}
 	if !allowed[v] {
-		return "", fmt.Errorf("apprise %s %q is not supported", field, value)
+		return "", fmt.Errorf("apprise %s is not supported", field)
 	}
 	return v, nil
 }

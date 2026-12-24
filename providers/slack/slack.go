@@ -10,6 +10,7 @@ import (
 
 	notify "github.com/styxworks/hermes"
 	render "github.com/styxworks/hermes/providers/internal/render"
+	"github.com/styxworks/hermes/providers/internal/secretparts"
 	"github.com/styxworks/hermes/transport"
 )
 
@@ -99,7 +100,8 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 			"Content-Type": "application/json",
 			"User-Agent":   render.DefaultUserAgent,
 		},
-		Body: body,
+		Body:    body,
+		Secrets: append(secretparts.LastSegment(webhookURL), webhookURL),
 	}); err != nil {
 		return fmt.Errorf("failed to send webhook: %w", err)
 	}

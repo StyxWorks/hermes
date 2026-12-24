@@ -106,13 +106,18 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 		return fmt.Errorf("failed to marshal telegram payload with chat_id: %w", err)
 	}
 
+	token := strings.TrimSpace(c.cfg.BotToken)
+	// The part after the bot's ID is secret on its own.
+	_, key, _ := strings.Cut(token, ":")
+
 	if _, err := c.wrapper.Send(ctx, transport.Request{
 		URL: dispatchURL,
 		Headers: map[string]string{
 			"Content-Type": "application/json",
 			"User-Agent":   render.DefaultUserAgent,
 		},
-		Body: body,
+		Body:    body,
+		Secrets: []string{token, key},
 	}); err != nil {
 		return fmt.Errorf("failed to send webhook: %w", err)
 	}

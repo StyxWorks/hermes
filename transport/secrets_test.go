@@ -1,6 +1,8 @@
 package transport
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -89,5 +91,18 @@ func TestSecretsLeaveTheRunCheckOnTheExcerpt(t *testing.T) {
 	want := statusOnly + ": " + strings.Repeat("x", 93) + hintToken[:7] + "..."
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// The error of building the request can quote the URL, so it is not passed on.
+func TestSendCreateRequestErrorIsFixed(t *testing.T) {
+	// A nil context is the one way left to make building the request fail.
+	var ctx context.Context
+	_, err := newTestWrapper(WithURLValidator(passthroughValidator)).Send(ctx, Request{URL: hintURL})
+	if err == nil || err.Error() != "create outbound request failed" {
+		t.Fatalf("got %v", err)
+	}
+	if errors.Unwrap(err) != nil {
+		t.Errorf("unexpected wrapped error %v", errors.Unwrap(err))
 	}
 }

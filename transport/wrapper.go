@@ -307,7 +307,8 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 
 		httpReq, reqErr := http.NewRequestWithContext(attemptCtx, method, safeRequestURL.String(), bytes.NewReader(req.Body))
 		if reqErr != nil {
-			return nil, fmt.Errorf("create outbound request: %w", reqErr)
+			// reqErr can quote the URL, so it is not wrapped.
+			return nil, errors.New("create outbound request failed")
 		}
 
 		httpReq.Host = hostHeader

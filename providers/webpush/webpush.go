@@ -21,6 +21,7 @@ import (
 
 	notify "github.com/styxworks/hermes"
 	render "github.com/styxworks/hermes/providers/internal/render"
+	"github.com/styxworks/hermes/providers/internal/secretparts"
 	"github.com/styxworks/hermes/transport"
 )
 
@@ -203,13 +204,13 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 		switch urgency {
 		case "very-low", "low", "normal", "high":
 		default:
-			return fmt.Errorf("webpush: invalid urgency %q", urgency)
+			return fmt.Errorf("webpush: invalid urgency")
 		}
 	}
 
 	topic := strings.TrimSpace(c.cfg.Topic)
 	if topic != "" && !topicPattern.MatchString(topic) {
-		return fmt.Errorf("webpush: invalid topic %q: must be 1-32 URL-safe base64 characters", topic)
+		return fmt.Errorf("webpush: invalid topic: must be 1-32 URL-safe base64 characters")
 	}
 
 	tmplStr := render.SelectTemplate(c.cfg.Template, c.cfg.CustomTemplate, render.MinimalTemplate, render.DetailedTemplate)
@@ -255,6 +256,8 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 		URL:     endpoint,
 		Headers: headers,
 		Body:    ciphertext,
+		// The private key and the auth secret are never sent.
+		Secrets: append(secretparts.URL(endpoint), endpoint, vapidPrivateKey, auth),
 	}); err != nil {
 		return fmt.Errorf("failed to send web push: %w", err)
 	}
