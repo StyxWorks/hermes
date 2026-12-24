@@ -334,6 +334,8 @@ const (
 	SkipNoRoomKey        SkipReason = "no room key"        // no one-time or fallback key
 	SkipKeysUnavailable  SkipReason = "keys unavailable"   // user omitted by the server, or has no device
 	SkipNotAllowed       SkipReason = "not allowed"        // member not in AllowedUsers
+	SkipDuplicateKey     SkipReason = "duplicate key"      // another device claims the same identity key
+	SkipTooManyDevices   SkipReason = "too many devices"   // new device beyond what is stored
 )
 
 func New(cfg Config) (*Encryptor, error)
@@ -405,6 +407,11 @@ live in the `Encryptor`, and are handed to the per-call `MemoryStore` by referen
 - The session cache belongs to one account: its identity key, user ID and device ID. When the
   loaded state's account differs (the `Store` contents were replaced), **all** sessions, delivered
   and unreachable sets are discarded before anything else is done with them.
+- Olm sessions remember the (user, device) they were made for, and end when another device
+  presents their identity key: mautrix finds them by that key alone, and nothing proves a device
+  holds it.
+- What is stored is bounded: 500 devices per user, 10000 devices and 5000 users in all. A new device
+  beyond that gets no key (`SkipTooManyDevices`); `ResetUser` frees a user's places.
 - Processes sharing one `Store` each have their own sessions.
 - A restored blob still rolls **pins** back (section 7), and the account's keys stay the same.
 
@@ -428,7 +435,9 @@ the persisted state.
   entry that does not hold exactly one key (mautrix would store all of them, in random order).
   It also drops any `master_keys`, `self_signing_keys` or `user_signing_keys` entry whose `usage`
   is not exactly the single usage of that field, because mautrix stores a key under the usages its
-  entry lists, not under the field it arrived in.
+  entry lists, not under the field it arrived in. Each device and cross-signing entry is also
+  decoded on its own, as mautrix will, and only a bad one is dropped (its device stays reported), so
+  that one member cannot block every send.
   Surviving entries are **kept as the raw JSON received**, never re-encoded from structs, so their
   signatures still verify. A user without a pin whose entry was dropped has no usable identity and
   is skipped. For a pinned user, a dropped `master_keys` entry leaves the pinned key in force
@@ -458,14 +467,18 @@ the persisted state.
 6. The published own master key must equal the pinned one, and our device must be signed by a
    self-signing key that it signed; else `ErrNotSetUp`. (Checked explicitly, or mautrix would
    trust a new master key on first use.)
-7. For every other device:
+7. For every other device (all devices that claim an identity key claimed more than once in the
+   answer are skipped, `SkipDuplicateKey`, and removed before sharing; a copied signing key fails
+   its own self-signature; the bot's own key counts as one claim, and a device whose keys changed
+   makes none, so that withdrawing a copy by republishing frees the key):
    - mautrix marked it `TrustStateDeviceKeyMismatch`: report `SkipDeviceKeyChanged` and remove it
      from the per-call store before sharing (mautrix would otherwise resolve it as trusted).
      `Device.Trust` is **never persisted**; the stored old keys keep the mismatch detectable.
    - else trust below `TrustStateCrossSignedTOFU` (`SendKeysMinTrust` set to the same): report
      `SkipUnverified` or `SkipIdentityChanged`.
    - else eligible. More than 1000 eligible devices is an error.
-8. Reuse the room's session only if it is not expired, the shared-history flag is unchanged, and the
+8. Reuse the room's session only if it is not expired, the room's rotation settings have not been
+   lowered since it was made, the shared-history flag is unchanged, and the
    eligible devices (user, device, identity key) equal the stored **delivered plus unreachable**
    sets, and, **only if the unreachable set is not empty**, the retry time has not passed. Otherwise drop it, share a new one, and record who
    **received** it (`OGSAlreadyShared`); the rest are unreachable, with a retry time one hour
@@ -482,7 +495,8 @@ can read the room; their trust rests on the master key from secret storage.
 `ErrConflict` from a save restarts the whole call, at most 3 times.
 
 Skips are collected during the call and passed to `OnSkipped` after the lock is released (also when
-the call ends in `ErrNoRecipients`), once, from the last attempt.
+the call ends in `ErrNoRecipients`), once, from the last attempt. Concurrent `Encrypt` calls call it
+concurrently.
 
 ### 6.5 `Setup` flow
 
@@ -530,6 +544,8 @@ recovery key re-pins and re-signs.
   work: that device already has keys.
 - Run `Setup` with the recovery key. The host need not keep the key afterwards.
 - After state loss: log in a new device, start with an empty `Store`, run `Setup`, update the token.
+- The same after any change of device or token: `Setup` returns `ErrDeviceMismatch` until the host
+  empties the `Store`, which drops every pin.
 
 For Charon, the checkbox maps to `encrypt`; ticking it asks for the recovery key and runs `Setup`.
 
@@ -586,9 +602,9 @@ names unchanged.
 
 | File | Change |
 |---|---|
-| `scripts/test-coverage.sh` | Loop over every directory holding a `go.mod` (skip hidden ones), with `GOWORK=off`, same per-package 85% rule; each writes its own `coverage.out`; any failure fails the script. A later `ci:` commit also fails it if `providers/matrix/e2ee` is not among them |
+| `scripts/test-coverage.sh` | Loop over every directory holding a `go.mod` (skip hidden ones), with `GOWORK=off`, same per-package 85% rule; each writes its own `coverage.out`; any failure fails the script. A later `ci:` commit also fails it, before any test, if `providers/matrix/e2ee` is not among them |
 | `ci.yml`, job `Build, Vet, Lint, Test` | For each nested module, with `GOWORK=off` (the pinned root, what consumers get): `CGO_ENABLED=0 go build`, `go vet`, `go vet -tags=integration`, `staticcheck`; tests and coverage come from the script. Then a temporary `go.work` for both modules and test again, so a root change that breaks the module fails. No path filter. Codecov gets both files; `cache-dependency-path` lists both `go.sum` |
-| `security-scan.yml`, job `govulncheck` | In the same job: scan and gate the module too; second SARIF with category `govulncheck-e2ee` |
+| `security-scan.yml`, job `govulncheck` | In the same job: scan and gate the module too; second SARIF with category `govulncheck-e2ee`. Unconditional from the `ci:` commit that requires the module, so a missing module fails |
 | `security-scan.yml` Semgrep, Grype, Trivy | No change expected: they scan the tree. **Not verified.** Confirm on the first run that mautrix appears in the Grype and Trivy catalogs |
 | `codeql.yml` | No change expected, but **CodeQL does not count as covering the module until a run shows it**: today's log says "Found 1 go.mod files"; it must say 2, with no extraction errors |
 | `lefthook.yml`, `scripts/pre-commit-hooks/staticcheck.sh` | Vet and staticcheck both modules |
@@ -745,7 +761,7 @@ its one-time keys into the fallback key), bring it online, and read them all.
 | 1 | `ci: cover nested Go modules` | section 8.1 CI, coverage loop, hooks; passes with one module | actionlint, shellcheck, script |
 | 2 | `chore: release and update the nested module separately` | release-please, Renovate, `.gitignore`, `scripts/deps/go/*.sh` | JSON valid, shellcheck |
 | 3 | `feat: add the Matrix encryption module state` | `go.mod`, `go.sum`, state codec, `Store`, field guard | build, vet, staticcheck, tests, 85% |
-| 4 | `ci: require the Matrix encryption module in coverage` | the "e2ee present" check in `test-coverage.sh` | script |
+| 4 | `ci: require the Matrix encryption module in coverage` | the "e2ee present" check in `test-coverage.sh`; drop the `hashFiles` condition in `security-scan.yml` | script, actionlint |
 | 5 | `feat: encrypt Matrix messages` | `Encrypt`, `ResetUser`, fake homeserver | as commit 3 |
 | 6 | `feat: set up and cross-sign the Matrix device` | `Setup`, `example_test.go`, integration test | as commit 3 |
 | 7 | `docs: document Matrix encryption` | module `README.md`, `docs/providers/matrix.md`, `README.md`, `SECURITY.md`, `ARCHITECTURE.md`, `CONTRIBUTING.md`, `CLAUDE.md` layout note; drop "planned"/"not shipped yet" there, in `docs/INTEGRATION.md` and in the `matrix.Encryptor` doc comment | docs site build |

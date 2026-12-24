@@ -33,6 +33,10 @@ type SetupRequest struct {
 // account's existing self-signing key. Call it before the first Encrypt.
 // Calling it again is safe, and writes nothing if nothing is missing.
 //
+// To change to a new device, empty the Store first, or Setup returns
+// ErrDeviceMismatch. That drops every pin: the identity each user shows next is
+// trusted.
+//
 // Use a device of its own, from a new login, that has no keys yet. The account
 // must already have cross-signing and secret storage: Setup creates neither,
 // and writes only the device's keys and one signature.

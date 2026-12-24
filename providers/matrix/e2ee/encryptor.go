@@ -33,7 +33,8 @@ var (
 	// message.
 	ErrNoRecipients = errors.New("e2ee: no other user would be able to read the message")
 	// ErrDeviceMismatch means that the state and the access token belong to
-	// different devices, or that the state was lost.
+	// different devices, or that the state was lost. After the device changes,
+	// Setup returns it until the host empties the Store, which drops every pin.
 	ErrDeviceMismatch = errors.New("e2ee: the state and the access token belong to different devices, or the state was lost")
 )
 
@@ -61,6 +62,8 @@ const (
 	SkipNoRoomKey        SkipReason = "no room key"        // no one-time or fallback key
 	SkipKeysUnavailable  SkipReason = "keys unavailable"   // user omitted by the server, or has no device
 	SkipNotAllowed       SkipReason = "not allowed"        // member not in AllowedUsers
+	SkipDuplicateKey     SkipReason = "duplicate key"      // another device claims the same identity key
+	SkipTooManyDevices   SkipReason = "too many devices"   // new device beyond what is stored
 )
 
 // Config configures an Encryptor.
@@ -75,7 +78,8 @@ type Config struct {
 	// OnSkipped is told about each recipient that was not given the key.
 	// Required, so that partial delivery is never silent. It is called after
 	// the Encryptor's lock is released and before Encrypt returns, so it may
-	// call ResetUser. It must not block.
+	// call ResetUser. It must not block. Concurrent calls of Encrypt call it
+	// concurrently, so it must be safe for concurrent use.
 	OnSkipped func(context.Context, Skipped)
 	// AllowedUsers, if not empty, limits the keys to these user IDs and the
 	// bot's own devices. Without it, every room member the homeserver lists

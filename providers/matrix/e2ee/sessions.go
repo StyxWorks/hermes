@@ -26,7 +26,22 @@ type devices map[crypto.UserDevice]id.Curve25519
 type sessionCache struct {
 	owner account
 	olm   map[id.SenderKey]crypto.OlmSessionList
+	// peers is the device that the Olm sessions of an identity key are for.
+	peers map[id.SenderKey]crypto.UserDevice
 	rooms map[id.RoomID]*roomSession
+}
+
+// assign gives the Olm sessions of each identity key to the eligible device that
+// publishes it, ending those made for another device: nothing proves that a
+// device holds the identity key it publishes, and mautrix finds sessions by that
+// key alone. It must be called before sessions are made or used.
+func (c *sessionCache) assign(eligible devices) {
+	for device, identity := range eligible {
+		if peer, ok := c.peers[identity]; ok && peer != device {
+			delete(c.olm, identity)
+		}
+		c.peers[identity] = device
+	}
 }
 
 // bind drops everything unless it belongs to owner. It must be called before
@@ -38,6 +53,7 @@ func (c *sessionCache) bind(owner account) {
 	*c = sessionCache{
 		owner: owner,
 		olm:   map[id.SenderKey]crypto.OlmSessionList{},
+		peers: map[id.SenderKey]crypto.UserDevice{},
 		rooms: map[id.RoomID]*roomSession{},
 	}
 }
@@ -52,9 +68,11 @@ type roomSession struct {
 }
 
 // usable reports whether the session may encrypt a message for exactly the
-// eligible devices.
-func (r *roomSession) usable(sharedHistory bool, eligible devices, now time.Time) bool {
-	if r.session.Expired() || r.sharedHistory != sharedHistory ||
+// eligible devices. limits is a session as the room's settings would make it
+// now: they may have been lowered since this one was made.
+func (r *roomSession) usable(limits *crypto.OutboundGroupSession, sharedHistory bool, eligible devices, now time.Time) bool {
+	if r.session.Expired() || r.session.MaxAge > limits.MaxAge || r.session.MaxMessages > limits.MaxMessages ||
+		r.sharedHistory != sharedHistory ||
 		len(eligible) != len(r.delivered)+len(r.unreachable) ||
 		(len(r.unreachable) > 0 && !now.Before(r.retryAt)) {
 		return false

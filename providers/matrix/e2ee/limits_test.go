@@ -18,7 +18,11 @@ func TestTooManyDevices(t *testing.T) {
 	e := newEnv(t)
 	alicePhone := e.member(t, alice, "ALICE")
 	padding := strings.Repeat("x", 2048)
+	// Spread over users, as only so many devices of one are stored.
+	peers := []*peer{alicePhone, e.member(t, bob, "BOB"), e.member(t, carol, "CAROL")}
 	for i := range maxDevices {
+		alicePhone := peers[i%len(peers)]
+		alice := alicePhone.client.UserID
 		device := id.DeviceID("EXTRA" + string(rune('A'+i/26/26)) + string(rune('A'+i/26%26)) + string(rune('A'+i%26)))
 		e.hs.devices[alice][device] = object{"unsigned": object{"device_display_name": padding}}
 		extra := &peer{hs: e.hs, keys: alicePhone.keys, client: deviceClient(alicePhone, device)}

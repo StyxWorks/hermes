@@ -76,10 +76,44 @@ func TestFilterKeysEmptyFields(t *testing.T) {
 }
 
 func TestFilterKeysRefusesOtherShapes(t *testing.T) {
-	for _, body := range []string{``, `[]`, `"x"`, `{"device_keys":[]}`, `{"master_keys":1}`, `{"device_keys":{"@alice:example.org":[]}}`} {
+	for _, body := range []string{``, `[]`, `"x"`, `{"device_keys":[]}`, `{"master_keys":1}`} {
 		if _, _, err := filterKeys([]byte(body), map[id.UserID]bool{alice: true}); err == nil {
 			t.Errorf("%q: no error", body)
 		}
+	}
+}
+
+// One bad entry is dropped, not the whole answer. A dropped device stays in the
+// list of devices, so that it is reported.
+func TestFilterKeysDropsBadEntries(t *testing.T) {
+	long := strings.Repeat("x", 300)
+	body := `{
+		"device_keys": {
+			"@alice:example.org": {
+				"GOOD": {"keys": {"curve25519:GOOD": "c", "ed25519:GOOD": "e"}},
+				"MISTYPED": {"algorithms": 5},
+				"TWICE": {"user_id": "a", "user_id": "b"},
+				"LONGKEY": {"keys": {"curve25519:LONGKEY": "` + long + `"}},
+				"` + long + `": {}
+			},
+			"@bob:example.org": [],
+			"@carol:example.org": "junk"
+		},
+		"master_keys": {"@alice:example.org": {"usage": ["master"], "keys": {"ed25519:m": "` + long + `"}}},
+		"self_signing_keys": {"@alice:example.org": {"usage": ["self_signing"], "keys": {"ed25519:s": "s"}, "signatures": 5}},
+		"user_signing_keys": {"@alice:example.org": {"usage": ["user_signing"], "user_id": 5}}
+	}`
+	filtered, answer, err := filterKeys([]byte(body), map[id.UserID]bool{alice: true, bob: true, "@carol:example.org": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"device_keys":{"@alice:example.org":{"GOOD":{"keys":{"curve25519:GOOD":"c","ed25519:GOOD":"e"}}}},` +
+		`"master_keys":{},"self_signing_keys":{},"user_signing_keys":{}}`
+	if string(filtered) != want {
+		t.Errorf("filtered = %s\nwant %s", filtered, want)
+	}
+	if len(answer.devices[alice]) != 5 || len(answer.devices) != 1 {
+		t.Errorf("devices = %d of alice, %d users", len(answer.devices[alice]), len(answer.devices))
 	}
 }
 

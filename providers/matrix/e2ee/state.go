@@ -2,11 +2,23 @@ package e2ee
 
 import (
 	"errors"
+	"maps"
 	"slices"
 
 	"maunium.net/go/mautrix/crypto"
 	"maunium.net/go/mautrix/crypto/olm"
 	"maunium.net/go/mautrix/id"
+)
+
+// The most that is stored, so that the state cannot grow without bound. A device
+// that cannot be stored cannot be checked for changed keys later, so it is given
+// no room key.
+const (
+	maxUserDevices   = 500
+	maxStoredDevices = 10000
+	maxStoredUsers   = 5000
+	maxIDBytes       = 255 // of a user or device ID
+	maxKeyBytes      = 64  // of a public key, 43 characters in Matrix
 )
 
 // state is what is persisted about one device. It holds no Olm or Megolm
@@ -100,8 +112,13 @@ func (c *codec) memoryStore(s *state) (*crypto.MemoryStore, error) {
 // their devices and, for other users, the first seen master key. It only adds. A
 // stored key or pin is never changed or removed, not even when the device is
 // gone from the answer, so that a later answer cannot replace it. The bot's own
-// pin is not written here.
-func (s *state) capture(memory *crypto.MemoryStore, users []id.UserID) {
+// pin is not written here. It returns the devices that the limits leave no room
+// for.
+func (s *state) capture(memory *crypto.MemoryStore, users []id.UserID) (excess []crypto.UserDevice) {
+	total := 0
+	for _, user := range s.Users {
+		total += len(user.Devices)
+	}
 	for _, userID := range users {
 		var pin id.Ed25519
 		if userID != s.UserID {
@@ -117,20 +134,33 @@ func (s *state) capture(memory *crypto.MemoryStore, users []id.UserID) {
 		}
 		user := s.Users[userID]
 		if user == nil {
+			if len(s.Users) >= maxStoredUsers || len(userID) > maxIDBytes {
+				for _, deviceID := range slices.Sorted(maps.Keys(devices)) {
+					excess = append(excess, crypto.UserDevice{UserID: userID, DeviceID: deviceID})
+				}
+				continue
+			}
 			user = &userState{}
 			s.Users[userID] = user
 		}
 		if user.MasterKey == "" {
 			user.MasterKey = pin
 		}
-		for deviceID, device := range devices {
+		// Sorted, so that the same devices are left out each time.
+		for _, deviceID := range slices.Sorted(maps.Keys(devices)) {
 			if _, known := user.Devices[deviceID]; known {
+				continue
+			}
+			if len(user.Devices) >= maxUserDevices || total >= maxStoredDevices {
+				excess = append(excess, crypto.UserDevice{UserID: userID, DeviceID: deviceID})
 				continue
 			}
 			if user.Devices == nil {
 				user.Devices = map[id.DeviceID]deviceState{}
 			}
-			user.Devices[deviceID] = deviceState{IdentityKey: device.IdentityKey, SigningKey: device.SigningKey}
+			user.Devices[deviceID] = deviceState{IdentityKey: devices[deviceID].IdentityKey, SigningKey: devices[deviceID].SigningKey}
+			total++
 		}
 	}
+	return excess
 }

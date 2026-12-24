@@ -3,10 +3,12 @@ package e2ee
 import (
 	"bytes"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
 
+	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/id"
 )
 
@@ -28,7 +30,8 @@ var keyUsage = map[string]string{
 // that were not asked for, cross-signing entries that list another usage than
 // that of their field, since mautrix stores a key by the usages listed, and
 // master or self-signing key entries without exactly one key, of which mautrix
-// would store each in random order.
+// would store each in random order. It also drops each device and cross-signing
+// entry that mautrix could not decode, which would lose the whole answer.
 //
 // While asked is set, every successful answer is filtered, whatever URL a
 // redirect led to.
@@ -67,6 +70,19 @@ func (f *keyFilter) CloseIdleConnections() {
 	}
 }
 
+// decodes returns entry as mautrix will read it, and whether it can.
+func decodes[T any](entry json.RawMessage) (T, bool) {
+	var value T
+	return value, jsonv2.Unmarshal(entry, &value) == nil
+}
+
+// usableDevice reports whether a device entry decodes and is of a sane size.
+func usableDevice(deviceID id.DeviceID, entry json.RawMessage) bool {
+	device, ok := decodes[mautrix.DeviceKeys](entry)
+	return ok && len(deviceID) <= maxIDBytes &&
+		len(device.Keys.GetCurve25519(deviceID)) <= maxKeyBytes && len(device.Keys.GetEd25519(deviceID)) <= maxKeyBytes
+}
+
 // filterKeys filters a keys/query answer. Surviving entries are kept as the raw
 // JSON received, never encoded from structs, so that their signatures still
 // verify. Names are matched exactly, as mautrix matches them.
@@ -95,19 +111,31 @@ func filterKeys(body []byte, asked map[id.UserID]bool) ([]byte, keyAnswer, error
 				delete(users, userID)
 				continue
 			}
-			if usage, ok := keyUsage[field]; ok && !onlyUsage(entry, usage) {
-				delete(users, userID)
-				continue
+			if usage, ok := keyUsage[field]; ok {
+				if _, ok := decodes[mautrix.CrossSigningKeys](entry); !ok || !onlyUsage(entry, usage) {
+					delete(users, userID)
+					continue
+				}
 			}
 			switch field {
 			case "device_keys":
 				var byID map[id.DeviceID]json.RawMessage
 				if json.Unmarshal(entry, &byID) != nil {
+					delete(users, userID)
+					continue
+				}
+				// A dropped device stays listed, so that it is reported.
+				for deviceID, device := range byID {
+					answer.devices[userID] = append(answer.devices[userID], deviceID)
+					if !usableDevice(deviceID, device) {
+						delete(byID, deviceID)
+					}
+				}
+				kept, err := json.Marshal(byID)
+				if err != nil {
 					return nil, answer, invalid
 				}
-				for deviceID := range byID {
-					answer.devices[userID] = append(answer.devices[userID], deviceID)
-				}
+				users[userID] = kept
 			case "master_keys", "self_signing_keys":
 				key, ok := onlyKey(entry)
 				if !ok {
@@ -145,7 +173,7 @@ func onlyKey(entry json.RawMessage) (id.Ed25519, bool) {
 	}
 	for _, raw := range keys {
 		var key id.Ed25519
-		if json.Unmarshal(raw, &key) == nil && key != "" {
+		if json.Unmarshal(raw, &key) == nil && key != "" && len(key) <= maxKeyBytes {
 			return key, true
 		}
 	}

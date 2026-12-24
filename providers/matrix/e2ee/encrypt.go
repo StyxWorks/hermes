@@ -106,7 +106,7 @@ func (e *Encryptor) attempt(ctx context.Context, req matrix.EncryptRequest) (jso
 	// says about it is checked, and not stored.
 	own := fetched[s.UserID][s.DeviceID]
 	delete(memory.Devices[s.UserID], s.DeviceID)
-	s.capture(memory, queried)
+	excess := s.capture(memory, queried)
 	if err := e.codec.save(ctx, e.store, doc); err != nil {
 		return nil, nil, err
 	}
@@ -114,11 +114,11 @@ func (e *Encryptor) attempt(ctx context.Context, req matrix.EncryptRequest) (jso
 		return nil, nil, err
 	}
 
-	eligible, shareWith := c.recipients(queried, filter.answer, fetched)
+	eligible, shareWith := c.recipients(queried, filter.answer, fetched, excess)
 	if len(eligible) > maxDevices {
 		return nil, nil, errors.New("e2ee: the room has more than 1000 devices")
 	}
-	content, err := e.encrypt(c, roomID, settings.history.SharedHistory(), eligible, shareWith, req.Content)
+	content, err := e.encrypt(c, roomID, settings, eligible, shareWith, req.Content)
 	slices.SortFunc(c.skipped, func(a, b Skipped) int {
 		return cmp.Or(cmp.Compare(a.UserID, b.UserID), cmp.Compare(a.DeviceID, b.DeviceID))
 	})
@@ -155,8 +155,25 @@ func crossSigned(ctx context.Context, memory *crypto.MemoryStore, answer keyAnsw
 
 // recipients sorts out which of the devices in the answer may be given the key,
 // reporting the others. It returns the eligible devices and the users to share
-// with. Only what the answer holds is used, never a stored device.
-func (c *call) recipients(queried []id.UserID, answer keyAnswer, fetched map[id.UserID]map[id.DeviceID]*id.Device) (devices, []id.UserID) {
+// with. Only what the answer holds is used, never a stored device. excess are
+// the devices that could not be stored.
+func (c *call) recipients(queried []id.UserID, answer keyAnswer, fetched map[id.UserID]map[id.DeviceID]*id.Device, excess []crypto.UserDevice) (devices, []id.UserID) {
+	unstored := map[crypto.UserDevice]bool{}
+	for _, device := range excess {
+		unstored[device] = true
+		delete(c.memory.Devices[device.UserID], device.DeviceID)
+	}
+	// Counted before any device is judged, this device included. A device
+	// whose keys changed is left out: its stored keys are not its claim.
+	claims := map[id.Curve25519]int{c.memory.Account.IdentityKey(): 1}
+	for _, userID := range queried {
+		for _, device := range fetched[userID] {
+			if device.Trust != id.TrustStateDeviceKeyMismatch {
+				claims[device.IdentityKey]++
+			}
+		}
+	}
+
 	eligible := devices{}
 	var shareWith []id.UserID
 	for _, userID := range queried {
@@ -171,17 +188,29 @@ func (c *call) recipients(queried []id.UserID, answer keyAnswer, fetched map[id.
 			if own && deviceID == c.state.DeviceID {
 				continue
 			}
+			if unstored[crypto.UserDevice{UserID: userID, DeviceID: deviceID}] {
+				c.skip(userID, deviceID, SkipTooManyDevices)
+				continue
+			}
 			device, valid := fetched[userID][deviceID]
-			if !valid { // mautrix refused its self-signature
+			if !valid { // bad entry, or mautrix refused its self-signature
 				c.skip(userID, deviceID, SkipUnverified)
 				continue
 			}
 			trust, err := c.mach.ResolveTrustContext(c.ctx, device)
 			master := c.memory.CrossSigningKeys[userID][id.XSUsageMaster]
+			// Devices that mautrix does not trust either stay, so that it
+			// tells them why they get no key. The others must go.
+			remove := trust >= id.TrustStateCrossSignedTOFU
 			switch {
 			// mautrix keeps the old keys, but its trust ignores this mark.
 			case device.Trust == id.TrustStateDeviceKeyMismatch:
 				c.skip(userID, deviceID, SkipDeviceKeyChanged)
+				remove = true
+			// One of the claims is false, and it cannot be told which.
+			case claims[device.IdentityKey] > 1:
+				c.skip(userID, deviceID, SkipDuplicateKey)
+				remove = true
 			case master.Key != master.First:
 				c.skip(userID, deviceID, SkipIdentityChanged)
 			case err != nil || trust < id.TrustStateCrossSignedTOFU:
@@ -190,9 +219,7 @@ func (c *call) recipients(queried []id.UserID, answer keyAnswer, fetched map[id.
 				eligible[crypto.UserDevice{UserID: userID, DeviceID: deviceID}] = device.IdentityKey
 				continue
 			}
-			// Devices that mautrix does not trust either stay, so that it
-			// tells them why they get no key. The others must go.
-			if device.Trust == id.TrustStateDeviceKeyMismatch || trust >= id.TrustStateCrossSignedTOFU {
+			if remove {
 				delete(c.memory.Devices[userID], deviceID)
 			}
 		}
@@ -205,7 +232,7 @@ func (c *call) recipients(queried []id.UserID, answer keyAnswer, fetched map[id.
 
 // encrypt encrypts content with the room's session, sharing a new one first if
 // the current one may not be used for the eligible devices.
-func (e *Encryptor) encrypt(c *call, roomID id.RoomID, sharedHistory bool, eligible devices, shareWith []id.UserID, content json.RawMessage) (json.RawMessage, error) {
+func (e *Encryptor) encrypt(c *call, roomID id.RoomID, settings *roomState, eligible devices, shareWith []id.UserID, content json.RawMessage) (json.RawMessage, error) {
 	current := e.cache.rooms[roomID]
 	delete(e.cache.rooms, roomID) // put back only on success
 	others := false
@@ -216,12 +243,17 @@ func (e *Encryptor) encrypt(c *call, roomID id.RoomID, sharedHistory bool, eligi
 		return nil, ErrNoRecipients
 	}
 
-	if current != nil && current.usable(sharedHistory, eligible, e.now()) {
+	sharedHistory := settings.history.SharedHistory()
+	limits, err := crypto.NewOutboundGroupSession(roomID, &settings.encryption, nil)
+	if err != nil {
+		return nil, errors.New("e2ee: no room session could be made")
+	}
+	if current != nil && current.usable(limits, sharedHistory, eligible, e.now()) {
 		if err := c.memory.AddOutboundGroupSession(c.ctx, current.session); err != nil {
 			return nil, errors.New("e2ee: the room session could not be used")
 		}
 	} else {
-		var err error
+		e.cache.assign(eligible)
 		if current, err = c.share(roomID, eligible, shareWith); err != nil {
 			return nil, err
 		}
