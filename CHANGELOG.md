@@ -7,6 +7,15 @@ via [GoReleaser](https://goreleaser.com/) on every tagged release.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.8.0](https://github.com/StyxWorks/hermes/compare/v0.7.2...v0.8.0) (2026-12-24)
+
+
+### Features
+
+* add Matrix provider ([e5d8c46](https://github.com/StyxWorks/hermes/commit/e5d8c46c1e84e5e577311a273301b4d6fa1e615a)), refs [#15](https://github.com/StyxWorks/hermes/issues/15)
+* add Matrix provider and PUT requests in the transport ([#200](https://github.com/StyxWorks/hermes/issues/200)) ([3b1cf9c](https://github.com/StyxWorks/hermes/commit/3b1cf9c08e34490603a463541f4ea299e5de9e8d))
+* allow PUT requests in transport.Wrapper ([e260d30](https://github.com/StyxWorks/hermes/commit/e260d3032eaae52875f9c4162aa1cd83b0d107f2)), refs [#15](https://github.com/StyxWorks/hermes/issues/15)
+
 ## [0.7.2](https://github.com/StyxWorks/hermes/compare/v0.7.1...v0.7.2) (2026-12-23)
 
 
