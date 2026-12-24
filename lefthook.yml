@@ -67,7 +67,11 @@ pre-commit:
     # --- Go (matches CLAUDE.md's "go vet + staticcheck must be clean" rule) ---
     go-vet:
       glob: "*.go"
-      run: go vet ./...
+      run: |
+        modules="$(bash scripts/list-go-modules.sh)" || exit 1
+        for module in $modules; do
+          (cd "$module" && GOWORK=off go vet ./...) || exit 1
+        done
 
     staticcheck:
       glob: "*.go"
@@ -87,4 +91,4 @@ testing:
 
     go-test-integration:
       glob: "*.go"
-      run: go test -tags=integration ./...
+      run: GOWORK=off go test -tags=integration ./...

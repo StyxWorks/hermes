@@ -78,7 +78,9 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache-dependency-path: go.sum
+          cache-dependency-path: |
+            go.sum
+            providers/matrix/e2ee/go.sum
 
       - name: Install govulncheck
         run: go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
@@ -104,6 +106,36 @@ jobs:
         if: always() && steps.scan.outputs.sarif == 'true'
         # Text mode exits non-zero when the code calls a vulnerable symbol.
         run: govulncheck ./...
+
+      # The nested Matrix encryption module: `./...` above does not reach it.
+      # GOWORK=off scans it against the versions its go.mod selects.
+      - name: Scan e2ee module (SARIF)
+        id: scan-e2ee
+        if: always() && hashFiles('providers/matrix/e2ee/go.mod') != ''
+        env:
+          GOWORK: 'off'
+        run: |
+          set -euo pipefail
+          govulncheck -C providers/matrix/e2ee -format sarif ./... > "$RUNNER_TEMP/govulncheck-e2ee.raw.sarif"
+          # govulncheck reports paths relative to the module; code scanning
+          # reads them as relative to the repository root.
+          jq '(.. | objects | select(.uriBaseId? == "%SRCROOT%") | .uri) |= "providers/matrix/e2ee/" + .' \
+            "$RUNNER_TEMP/govulncheck-e2ee.raw.sarif" > "$RUNNER_TEMP/govulncheck-e2ee.sarif"
+          jq -e '.runs | length > 0' "$RUNNER_TEMP/govulncheck-e2ee.sarif" > /dev/null
+          echo "sarif=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload e2ee SARIF
+        if: always() && steps.scan-e2ee.outputs.sarif == 'true'
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: ${{ runner.temp }}/govulncheck-e2ee.sarif
+          category: govulncheck-e2ee
+
+      - name: Gate e2ee module (called vulnerabilities)
+        if: always() && steps.scan-e2ee.outputs.sarif == 'true'
+        env:
+          GOWORK: 'off'
+        run: govulncheck -C providers/matrix/e2ee ./...
 
   semgrep:
     name: Semgrep
