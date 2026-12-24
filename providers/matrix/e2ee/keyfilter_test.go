@@ -1,0 +1,169 @@
+package e2ee
+
+import (
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"maunium.net/go/mautrix/id"
+)
+
+func TestFilterKeys(t *testing.T) {
+	// The signature of a surviving entry covers bytes that a struct would drop.
+	body := `{
+		"device_keys": {"@alice:example.org": {"A": {"unknown": [1.50, "x"]}}, "@evil:example.org": {"E": {}}},
+		"master_keys": {
+			"@alice:example.org": {"usage": ["master"], "keys": {"ed25519:m": "m"}, "unknown": true},
+			"@bob:example.org": {"usage": ["master"], "keys": {"ed25519:m": "m", "ed25519:n": "n"}},
+			"@carol:example.org": {"usage": ["master"], "Keys": {"ed25519:m": "m"}, "keys": {"ed25519:m": "m", "ed25519:n": "n"}},
+			"@dave:example.org": {"usage": ["self_signing"], "keys": {"ed25519:m": "m"}},
+			"@erin:example.org": {"usage": ["master", "self_signing"], "keys": {"ed25519:m": "m"}},
+			"@frank:example.org": {"keys": {"ed25519:m": "m"}},
+			"@grace:example.org": {"Usage": ["master"], "keys": {"ed25519:m": "m"}},
+			"@heidi:example.org": {"usage": "master", "keys": {"ed25519:m": "m"}},
+			"@evil:example.org": {"usage": ["master"], "keys": {"ed25519:m": "m"}}
+		},
+		"self_signing_keys": {
+			"@alice:example.org": {"usage": ["self_signing"], "keys": {"ed25519:s": "s"}},
+			"@bob:example.org": {"usage": ["self_signing"], "keys": {"ed25519:s": 5}},
+			"@carol:example.org": "junk",
+			"@dave:example.org": {"usage": ["self_signing"], "keys": {}},
+			"@erin:example.org": {"usage": ["master"], "keys": {"ed25519:s": "s"}}
+		},
+		"user_signing_keys": {
+			"@alice:example.org": {"usage": ["user_signing"], "keys": {"ed25519:u": "u"}},
+			"@bob:example.org": {"usage": ["master"], "keys": {"ed25519:u": "u"}},
+			"@carol:example.org": {"usage": [], "keys": {"ed25519:u": "u"}}
+		},
+		"Master_Keys": {"@evil:example.org": {}},
+		"failures": {"evil.example.org": {}}
+	}`
+	asked := map[id.UserID]bool{}
+	for _, name := range []string{"alice", "bob", "carol", "dave", "erin", "frank", "grace", "heidi"} {
+		asked[id.UserID("@"+name+":example.org")] = true
+	}
+
+	filtered, answer, err := filterKeys([]byte(body), asked)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := `{"device_keys":{"@alice:example.org":{"A":{"unknown":[1.50,"x"]}}},` +
+		`"master_keys":{"@alice:example.org":{"usage":["master"],"keys":{"ed25519:m":"m"},"unknown":true}},` +
+		`"self_signing_keys":{"@alice:example.org":{"usage":["self_signing"],"keys":{"ed25519:s":"s"}}},` +
+		`"user_signing_keys":{"@alice:example.org":{"usage":["user_signing"],"keys":{"ed25519:u":"u"}}}}`
+	if string(filtered) != want {
+		t.Errorf("filtered = %s\nwant %s", filtered, want)
+	}
+	if !slices.Equal(answer.devices[alice], []id.DeviceID{"A"}) ||
+		answer.master[alice] != "m" || len(answer.master) != 1 ||
+		answer.selfSigning[alice] != "s" || len(answer.selfSigning) != 1 {
+		t.Errorf("answer = %+v", answer)
+	}
+}
+
+// A field that is null or absent holds no users.
+func TestFilterKeysEmptyFields(t *testing.T) {
+	filtered, _, err := filterKeys([]byte(`{"user_signing_keys":null}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"device_keys":{},"master_keys":{},"self_signing_keys":{},"user_signing_keys":{}}`; string(filtered) != want {
+		t.Errorf("filtered = %s, want %s", filtered, want)
+	}
+}
+
+func TestFilterKeysRefusesOtherShapes(t *testing.T) {
+	for _, body := range []string{``, `[]`, `"x"`, `{"device_keys":[]}`, `{"master_keys":1}`, `{"device_keys":{"@alice:example.org":[]}}`} {
+		if _, _, err := filterKeys([]byte(body), map[id.UserID]bool{alice: true}); err == nil {
+			t.Errorf("%q: no error", body)
+		}
+	}
+}
+
+// A redirect must not get an answer past the filter.
+func TestRedirectedQueryIsFiltered(t *testing.T) {
+	e := newEnv(t)
+	alicePhone := e.member(t, alice, "ALICE")
+	e.hs.editQuery = func(answer map[string]object) {
+		answer["master_keys"][string(alice)] = secondKey(roundTrip(t, answer["master_keys"][string(alice)]))
+	}
+	e.hs.override = func(w http.ResponseWriter, r *http.Request) bool {
+		switch {
+		case r.URL.Path == "/_matrix/client/v3/keys/query":
+			http.Redirect(w, r, "/moved", http.StatusTemporaryRedirect)
+		case r.URL.Path == "/moved":
+			r.URL.Path = "/_matrix/client/v3/keys/query"
+			e.hs.keysQuery(w, r)
+		default:
+			return false
+		}
+		return true
+	}
+
+	if err := e.trySend(t); err == nil {
+		t.Fatal("a user with two master keys was trusted")
+	}
+	if e.received(alicePhone) != 0 {
+		t.Error("the key was sent")
+	}
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type closeCounter struct {
+	roundTripperFunc
+	closed int
+}
+
+func (c *closeCounter) CloseIdleConnections() { c.closed++ }
+
+func TestKeyFilterTransport(t *testing.T) {
+	answer := `{"device_keys":{"@evil:example.org":{}}}`
+	next := &closeCounter{roundTripperFunc: func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(answer))}, nil
+	}}
+	filter := &keyFilter{next: next}
+	client := &http.Client{Transport: filter}
+	get := func() string {
+		t.Helper()
+		resp, err := client.Get("http://example.org/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+
+	if got := get(); got != answer {
+		t.Errorf("without a query in flight the answer was changed to %s", got)
+	}
+	filter.asked = map[id.UserID]bool{alice: true}
+	if got := get(); strings.Contains(got, "evil") {
+		t.Errorf("answer = %s", got)
+	}
+	client.CloseIdleConnections()
+	if next.closed != 1 {
+		t.Error("CloseIdleConnections was not forwarded")
+	}
+
+	filter.next = roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(failingReader{})}, nil
+	})
+	if _, err := client.Get("http://example.org/"); err == nil {
+		t.Error("no error for a body that cannot be read")
+	}
+	client.CloseIdleConnections() // a transport without it
+}
+
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }

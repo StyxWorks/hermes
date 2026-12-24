@@ -18,6 +18,8 @@ type fakeStore struct {
 	saves    int
 	loadErr  error
 	saveErr  error
+	// conflicts is how many saves find that another writer was first.
+	conflicts int
 }
 
 var _ Store = (*fakeStore)(nil)
@@ -33,6 +35,11 @@ func (s *fakeStore) Save(_ context.Context, blob []byte, revision uint64) error 
 	defer s.mu.Unlock()
 	if s.saveErr != nil {
 		return s.saveErr
+	}
+	if s.conflicts > 0 {
+		s.conflicts--
+		s.revision++
+		return ErrConflict
 	}
 	if revision != s.revision {
 		return ErrConflict

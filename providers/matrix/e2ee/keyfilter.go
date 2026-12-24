@@ -1,0 +1,153 @@
+package e2ee
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+
+	"maunium.net/go/mautrix/id"
+)
+
+// keyAnswer is what a filtered keys/query answer holds.
+type keyAnswer struct {
+	devices     map[id.UserID][]id.DeviceID
+	master      map[id.UserID]id.Ed25519
+	selfSigning map[id.UserID]id.Ed25519
+}
+
+// keyUsage is the one usage an entry of each cross-signing field may list.
+var keyUsage = map[string]string{
+	"master_keys":       "master",
+	"self_signing_keys": "self_signing",
+	"user_signing_keys": "user_signing",
+}
+
+// keyFilter removes from a keys/query answer what mautrix must not see: users
+// that were not asked for, cross-signing entries that list another usage than
+// that of their field, since mautrix stores a key by the usages listed, and
+// master or self-signing key entries without exactly one key, of which mautrix
+// would store each in random order.
+//
+// While asked is set, every successful answer is filtered, whatever URL a
+// redirect led to.
+type keyFilter struct {
+	next   http.RoundTripper
+	asked  map[id.UserID]bool
+	answer keyAnswer
+}
+
+// RoundTrip implements http.RoundTripper.
+func (f *keyFilter) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := f.next.RoundTrip(req)
+	if err != nil || f.asked == nil || resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return resp, err
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		return nil, errors.New("read the keys/query answer failed")
+	}
+	filtered, answer, err := filterKeys(body, f.asked)
+	if err != nil {
+		return nil, err
+	}
+	f.answer = answer
+	resp.Body = io.NopCloser(bytes.NewReader(filtered))
+	resp.ContentLength = int64(len(filtered))
+	resp.Header.Del("Content-Length")
+	return resp, nil
+}
+
+// CloseIdleConnections forwards to the wrapped transport.
+func (f *keyFilter) CloseIdleConnections() {
+	if next, ok := f.next.(interface{ CloseIdleConnections() }); ok {
+		next.CloseIdleConnections()
+	}
+}
+
+// filterKeys filters a keys/query answer. Surviving entries are kept as the raw
+// JSON received, never encoded from structs, so that their signatures still
+// verify. Names are matched exactly, as mautrix matches them.
+func filterKeys(body []byte, asked map[id.UserID]bool) ([]byte, keyAnswer, error) {
+	invalid := errors.New("invalid keys/query answer")
+	answer := keyAnswer{
+		devices:     map[id.UserID][]id.DeviceID{},
+		master:      map[id.UserID]id.Ed25519{},
+		selfSigning: map[id.UserID]id.Ed25519{},
+	}
+	var received map[string]json.RawMessage
+	if json.Unmarshal(body, &received) != nil {
+		return nil, answer, invalid
+	}
+	filtered := map[string]map[id.UserID]json.RawMessage{}
+	for _, field := range []string{"device_keys", "master_keys", "self_signing_keys", "user_signing_keys"} {
+		users := map[id.UserID]json.RawMessage{}
+		if raw, ok := received[field]; ok && json.Unmarshal(raw, &users) != nil {
+			return nil, answer, invalid
+		}
+		if users == nil { // the field was null
+			users = map[id.UserID]json.RawMessage{}
+		}
+		for userID, entry := range users {
+			if !asked[userID] {
+				delete(users, userID)
+				continue
+			}
+			if usage, ok := keyUsage[field]; ok && !onlyUsage(entry, usage) {
+				delete(users, userID)
+				continue
+			}
+			switch field {
+			case "device_keys":
+				var byID map[id.DeviceID]json.RawMessage
+				if json.Unmarshal(entry, &byID) != nil {
+					return nil, answer, invalid
+				}
+				for deviceID := range byID {
+					answer.devices[userID] = append(answer.devices[userID], deviceID)
+				}
+			case "master_keys", "self_signing_keys":
+				key, ok := onlyKey(entry)
+				if !ok {
+					delete(users, userID)
+				} else if field == "master_keys" {
+					answer.master[userID] = key
+				} else {
+					answer.selfSigning[userID] = key
+				}
+			}
+		}
+		filtered[field] = users
+	}
+	out, err := json.Marshal(filtered)
+	if err != nil {
+		return nil, answer, invalid
+	}
+	return out, answer, nil
+}
+
+// onlyUsage reports whether a cross-signing key entry lists usage and no other.
+func onlyUsage(entry json.RawMessage, usage string) bool {
+	var fields map[string]json.RawMessage
+	var listed []string
+	return json.Unmarshal(entry, &fields) == nil && json.Unmarshal(fields["usage"], &listed) == nil &&
+		len(listed) == 1 && listed[0] == usage
+}
+
+// onlyKey returns the key of a cross-signing key entry that holds exactly one.
+func onlyKey(entry json.RawMessage) (id.Ed25519, bool) {
+	// Maps, not structs, which would also match "Keys".
+	var fields, keys map[string]json.RawMessage
+	if json.Unmarshal(entry, &fields) != nil || json.Unmarshal(fields["keys"], &keys) != nil || len(keys) != 1 {
+		return "", false
+	}
+	for _, raw := range keys {
+		var key id.Ed25519
+		if json.Unmarshal(raw, &key) == nil && key != "" {
+			return key, true
+		}
+	}
+	return "", false
+}
