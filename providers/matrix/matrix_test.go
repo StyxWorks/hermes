@@ -85,7 +85,7 @@ func newTestWrapper(rt http.RoundTripper) *transport.Wrapper {
 }
 
 func validCfg() Config {
-	return Config{HomeserverURL: testHomeserver, RoomID: testRoomID, AccessToken: testToken}
+	return Config{BaseURL: testHomeserver, RoomID: testRoomID, AccessToken: testToken}
 }
 
 func customCfg(tmpl string) Config {
@@ -135,15 +135,15 @@ func htmlEvent(body, formatted string) map[string]any {
 
 func TestSendRejectsInvalidConfig(t *testing.T) {
 	const (
-		noHomeserver = "matrix homeserver URL is not configured"
+		noHomeserver = "matrix base URL is not configured"
 		noRoom       = "matrix room ID is not configured"
 		noToken      = "matrix access token is not configured"
 		badRoom      = `matrix room ID must start with "!" and be at most 255 bytes; room aliases are not supported`
 		badMsgType   = `matrix message type must be "m.text" or "m.notice"`
-		badURL       = "matrix homeserver URL is invalid"
-		extraURL     = "matrix homeserver URL must not contain userinfo, a query or a fragment"
+		badURL       = "matrix base URL is invalid"
+		extraURL     = "matrix base URL must not contain userinfo, a query or a fragment"
 	)
-	homeserver := func(v string) func(*Config) { return func(c *Config) { c.HomeserverURL = v } }
+	homeserver := func(v string) func(*Config) { return func(c *Config) { c.BaseURL = v } }
 	room := func(v string) func(*Config) { return func(c *Config) { c.RoomID = v } }
 	msgType := func(v string) func(*Config) { return func(c *Config) { c.MsgType = v } }
 
@@ -175,8 +175,8 @@ func TestSendRejectsInvalidConfig(t *testing.T) {
 		{"bare question mark", homeserver(testHomeserver + "?"), extraURL},
 		{"fragment", homeserver(testHomeserver + "#zzsecret"), extraURL},
 		{"bare hash", homeserver(testHomeserver + "#"), extraURL},
-		{"room before type and URL", func(c *Config) { c.RoomID, c.MsgType, c.HomeserverURL = "x", "x", "x" }, badRoom},
-		{"type before URL", func(c *Config) { c.MsgType, c.HomeserverURL = "x", "x" }, badMsgType},
+		{"room before type and URL", func(c *Config) { c.RoomID, c.MsgType, c.BaseURL = "x", "x", "x" }, badRoom},
+		{"type before URL", func(c *Config) { c.MsgType, c.BaseURL = "x", "x" }, badMsgType},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -211,10 +211,10 @@ func TestSendAcceptsRoomIDs(t *testing.T) {
 
 func TestSendTrimsConfig(t *testing.T) {
 	cfg := Config{
-		HomeserverURL: " " + testHomeserver + "\n",
-		RoomID:        "\t" + testRoomID + " ",
-		AccessToken:   " " + testToken + "\n",
-		MsgType:       " m.notice ",
+		BaseURL:     " " + testHomeserver + "\n",
+		RoomID:      "\t" + testRoomID + " ",
+		AccessToken: " " + testToken + "\n",
+		MsgType:     " m.notice ",
 	}
 	rt, err := send(t, cfg, notify.Message{Body: "x"})
 	if err != nil {
@@ -279,7 +279,7 @@ func TestSendBuildsEscapedPath(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := validCfg()
-			cfg.HomeserverURL, cfg.RoomID = tt.homeserver, tt.roomID
+			cfg.BaseURL, cfg.RoomID = tt.homeserver, tt.roomID
 			rt, err := send(t, cfg, notify.Message{Body: "x"})
 			if err != nil {
 				t.Fatalf("Send: %v", err)
@@ -566,7 +566,7 @@ func TestSendEndToEnd(t *testing.T) {
 	defer server.Close()
 
 	cfg := validCfg()
-	cfg.HomeserverURL = server.URL
+	cfg.BaseURL = server.URL
 
 	err := New(cfg, transport.NewWrapper()).Send(context.Background(), notify.Message{Body: "x"})
 	if err == nil || calls.Load() != 0 {

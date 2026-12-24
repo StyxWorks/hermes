@@ -28,11 +28,11 @@ const (
 
 // Config configures a Matrix Sender.
 type Config struct {
-	// HomeserverURL is the base URL of the homeserver's Client-Server API,
+	// BaseURL is the base URL of the homeserver's Client-Server API,
 	// e.g. https://matrix.example.org, optionally with a sub-path. It is not
 	// the server name: no .well-known discovery is done. Userinfo, a query
 	// and a fragment are rejected. Required.
-	HomeserverURL string
+	BaseURL string
 
 	// RoomID is the room to send to, e.g. "!abc123:example.org" or, in newer
 	// room versions, "!abc123". Room aliases ("#name:server") are not
@@ -112,9 +112,9 @@ type content struct {
 // Retries within one call reuse its transaction ID and body, so the homeserver
 // does not post it twice. A second call to Send uses a new one.
 func (c *Client) Send(ctx context.Context, msg notify.Message) error {
-	homeserver := strings.TrimSpace(c.cfg.HomeserverURL)
-	if homeserver == "" {
-		return fmt.Errorf("matrix homeserver URL is not configured")
+	baseURL := strings.TrimSpace(c.cfg.BaseURL)
+	if baseURL == "" {
+		return fmt.Errorf("matrix base URL is not configured")
 	}
 	roomID := strings.TrimSpace(c.cfg.RoomID)
 	if roomID == "" {
@@ -135,7 +135,7 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 	default:
 		return fmt.Errorf(`matrix message type must be "m.text" or "m.notice"`)
 	}
-	base, err := resolveBaseURL(homeserver)
+	base, err := resolveBaseURL(baseURL)
 	if err != nil {
 		return err
 	}
@@ -195,16 +195,16 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 	return nil
 }
 
-// resolveBaseURL checks the homeserver URL and returns it with its path
+// resolveBaseURL checks the base URL and returns it with its path
 // escaped and without a trailing slash. The scheme is left to the Wrapper's
 // URLValidator. No error quotes raw.
 func resolveBaseURL(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
-		return "", fmt.Errorf("matrix homeserver URL is invalid")
+		return "", fmt.Errorf("matrix base URL is invalid")
 	}
 	if u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(raw, "#") {
-		return "", fmt.Errorf("matrix homeserver URL must not contain userinfo, a query or a fragment")
+		return "", fmt.Errorf("matrix base URL must not contain userinfo, a query or a fragment")
 	}
 	origin := url.URL{Scheme: u.Scheme, Host: u.Host}
 	return origin.String() + strings.TrimRight(u.EscapedPath(), "/"), nil

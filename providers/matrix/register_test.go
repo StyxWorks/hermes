@@ -13,7 +13,7 @@ func TestRegister_NewReturnsWorkingSender(t *testing.T) {
 
 	sender, err := notify.New("matrix", map[string]any{
 		"transport":       w,
-		"homeserver_url":  testHomeserver,
+		"base_url":        testHomeserver,
 		"room_id":         testRoomID,
 		"access_token":    testToken,
 		"msg_type":        "m.notice",
@@ -29,7 +29,7 @@ func TestRegister_NewReturnsWorkingSender(t *testing.T) {
 		t.Fatalf("expected *matrix.Client, got %T", sender)
 	}
 	want := Config{
-		HomeserverURL:  testHomeserver,
+		BaseURL:        testHomeserver,
 		RoomID:         testRoomID,
 		AccessToken:    testToken,
 		MsgType:        "m.notice",
@@ -54,6 +54,26 @@ func TestRegister_BadTransportReturnsErrorNotPanic(t *testing.T) {
 		sender, err := notify.New("matrix", cfg)
 		if err == nil || err.Error() != want {
 			t.Errorf("%s: want %q, got %v", name, want, err)
+		}
+		if sender != nil {
+			t.Errorf("%s: expected a nil Sender", name)
+		}
+	}
+}
+
+func TestRegister_OldHomeserverURLKeyReturnsError(t *testing.T) {
+	const want = `matrix: config["homeserver_url"] was renamed to config["base_url"]`
+	for name, config := range map[string]map[string]any{
+		"alone":         {"homeserver_url": testHomeserver},
+		"with base_url": {"homeserver_url": testHomeserver, "base_url": testHomeserver},
+		"empty":         {"homeserver_url": "", "base_url": testHomeserver},
+		"nil":           {"homeserver_url": nil},
+		"not a string":  {"homeserver_url": 1},
+	} {
+		config["transport"] = transport.NewWrapper()
+		sender, err := notify.New("matrix", config)
+		if err == nil || err.Error() != want {
+			t.Errorf("%s: got %v, want %q", name, err, want)
 		}
 		if sender != nil {
 			t.Errorf("%s: expected a nil Sender", name)
