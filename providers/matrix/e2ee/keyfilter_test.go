@@ -157,6 +157,60 @@ func TestFilterClaim(t *testing.T) {
 	}
 }
 
+// padded returns a device or cross-signing entry of exactly n bytes.
+func padded(fields string, n int) string {
+	entry := `{` + fields + `"unsigned":{"x":""}}`
+	return strings.Replace(entry, `""}}`, `"`+strings.Repeat("a", n-len(entry))+`"}}`, 1)
+}
+
+// nested returns an entry that nests arrays levels deep.
+func nested(fields string, levels int) string {
+	return `{` + fields + `"unsigned":{"x":` + strings.Repeat("[", levels) + strings.Repeat("]", levels) + `}}`
+}
+
+// An entry can be small enough for each parser alone and still make the answer
+// that holds it too deep or too big, so it is dropped before that.
+func TestOversizedEntries(t *testing.T) {
+	const master = `"usage":["master"],"keys":{"ed25519:m":"m"},`
+	// Brackets and quotes in a string nest nothing.
+	quoted := `{"unsigned":{"x":"\"` + strings.Repeat("[{", 5000) + `\\"}}`
+	for name, entry := range map[string]func(fields string) (string, bool){
+		"largest allowed":         func(f string) (string, bool) { return padded(f, maxEntryBytes), true },
+		"one byte too many":       func(f string) (string, bool) { return padded(f, maxEntryBytes+1), false },
+		"too deep for the answer": func(f string) (string, bool) { return nested(f, 9996), false },
+		"too deep on its own":     func(f string) (string, bool) { return nested(f, 30000), false },
+	} {
+		t.Run(name, func(t *testing.T) {
+			device, kept := entry("")
+			masterKey, _ := entry(master)
+			body := `{"device_keys":{"@alice:example.org":{"D":` + device + `,"Q":` + quoted + `}},` +
+				`"master_keys":{"@alice:example.org":` + masterKey + `}}`
+			filtered, answer, err := filterKeys([]byte(body), map[id.UserID]bool{alice: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(answer.devices[alice]) != 2 || strings.Contains(string(filtered), `"D":`) != kept ||
+				strings.Contains(string(filtered), `"ed25519:m"`) != kept {
+				t.Errorf("devices = %v, D or the master key kept = %v: %.200s", answer.devices[alice], !kept, filtered)
+			}
+			if !strings.Contains(string(filtered), `[{[{`) {
+				t.Error("a string was changed")
+			}
+
+			claim := `{"one_time_keys":{"@alice:example.org":{"D":{"signed_curve25519:A":` + device + `},"E":{}}}}`
+			filtered, err = filterClaim([]byte(claim))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The claimed entry is the key map around the key.
+			keptClaim := len(`{"signed_curve25519:A":}`)+len(device) <= maxEntryBytes
+			if strings.Contains(string(filtered), `"D":`) != keptClaim || !strings.Contains(string(filtered), `"E":{}`) {
+				t.Errorf("claim: D kept = %v: %.200s", !keptClaim, filtered)
+			}
+		})
+	}
+}
+
 // A redirect must not get an answer past the filter.
 func TestRedirectedQueryIsFiltered(t *testing.T) {
 	e := newEnv(t)

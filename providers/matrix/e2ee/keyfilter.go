@@ -12,6 +12,48 @@ import (
 	"maunium.net/go/mautrix/id"
 )
 
+const (
+	// maxEntryBytes is the largest entry of one device or cross-signing key
+	// that is kept.
+	maxEntryBytes = 16 << 10
+	// maxNesting is how deep an answer may nest: deeper JSON makes the parser
+	// refuse all of it. An entry that reaches this depth is over maxEntryBytes.
+	maxNesting = 9000
+)
+
+// blunt overwrites, in body, each array or object nested deeper than maxNesting
+// with a string of the same length, so that the answer can be parsed and the
+// entry that holds it dropped for its size.
+func blunt(body []byte) {
+	depth, start, inString := 0, 0, false
+	for i := 0; i < len(body); i++ {
+		switch c := body[i]; {
+		case inString:
+			switch c {
+			case '\\':
+				i++
+			case '"':
+				inString = false
+			}
+		case c == '"':
+			inString = true
+		case c == '[' || c == '{':
+			depth++
+			if depth == maxNesting+1 {
+				start = i
+			}
+		case c == ']' || c == '}':
+			if depth == maxNesting+1 {
+				for j := start + 1; j < i; j++ {
+					body[j] = 'x'
+				}
+				body[start], body[i] = '"', '"'
+			}
+			depth--
+		}
+	}
+}
+
 // keyAnswer is what a filtered keys/query answer holds.
 type keyAnswer struct {
 	devices     map[id.UserID][]id.DeviceID
@@ -31,8 +73,9 @@ var keyUsage = map[string]string{
 // that of their field, since mautrix stores a key by the usages listed, and
 // master or self-signing key entries without exactly one key, of which mautrix
 // would store each in random order. It also drops each device and cross-signing
-// entry that mautrix could not decode, which would lose the whole answer. A
-// keys/claim answer loses its undecodable one-time keys for the same reason.
+// entry that mautrix could not decode, or that is over maxEntryBytes, either of
+// which could lose the whole answer. A keys/claim answer loses such one-time
+// keys for the same reason.
 //
 // While asked or claiming is set, every successful answer is filtered, whatever
 // URL a redirect led to.
@@ -84,17 +127,21 @@ func decodes[T any](entry json.RawMessage) (T, bool) {
 
 // usableDevice reports whether a device entry decodes and is of a sane size.
 func usableDevice(deviceID id.DeviceID, entry json.RawMessage) bool {
+	if len(entry) > maxEntryBytes {
+		return false
+	}
 	device, ok := decodes[mautrix.DeviceKeys](entry)
 	return ok && len(deviceID) <= maxIDBytes &&
 		len(device.Keys.GetCurve25519(deviceID)) <= maxKeyBytes && len(device.Keys.GetEd25519(deviceID)) <= maxKeyBytes
 }
 
 // filterClaim drops from a keys/claim answer the one-time keys that mautrix
-// could not decode, device by device. A device that loses its key gets no Olm
+// could not decode or that are over maxEntryBytes, device by device. A device that loses its key gets no Olm
 // session and is reported as given no room key. An answer without one-time keys
 // is returned as it is.
 func filterClaim(body []byte) ([]byte, error) {
 	invalid := errors.New("invalid keys/claim answer")
+	blunt(body)
 	var received map[string]json.RawMessage
 	if json.Unmarshal(body, &received) != nil {
 		return nil, invalid
@@ -114,7 +161,7 @@ func filterClaim(body []byte) ([]byte, error) {
 			continue
 		}
 		for deviceID, keys := range devices {
-			if _, ok := decodes[map[id.KeyID]mautrix.OneTimeKey](keys); !ok {
+			if _, ok := decodes[map[id.KeyID]mautrix.OneTimeKey](keys); !ok || len(keys) > maxEntryBytes {
 				delete(devices, deviceID)
 			}
 		}
@@ -141,6 +188,7 @@ func filterClaim(body []byte) ([]byte, error) {
 // verify. Names are matched exactly, as mautrix matches them.
 func filterKeys(body []byte, asked map[id.UserID]bool) ([]byte, keyAnswer, error) {
 	invalid := errors.New("invalid keys/query answer")
+	blunt(body)
 	answer := keyAnswer{
 		devices:     map[id.UserID][]id.DeviceID{},
 		master:      map[id.UserID]id.Ed25519{},
@@ -165,7 +213,7 @@ func filterKeys(body []byte, asked map[id.UserID]bool) ([]byte, keyAnswer, error
 				continue
 			}
 			if usage, ok := keyUsage[field]; ok {
-				if _, ok := decodes[mautrix.CrossSigningKeys](entry); !ok || !onlyUsage(entry, usage) {
+				if _, ok := decodes[mautrix.CrossSigningKeys](entry); !ok || len(entry) > maxEntryBytes || !onlyUsage(entry, usage) {
 					delete(users, userID)
 					continue
 				}

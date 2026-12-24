@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -429,4 +431,171 @@ func TestMalformedOneTimeKey(t *testing.T) {
 			})
 		}
 	}
+}
+
+// uncrossSign removes every signature on a device but its own.
+func (e *env) uncrossSign(userID id.UserID, device id.DeviceID) {
+	e.hs.mu.Lock()
+	defer e.hs.mu.Unlock()
+	signatures := e.hs.devices[userID][device]["signatures"].(map[string]any)[string(userID)].(map[string]any)
+	for keyID := range signatures {
+		if keyID != "ed25519:"+string(device) {
+			delete(signatures, keyID)
+		}
+	}
+}
+
+// A copy from a device that would get no key anyway must not cost the victim
+// its own.
+func TestIneligibleCopyDoesNotExcludeTheVictim(t *testing.T) {
+	for name, test := range map[string]struct {
+		spoil  func(t *testing.T, e *env, attacker, victim *peer)
+		reason SkipReason
+	}{
+		"not cross-signed": {
+			spoil:  func(_ *testing.T, e *env, _, _ *peer) { e.uncrossSign(mallory, "MALLORY") },
+			reason: SkipUnverified,
+		},
+		"identity changed": {
+			// New device IDs, so that no stored key changes.
+			spoil: func(t *testing.T, e *env, _, victim *peer) {
+				e.remove(mallory, "MALLORY")
+				e.hs.addDevice(t, mallory, "FIRST").newIdentity(t)
+				e.send(t)
+				e.remove(mallory, "FIRST")
+				again := e.hs.addDevice(t, mallory, "MALLORY").newIdentity(t)
+				resign(t, again, victim.mach.GetAccount(), again.mach.GetAccount())
+			},
+			reason: SkipIdentityChanged,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			alicePhone := e.member(t, alice, "ALICE")
+			attacker := e.copier(t, alicePhone)
+			test.spoil(t, e, attacker, alicePhone)
+
+			m := e.send(t)
+
+			e.wantSkipped(t, Skipped{UserID: string(mallory), DeviceID: "MALLORY", Reason: test.reason})
+			e.reads(t, alicePhone, m)
+		})
+	}
+}
+
+// laterCopier sets up a victim that has been sent a key, so that there is an
+// Olm session for its identity key, and a copier that is not yet cross-signed.
+func laterCopier(t *testing.T) (e *env, alicePhone, bobPhone *peer, crossSign func()) {
+	t.Helper()
+	e = newEnv(t)
+	alicePhone = e.member(t, alice, "ALICE")
+	bobPhone = e.member(t, bob, "BOB")
+	attacker := e.copier(t, alicePhone)
+	e.uncrossSign(mallory, "MALLORY")
+	e.reads(t, alicePhone, e.send(t))
+	e.takeSkipped()
+	return e, alicePhone, bobPhone, func() {
+		resign(t, attacker, alicePhone.mach.GetAccount(), attacker.mach.GetAccount())
+	}
+}
+
+func TestCopierCrossSignedLater(t *testing.T) {
+	t.Run("with the victim there", func(t *testing.T) {
+		e, alicePhone, bobPhone, crossSign := laterCopier(t)
+		crossSign()
+
+		m := e.send(t)
+		e.wantSkipped(t, duplicates()...)
+		e.cannotRead(t, alicePhone, m)
+		e.reads(t, bobPhone, m)
+
+		e.remove(mallory, "MALLORY")
+		e.reads(t, alicePhone, e.send(t))
+	})
+	t.Run("with the victim away", func(t *testing.T) {
+		e, alicePhone, _, crossSign := laterCopier(t)
+		e.hs.members[alice] = "leave"
+		crossSign()
+		claims := e.hs.count("/keys/claim")
+
+		e.send(t)
+		// A session of its own, not the one that was made for the victim.
+		if got := e.hs.count("/keys/claim"); got != claims+1 {
+			t.Errorf("%d keys claims, want %d", got, claims+1)
+		}
+
+		e.hs.members[alice] = "join"
+		e.remove(mallory, "MALLORY")
+		e.reads(t, alicePhone, e.send(t))
+	})
+}
+
+// deepen serves path with each "DEEP" string replaced by arrays nested 9996
+// deep. The fake cannot encode that itself. It returns how often it did.
+func (e *env) deepen(t *testing.T, path string, handler http.HandlerFunc) (replaced *int) {
+	replaced = new(int)
+	e.hs.override = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != path {
+			return false
+		}
+		recorded := httptest.NewRecorder()
+		handler(recorded, r)
+		body := recorded.Body.String()
+		e.hs.mu.Lock()
+		*replaced += strings.Count(body, `"DEEP"`)
+		e.hs.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, strings.ReplaceAll(body, `"DEEP"`, strings.Repeat("[", 9996)+strings.Repeat("]", 9996)))
+		return true
+	}
+	return replaced
+}
+
+// A member can publish an entry that decodes on its own but not inside the
+// answer that holds it, or that is simply huge.
+func TestOversizedEntryOfOneMember(t *testing.T) {
+	for name, spoil := range map[string]func(e *env){
+		"deep device": func(e *env) { e.hs.devices[mallory]["MALLORY"]["unsigned"] = object{"x": "DEEP"} },
+		"huge device": func(e *env) {
+			e.hs.devices[mallory]["MALLORY"]["unsigned"] = object{"x": strings.Repeat("a", 20000)}
+		},
+		"deep master key": func(e *env) { e.hs.master[mallory]["unsigned"] = object{"x": "DEEP"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			alicePhone := e.member(t, alice, "ALICE")
+			e.member(t, mallory, "MALLORY")
+			spoil(e)
+			replaced := e.deepen(t, "/_matrix/client/v3/keys/query", e.hs.keysQuery)
+
+			m := e.send(t)
+
+			if strings.HasPrefix(name, "deep") && *replaced == 0 {
+				t.Fatal("nothing deep was served")
+			}
+
+			e.wantSkipped(t, Skipped{UserID: string(mallory), DeviceID: "MALLORY", Reason: SkipUnverified})
+			e.reads(t, alicePhone, m)
+		})
+	}
+	t.Run("deep one-time key", func(t *testing.T) {
+		e := newEnv(t)
+		alicePhone := e.member(t, alice, "ALICE")
+		e.member(t, mallory, "MALLORY")
+		e.hs.editClaim = func(answer map[id.UserID]map[id.DeviceID]any) {
+			if answer[mallory] != nil {
+				answer[mallory]["MALLORY"] = object{"signed_curve25519:AAAA": object{"key": "k", "x": "DEEP"}}
+			}
+		}
+		replaced := e.deepen(t, "/_matrix/client/v3/keys/claim", e.hs.keysClaim)
+
+		m := e.send(t)
+
+		if *replaced == 0 {
+			t.Fatal("nothing deep was served")
+		}
+
+		e.wantSkipped(t, Skipped{UserID: string(mallory), DeviceID: "MALLORY", Reason: SkipNoRoomKey})
+		e.reads(t, alicePhone, m)
+	})
 }

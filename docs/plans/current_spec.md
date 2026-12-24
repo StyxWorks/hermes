@@ -439,7 +439,8 @@ the persisted state.
   decoded on its own, as mautrix will, and only a bad one is dropped (its device stays reported), so
   that one member cannot block every send. The `keys/claim` answer made while the room key is shared
   is filtered the same way: a device whose one-time keys do not decode is dropped from it and reported
-  `SkipNoRoomKey`.
+  `SkipNoRoomKey`. In both answers an entry over 16 KiB is dropped too, and JSON nested more than
+  9000 deep is blunted first, so that one deep entry cannot make the whole answer unparsable.
   Surviving entries are **kept as the raw JSON received**, never re-encoded from structs, so their
   signatures still verify. A user without a pin whose entry was dropped has no usable identity and
   is skipped. For a pinned user, a dropped `master_keys` entry leaves the pinned key in force
@@ -469,10 +470,10 @@ the persisted state.
 6. The published own master key must equal the pinned one, and our device must be signed by a
    self-signing key that it signed; else `ErrNotSetUp`. (Checked explicitly, or mautrix would
    trust a new master key on first use.)
-7. For every other device (all devices that claim an identity key claimed more than once in the
-   answer are skipped, `SkipDuplicateKey`, and removed before sharing; a copied signing key fails
-   its own self-signature; the bot's own key counts as one claim, and a device whose keys changed
-   makes none, so that withdrawing a copy by republishing frees the key):
+7. For every other device (of the devices that would otherwise be eligible, all that claim the
+   same identity key are skipped, `SkipDuplicateKey`, and removed before sharing; the bot's own key
+   counts as one claim; devices that are ineligible for another reason make no claim, so they
+   cannot cost anyone the key; a copied signing key fails its own self-signature):
    - mautrix marked it `TrustStateDeviceKeyMismatch`: report `SkipDeviceKeyChanged` and remove it
      from the per-call store before sharing (mautrix would otherwise resolve it as trusted).
      `Device.Trust` is **never persisted**; the stored old keys keep the mismatch detectable.
@@ -574,6 +575,7 @@ For Charon, the checkbox maps to `encrypt`; ticking it asks for the recovery key
 | Huge or slow responses | Capped; bounded by the client timeout and `ctx` |
 | Redirect elsewhere | Refused |
 | Claim forged one-time keys | Signature check fails; device skipped |
+| **A member cross-signs a copy of another device's identity key** (needs no homeserver control) | **The victim gets no key** while the copy is listed; reported (`SkipDuplicateKey`). A copy without cross-signing has no effect. `AllowedUsers` keeps members that are not listed from doing it |
 
 **State loss resets pins:** with a new or older state, the next identity seen is a first contact
 again (or, for a restored blob, an identity the user has since replaced is pinned again, and they

@@ -164,19 +164,11 @@ func (c *call) recipients(queried []id.UserID, answer keyAnswer, fetched map[id.
 		unstored[device] = true
 		delete(c.memory.Devices[device.UserID], device.DeviceID)
 	}
-	// Counted before any device is judged, this device included. A device
-	// whose keys changed is left out: its stored keys are not its claim.
+	// Who claims each identity key, this device included. Only devices that
+	// could otherwise be given the room key count, so that nobody else can
+	// cost another its key.
 	claims := map[id.Curve25519]int{c.memory.Account.IdentityKey(): 1}
-	for _, userID := range queried {
-		for _, device := range fetched[userID] {
-			if device.Trust != id.TrustStateDeviceKeyMismatch {
-				claims[device.IdentityKey]++
-			}
-		}
-	}
-
 	eligible := devices{}
-	var shareWith []id.UserID
 	for _, userID := range queried {
 		own := userID == c.state.UserID
 		if len(answer.devices[userID]) == 0 {
@@ -208,22 +200,30 @@ func (c *call) recipients(queried []id.UserID, answer keyAnswer, fetched map[id.
 			case device.Trust == id.TrustStateDeviceKeyMismatch:
 				c.skip(userID, deviceID, SkipDeviceKeyChanged)
 				remove = true
-			// One of the claims is false, and it cannot be told which.
-			case claims[device.IdentityKey] > 1:
-				c.skip(userID, deviceID, SkipDuplicateKey)
-				remove = true
 			case master.Key != master.First:
 				c.skip(userID, deviceID, SkipIdentityChanged)
 			case err != nil || trust < id.TrustStateCrossSignedTOFU:
 				c.skip(userID, deviceID, SkipUnverified)
 			default:
 				eligible[crypto.UserDevice{UserID: userID, DeviceID: deviceID}] = device.IdentityKey
+				claims[device.IdentityKey]++
 				continue
 			}
 			if remove {
 				delete(c.memory.Devices[userID], deviceID)
 			}
 		}
+	}
+	// One of the claims of a key is false, and it cannot be told which.
+	for device, identity := range eligible {
+		if claims[identity] > 1 {
+			c.skip(device.UserID, device.DeviceID, SkipDuplicateKey)
+			delete(eligible, device)
+			delete(c.memory.Devices[device.UserID], device.DeviceID)
+		}
+	}
+	var shareWith []id.UserID
+	for _, userID := range queried {
 		if len(fetched[userID]) > 0 {
 			shareWith = append(shareWith, userID)
 		}
