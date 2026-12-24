@@ -1,6 +1,6 @@
 // Package matrix implements notify.Sender for Matrix (https://matrix.org)
-// rooms through the Client-Server API. Messages are not end-to-end
-// encrypted, including in encrypted rooms.
+// rooms through the Client-Server API. Messages are not end-to-end encrypted,
+// including in encrypted rooms, unless Config.Encrypt is set.
 package matrix
 
 import (
@@ -72,6 +72,15 @@ type Config struct {
 	//
 	// Line breaks in a value are not turned into <br>.
 	CustomTemplate string
+
+	// Encrypt turns on end-to-end encryption. If it is true and the message
+	// cannot be encrypted, Send returns an error and sends nothing. It never
+	// falls back to plain text.
+	Encrypt bool
+
+	// Encryptor does the encryption. Required when Encrypt is true and
+	// ignored otherwise.
+	Encryptor Encryptor
 }
 
 // Client dispatches notify.Message values to a Matrix room.
@@ -98,9 +107,10 @@ type content struct {
 	Mentions struct{} `json:"m.mentions"`
 }
 
-// Send renders msg and sends it to the room as one m.room.message event.
-// Retries within one call reuse its transaction ID, so the homeserver does
-// not post it twice. A second call to Send uses a new one.
+// Send renders msg and sends it to the room as one m.room.message event, or,
+// with Config.Encrypt, as one m.room.encrypted event made by Config.Encryptor.
+// Retries within one call reuse its transaction ID and body, so the homeserver
+// does not post it twice. A second call to Send uses a new one.
 func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 	homeserver := strings.TrimSpace(c.cfg.HomeserverURL)
 	if homeserver == "" {
@@ -129,6 +139,9 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 	if err != nil {
 		return err
 	}
+	if c.cfg.Encrypt && isNil(c.cfg.Encryptor) {
+		return fmt.Errorf("matrix encryption is on but no encryptor is configured")
+	}
 
 	tmplStr := render.SelectTemplate(c.cfg.Template, c.cfg.CustomTemplate, render.MinimalTemplate, render.DetailedTemplate)
 	rendered, err := render.Render(tmplStr, render.TemplateData(msg))
@@ -150,8 +163,22 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 		return fmt.Errorf("marshal matrix payload: %w", err)
 	}
 
+	eventType := "m.room.message"
+	if c.cfg.Encrypt {
+		eventType = "m.room.encrypted"
+		body, err = encrypt(ctx, c.cfg.Encryptor, EncryptRequest{
+			HomeserverURL: base,
+			AccessToken:   token,
+			RoomID:        roomID,
+			Content:       body,
+		})
+		if err != nil {
+			return err
+		}
+	}
+
 	// The transaction ID is chosen once, so that every retry repeats it.
-	target := base + "/_matrix/client/v3/rooms/" + url.PathEscape(roomID) + "/send/m.room.message/" + crand.Text()
+	target := base + "/_matrix/client/v3/rooms/" + url.PathEscape(roomID) + "/send/" + eventType + "/" + crand.Text()
 
 	if _, err := c.wrapper.Send(ctx, transport.Request{
 		URL:    target,
