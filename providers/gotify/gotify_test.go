@@ -47,21 +47,96 @@ func newTestWrapper(rt *capturingRoundTripper) *transport.Wrapper {
 	)
 }
 
-const validURL = "https://gotify.example.com/message"
+const validURL = "https://gotify.example.com"
 
-func TestClientSendRejectsEmptyURL(t *testing.T) {
+func TestClientSendBuildsMessageURL(t *testing.T) {
+	for _, tt := range []struct{ baseURL, want string }{
+		{"https://g.example", "https://g.example/message"},
+		{"https://g.example/", "https://g.example/message"},
+		{"https://g.example/message", "https://g.example/message"},
+		{"https://g.example/message/", "https://g.example/message"},
+		{"https://g.example/gotify/", "https://g.example/gotify/message"},
+		{"https://g.example/gotify/message", "https://g.example/gotify/message"},
+		{"https://g.example/a%2Fb", "https://g.example/a%2Fb/message"},
+		{"https://g.example?a=1", "https://g.example/message?a=1"},
+		{"https://g.example/message?", "https://g.example/message"},
+		{" https://g.example:8443//\n", "https://g.example:8443/message"},
+		{"https://g.example/message//", "https://g.example/message"},
+		{"https://g.example/message/message", "https://g.example/message/message"},
+		{"https://g.example/messages", "https://g.example/messages/message"},
+		{"https://g.example/Message", "https://g.example/Message/message"},
+		{"https://g.example/a%2Fmessage", "https://g.example/a%2Fmessage/message"},
+		{"https://g.example/%6Dessage", "https://g.example/%6Dessage"},
+		{"https://g.example/message?b=2&a=%20", "https://g.example/message?b=2&a=%20"},
+		{"https://[fe80::1%25eth0]:8080/gotify", "https://[fe80::1%25eth0]:8080/gotify/message"},
+	} {
+		rt := &capturingRoundTripper{}
+		client := New(Config{BaseURL: tt.baseURL}, newTestWrapper(rt))
+
+		if err := client.Send(context.Background(), notify.Message{Body: "x"}); err != nil {
+			t.Errorf("%q: unexpected error: %v", tt.baseURL, err)
+			continue
+		}
+		if got := rt.lastRequest.URL.String(); got != tt.want {
+			t.Errorf("%q: request URL = %q, want %q", tt.baseURL, got, tt.want)
+		}
+	}
+}
+
+func TestClientSendRejectsBadBaseURL(t *testing.T) {
+	const (
+		marker        = "zzsecret"
+		notConfigured = "gotify base URL is not configured"
+		invalid       = "gotify base URL is invalid"
+		notAllowed    = "gotify base URL must not contain userinfo or a fragment"
+	)
+	for name, tt := range map[string]struct{ baseURL, want string }{
+		"empty":           {"", notConfigured},
+		"blank":           {" \t\n", notConfigured},
+		"parse error":     {"https://g.example/" + marker + "%zz", invalid},
+		"no scheme":       {marker + ".example/message", invalid},
+		"scheme relative": {"//" + marker + ".example", invalid},
+		"no host":         {"https:///" + marker, invalid},
+		"opaque":          {marker + ":8080", invalid},
+		"userinfo":        {"https://user:" + marker + "@g.example", notAllowed},
+		"empty userinfo":  {"https://@g.example/" + marker, notAllowed},
+		"fragment":        {"https://g.example/#" + marker, notAllowed},
+		"empty fragment":  {"https://g.example/" + marker + "/message#", notAllowed},
+	} {
+		rt := &capturingRoundTripper{}
+		// The template is broken too: the base URL is checked before rendering.
+		client := New(Config{BaseURL: tt.baseURL, Template: "custom", CustomTemplate: `{{.Unclosed`}, newTestWrapper(rt))
+
+		err := client.Send(context.Background(), notify.Message{Body: "x"})
+		if err == nil || err.Error() != tt.want {
+			t.Errorf("%s: got %v, want %q", name, err, tt.want)
+		}
+		if rt.lastRequest != nil {
+			t.Errorf("%s: a request was sent", name)
+		}
+	}
+}
+
+func TestClientSendRejectsQueryToken(t *testing.T) {
+	const marker = "zzsecret"
 	rt := &capturingRoundTripper{}
-	client := New(Config{}, newTestWrapper(rt))
+	client := New(Config{BaseURL: validURL + "?token=" + marker}, newTestWrapper(rt))
 
 	err := client.Send(context.Background(), notify.Message{Body: "x"})
-	if err == nil || !strings.Contains(err.Error(), "is not configured") {
-		t.Fatalf("expected not-configured error, got: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "query authentication is not allowed") {
+		t.Fatalf("expected query authentication error, got: %v", err)
+	}
+	if strings.Contains(err.Error(), marker) {
+		t.Fatal("error quotes the token")
+	}
+	if rt.lastRequest != nil {
+		t.Fatal("a request was sent")
 	}
 }
 
 func TestClientSendSendsGotifyKeyHeader(t *testing.T) {
 	rt := &capturingRoundTripper{}
-	client := New(Config{URL: validURL, Token: "secret-token"}, newTestWrapper(rt))
+	client := New(Config{BaseURL: validURL, Token: "secret-token"}, newTestWrapper(rt))
 
 	if err := client.Send(context.Background(), notify.Message{Title: "t", Body: "hello"}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -73,7 +148,7 @@ func TestClientSendSendsGotifyKeyHeader(t *testing.T) {
 
 func TestClientSendOmitsGotifyKeyHeaderWhenTokenEmpty(t *testing.T) {
 	rt := &capturingRoundTripper{}
-	client := New(Config{URL: validURL}, newTestWrapper(rt))
+	client := New(Config{BaseURL: validURL}, newTestWrapper(rt))
 
 	if err := client.Send(context.Background(), notify.Message{Body: "hello"}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -86,7 +161,7 @@ func TestClientSendOmitsGotifyKeyHeaderWhenTokenEmpty(t *testing.T) {
 func TestClientSendRejectsMissingMessageField(t *testing.T) {
 	rt := &capturingRoundTripper{}
 	client := New(Config{
-		URL:            validURL,
+		BaseURL:        validURL,
 		Template:       "custom",
 		CustomTemplate: `{"foo": "bar"}`,
 	}, newTestWrapper(rt))
@@ -100,7 +175,7 @@ func TestClientSendRejectsMissingMessageField(t *testing.T) {
 func TestClientSendRejectsInvalidTemplate(t *testing.T) {
 	rt := &capturingRoundTripper{}
 	client := New(Config{
-		URL:            validURL,
+		BaseURL:        validURL,
 		Template:       "custom",
 		CustomTemplate: `{{.Unclosed`,
 	}, newTestWrapper(rt))
@@ -113,7 +188,7 @@ func TestClientSendRejectsInvalidTemplate(t *testing.T) {
 func TestClientSendRejectsNonJSONTemplateOutput(t *testing.T) {
 	rt := &capturingRoundTripper{}
 	client := New(Config{
-		URL:            validURL,
+		BaseURL:        validURL,
 		Template:       "custom",
 		CustomTemplate: `not json`,
 	}, newTestWrapper(rt))
@@ -126,7 +201,7 @@ func TestClientSendRejectsNonJSONTemplateOutput(t *testing.T) {
 
 func TestClientSendPropagatesWrapperError(t *testing.T) {
 	rt := &capturingRoundTripper{statusCode: http.StatusInternalServerError}
-	client := New(Config{URL: validURL}, newTestWrapper(rt))
+	client := New(Config{BaseURL: validURL}, newTestWrapper(rt))
 
 	err := client.Send(context.Background(), notify.Message{Body: "hello"})
 	if err == nil || !strings.Contains(err.Error(), "failed to send webhook") {

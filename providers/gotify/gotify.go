@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 
 	notify "github.com/styxworks/hermes"
@@ -14,9 +15,10 @@ import (
 
 // Config configures a Gotify Sender.
 type Config struct {
-	// URL is the Gotify server's message push endpoint, e.g.
-	// https://gotify.example.com/message.
-	URL string
+	// BaseURL is the Gotify server address, e.g. https://gotify.example.com,
+	// sub-path allowed. /message is appended unless the path already ends in
+	// it. Userinfo and a fragment are rejected. Required.
+	BaseURL string
 
 	// Token is the Gotify application token, sent as the X-Gotify-Key
 	// header when non-empty.
@@ -48,9 +50,9 @@ func New(cfg Config, w *transport.Wrapper) *Client {
 // Send renders msg using the configured template and dispatches it to the
 // Gotify server via the shared transport.Wrapper.
 func (c *Client) Send(ctx context.Context, msg notify.Message) error {
-	url := strings.TrimSpace(c.cfg.URL)
-	if url == "" {
-		return fmt.Errorf("gotify server URL is not configured")
+	target, err := messageURL(c.cfg.BaseURL)
+	if err != nil {
+		return err
 	}
 
 	tmplStr := render.SelectTemplate(c.cfg.Template, c.cfg.CustomTemplate, render.MinimalTemplate, render.DetailedTemplate)
@@ -77,7 +79,7 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 	}
 
 	if _, err := c.wrapper.Send(ctx, transport.Request{
-		URL:     url,
+		URL:     target,
 		Headers: headers,
 		Body:    []byte(rendered),
 	}); err != nil {
@@ -85,4 +87,32 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 	}
 
 	return nil
+}
+
+// messageURL checks the base URL and returns the URL of its message endpoint,
+// with the path escaped as given and the query kept. The scheme is left to the
+// Wrapper's URLValidator. No error quotes raw.
+func messageURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", fmt.Errorf("gotify base URL is not configured")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "", fmt.Errorf("gotify base URL is invalid")
+	}
+	if u.User != nil || strings.Contains(raw, "#") {
+		return "", fmt.Errorf("gotify base URL must not contain userinfo or a fragment")
+	}
+	path := strings.TrimRight(u.EscapedPath(), "/")
+	// EscapedPath is always validly escaped, so unescaping cannot fail.
+	if last, _ := url.PathUnescape(path[strings.LastIndex(path, "/")+1:]); last != "message" {
+		path += "/message"
+	}
+	origin := url.URL{Scheme: u.Scheme, Host: u.Host}
+	target := origin.String() + path
+	if u.RawQuery != "" {
+		target += "?" + u.RawQuery
+	}
+	return target, nil
 }
