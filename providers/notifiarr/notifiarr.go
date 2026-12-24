@@ -124,7 +124,8 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 			"Content-Type": "application/json",
 			"User-Agent":   render.DefaultUserAgent,
 		},
-		Body: body,
+		Body:    body,
+		Secrets: []string{cfg.APIKey},
 		// A repeat would post a duplicate Discord message.
 		RetryOnlyIfUnsent: true,
 	})

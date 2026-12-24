@@ -93,13 +93,30 @@ where notifications go. Areas of particular interest:
   configured, never in the URL or body. Treat provider configuration as secret.
 - When a request fails in transit, or its response body cannot be read or closed,
   `transport.Wrapper` returns a generic reason instead of the underlying error, which could contain
-  the destination URL. Error responses from a provider may
-  include a short excerpt of the provider's own error message; it is left out when it shares 8 or
-  more consecutive characters with a secret of the request (a URL path segment, query value or
-  userinfo, an `Authorization` or `X-Gotify-Key` value, or a word of a string in a JSON body). The
-  doc comment of `transport.Wrapper.Send` states the limits.
+  the destination URL. Error responses from a provider may include a short excerpt of the provider's
+  own error message. It is left out when the whole message holds a value of
+  `transport.Request.Secrets`, in which each HTTP provider names its secrets and the secret parts of
+  its URLs, or when the excerpt shares 8 or more consecutive characters with a secret found in the
+  request (a URL path segment, query value or userinfo, an `Authorization` or `X-Gotify-Key` value,
+  or a word of a string in a JSON body). The doc comment of `transport.Wrapper.Send` has the exact
+  rules.
 
 `providers/email` does not use `transport.Wrapper`: SMTP delivery is the host's `Mailer`.
+
+**Limits of secret redaction.** Do not treat errors as guaranteed free of secrets:
+
+- Errors from your `Mailer`, `TemplateRenderer` and `Encryptor` are wrapped unchanged.
+- A secret you write into `custom_template` can appear in an error about the template or the payload
+  it renders.
+- `Wrapper.HTTPClient` errors can quote URLs.
+- A secret shorter than 8 characters that a server echoes directly against other letters or digits is
+  shown.
+- A part of a URL is not matched as a secret if it is a common route or option word (such as `api`,
+  `webhook`, `send`, `yes` or `v1`), or if it is in the host name (Apprise URLs excepted).
+- A secret in a value the provider does not treat as one, such as a key in the query of a Gotify
+  `BaseURL`, is covered only by the 8-character rule.
+- A server that transforms a secret before echoing it (HTML entities, a split value, up to 7
+  characters of a longer secret) can still get it into the excerpt.
 
 ## Known vulnerabilities
 

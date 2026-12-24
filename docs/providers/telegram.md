@@ -11,7 +11,7 @@ to a configured chat.
 | `ChatID` | Yes | The destination chat ID, sent as the payload's `chat_id` field. |
 | `BaseURL` | No | Overrides the Telegram Bot API base (default `https://api.telegram.org`). Intended for tests; leave empty in production. |
 | `Template` | No | JSON payload shape: `"minimal"` (default), `"detailed"`, or `"custom"` (uses `CustomTemplate`). |
-| `CustomTemplate` | No | A Go `text/template` string used when `Template` is `"custom"`; must render a JSON object containing a `text` field (or a generic `message` field, which `Send` maps to `text`). |
+| `CustomTemplate` | No | A Go `text/template` string used when `Template` is `"custom"`; must render a JSON object containing a `text` field (or a generic `message` field, which `Send` maps to `text`; see [Title and message](#title-and-message)). |
 
 ## Usage
 
@@ -41,11 +41,26 @@ sender, err := notify.New("telegram", map[string]any{
 })
 ```
 
+## Title and message
+
+Telegram shows no title of its own. When the rendered payload has no `text` (as with the built-in
+templates), the `text` sent is its `title` and `message` on separate lines.
+
+- If that is over 4096 characters (counted in UTF-16 code units) and `message` alone is not, it is
+  cut to 4096.
+- `message` is sent without the title if it is over 4096 itself, or if the cut would keep nothing of it but spaces and line breaks.
+- A payload with `parse_mode` or `entities` gets `message` alone, as a title or a cut could break its
+  markup or shift its offsets.
+
+**Upgrading:** earlier releases sent `message` alone. This also changes a custom template that
+outputs `title` and `message`: output `text` yourself to control the text.
+
 ## Notes / caveats
 
 - `BotToken` rides in the dispatch URL (`.../bot<token>/sendMessage`), per Telegram's own API
-  design, not this package's choice — it is a credential even though it's in the URL; avoid logging
-  the full dispatch URL or any error that might embed it.
+  design, not this package's choice — it is a credential even though it's in the URL; do not log the
+  full dispatch URL, for example in your own client or `URLValidator`. `Send` keeps the token out of
+  its errors, within the [stated limits](../../SECURITY.md#scope).
 - `transport.Wrapper`'s destination validation rejects URLs carrying credentials or `token`/`auth`-
   like query parameters, but a bot token in the URL *path* (as here) is Telegram's own API shape,
   not a query parameter, so it passes that check — the guard is for accidental secrets in query

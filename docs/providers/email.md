@@ -39,6 +39,22 @@ func (m smtpMailer) Send(ctx context.Context, recipients []string, subject, html
 }
 ```
 
+`Send` passes `Render` a `msg.Body` that can hold line breaks (`\n`) and tabs. HTML does not show
+line breaks by itself, so a custom renderer must preserve them. Message fields are untrusted: escape
+them (or use `html/template`) first, then write each break as `<br>`:
+
+```go
+type textRenderer struct{}
+
+func (textRenderer) Render(templateName string, msg notify.Message) (string, error) {
+	body := strings.ReplaceAll(html.EscapeString(msg.Body), "\n", "<br>")
+	return fmt.Sprintf("<p class=%q>%s</p>", templateName, body), nil
+}
+```
+
+**Upgrading:** earlier releases removed line breaks and tabs from the body before rendering. In a
+renderer that writes the body as it is, HTML now shows each of them as a space.
+
 ## Usage
 
 ```go
@@ -69,12 +85,17 @@ sender, err := notify.New("email", map[string]any{
 
 ## Notes / caveats
 
-- `Send` strips ASCII control characters and trims `Title`/`Body` before they enter the email
-  pipeline (defense-in-depth alongside whatever CRLF/header-injection protection your own `Mailer`
-  applies at the SMTP layer) — this package does not otherwise sanitize or escape content for you.
+- `Send` removes ASCII control characters from `Title` and `Body` and trims both (defense-in-depth
+  alongside whatever CRLF/header-injection protection your own `Mailer` applies at the SMTP layer).
+  The title, which makes the subject, stays one line. The body keeps its line breaks and tabs, with
+  `\r\n` and a lone `\r` turned into `\n`. This package does not otherwise sanitize or escape
+  content for your renderer.
+- Errors from your `Mailer` and `TemplateRenderer` are wrapped unchanged: keep secrets such as SMTP
+  credentials out of them.
 - There is no `"transport"` key in the registry form: email never dials HTTP directly, so it has no
   `*transport.Wrapper` and doesn't go through the shared SSRF/retry machinery the other provider
   packages do. Retry/backoff for SMTP delivery, if you want it, is your `Mailer`'s responsibility.
 - If you don't supply a `Renderer`, `Send` renders one neutral, inline-styled HTML template (no
-  logo, no product name). Supply your own `Renderer`/`TemplateName` to plug in branded,
+  logo, no product name), which escapes each field and writes the body's line breaks as `<br>`.
+  Supply your own `Renderer`/`TemplateName` to plug in branded,
   event-differentiated templates.

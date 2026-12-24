@@ -171,6 +171,7 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 		URL:     target,
 		Headers: headers,
 		Body:    body,
+		Secrets: []string{key},
 	}); err != nil {
 		return fmt.Errorf("failed to send pinglet notification: %w", err)
 	}
@@ -202,7 +203,7 @@ func normalizeEnum(field, value string, allowed map[string]bool) (string, error)
 		return "", nil
 	}
 	if !allowed[v] {
-		return "", fmt.Errorf("pinglet %s %q is not supported", field, value)
+		return "", fmt.Errorf("pinglet %s is not supported", field)
 	}
 	return v, nil
 }

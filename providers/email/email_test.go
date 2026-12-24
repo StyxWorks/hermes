@@ -217,3 +217,59 @@ func TestDefaultTemplateRendererIncludesEventTypeAndTimestamp(t *testing.T) {
 		t.Fatalf("expected event type and formatted timestamp present, got %q", html)
 	}
 }
+
+func TestClientSendKeepsLineBreaksInTheBody(t *testing.T) {
+	renderer := &fakeRenderer{}
+	mailer := &fakeMailer{}
+	client := New(Config{Recipients: []string{"a@example.com"}, Mailer: mailer, Renderer: renderer})
+
+	err := client.Send(context.Background(), notify.Message{
+		Title: "one\r\ntwo\tthree\r",
+		Body:  "\r\n a\r\nb\rc\nd\n\ne\tf\x00\x07\x0b\x0c\x1b\x7fg \n",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if want := "a\nb\nc\nd\n\ne\tfg"; renderer.msg.Body != want {
+		t.Errorf("body: got %q, want %q", renderer.msg.Body, want)
+	}
+	// The title stays one line, as it is the subject.
+	if want := "onetwothree"; mailer.subject != want || renderer.msg.Title != want {
+		t.Errorf("title: got subject %q and title %q, want %q", mailer.subject, renderer.msg.Title, want)
+	}
+}
+
+// defaultBody sends body with the built-in template and returns the HTML.
+func defaultBody(t *testing.T, body string) string {
+	t.Helper()
+	mailer := &fakeMailer{}
+	client := New(Config{Recipients: []string{"a@example.com"}, Mailer: mailer})
+	if err := client.Send(context.Background(), notify.Message{Body: body}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	return mailer.htmlBody
+}
+
+// Many mail clients drop the CSS that would keep line breaks, so the built-in
+// template writes them as elements.
+func TestDefaultTemplateShowsLineBreaks(t *testing.T) {
+	html := defaultBody(t, "one\r\ntwo\n\nthree")
+	if want := ">one<br>two<br><br>three</p>"; !strings.Contains(html, want) {
+		t.Errorf("want %q in %q", want, html)
+	}
+}
+
+func TestDefaultTemplateEscapesEveryLine(t *testing.T) {
+	html := defaultBody(t, "<br>\n<script>alert(1)</script>\n</p><img src=x>&amp;")
+	want := ">&lt;br&gt;<br>&lt;script&gt;alert(1)&lt;/script&gt;<br>&lt;/p&gt;&lt;img src=x&gt;&amp;amp;</p>"
+	if !strings.Contains(html, want) {
+		t.Errorf("want %q in %q", want, html)
+	}
+}
+
+func TestDefaultTemplateOmitsAnEmptyBody(t *testing.T) {
+	// The one paragraph left is the footer.
+	if html := defaultBody(t, " \r\n "); strings.Count(html, "<p ") != 1 || strings.Contains(html, "<br") {
+		t.Errorf("expected no body paragraph, got %q", html)
+	}
+}

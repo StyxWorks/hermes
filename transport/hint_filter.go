@@ -6,27 +6,94 @@ import (
 	"net/http"
 	neturl "net/url"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // minSecretRun is the number of consecutive characters that an error hint must
-// share with a request secret to be withheld. A shorter value is not protected.
+// share with a secret found in the request to be withheld. It is also the length
+// below which a value of Request.Secrets counts only where it stands on its own.
 const minSecretRun = 8
 
 var percentEscape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+
+// decodeEscapes returns s with its percent escapes decoded. They are decoded one
+// by one, so that a stray "%" does not stop the rest from being read.
+func decodeEscapes(s string) string {
+	return percentEscape.ReplaceAllStringFunc(s, func(escape string) string {
+		b, _ := neturl.PathUnescape(escape) // A matched escape always decodes.
+		return b
+	})
+}
+
+// messageHoldsSecret reports whether message, as written or percent-decoded,
+// contains one of secrets, ignoring case. A value shorter than minSecretRun
+// characters counts only where no letter or digit is directly next to it. Empty
+// values are ignored.
+func messageHoldsSecret(message string, secrets []string) bool {
+	wanted := distinctSecrets(secrets)
+	if len(wanted) == 0 {
+		return false
+	}
+	for _, form := range []string{message, decodeEscapes(message)} {
+		form = strings.ToLower(form)
+		for _, secret := range wanted {
+			if containsSecret(form, secret) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// distinctSecrets returns secrets lower-cased, without empty values and
+// repeats, so that each is looked for in a long message only once.
+func distinctSecrets(secrets []string) []string {
+	distinct := make([]string, 0, len(secrets))
+	for _, secret := range secrets {
+		if secret != "" {
+			distinct = append(distinct, strings.ToLower(secret))
+		}
+	}
+	slices.Sort(distinct)
+	return slices.Compact(distinct)
+}
+
+// containsSecret applies the matching rule of messageHoldsSecret to one
+// non-empty secret.
+func containsSecret(s, secret string) bool {
+	if utf8.RuneCountInString(secret) >= minSecretRun {
+		return strings.Contains(s, secret)
+	}
+	// Every match is looked at, including one that starts inside another.
+	for from := 0; ; {
+		i := strings.Index(s[from:], secret)
+		if i < 0 {
+			return false
+		}
+		start := from + i
+		// At either end of s these give utf8.RuneError, which is neither.
+		before, _ := utf8.DecodeLastRuneInString(s[:start])
+		after, _ := utf8.DecodeRuneInString(s[start+len(secret):])
+		if !isLetterOrDigit(before) && !isLetterOrDigit(after) {
+			return true
+		}
+		from = start + 1
+	}
+}
+
+func isLetterOrDigit(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
+}
 
 // hintRepeatsSecret reports whether hint, as written or percent-decoded, shares
 // a run of minSecretRun characters with one of the lower-cased secrets,
 // ignoring case. It walks the runs of the hint, which is short, rather than
 // those of the secrets.
 func hintRepeatsSecret(hint string, secrets []string) bool {
-	// Escapes are decoded one by one, so that a stray "%" does not stop the
-	// rest from being read.
-	decoded := percentEscape.ReplaceAllStringFunc(hint, func(escape string) string {
-		b, _ := neturl.PathUnescape(escape) // A matched escape always decodes.
-		return b
-	})
-	for _, form := range []string{hint, decoded} {
+	for _, form := range []string{hint, decodeEscapes(hint)} {
 		runes := []rune(strings.ToLower(form))
 		for i := 0; i+minSecretRun <= len(runes); i++ {
 			run := string(runes[i : i+minSecretRun])
