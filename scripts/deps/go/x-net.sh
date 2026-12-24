@@ -16,7 +16,11 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 
     GO_MODULES=(
         "$REPO_ROOT"
+        "$REPO_ROOT/providers/matrix/e2ee"
     )
+
+    # Each module is updated on its own, with or without a local go.work.
+    export GOWORK=off
 
     for MODULE in "${GO_MODULES[@]}"; do
         echo "============================================================================"
@@ -49,7 +53,11 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
     done
 
     cd "$REPO_ROOT" || exit 1
-    go work sync
+    # go.work is local and not committed, so sync only when there is one.
+    if [[ -f go.work ]]; then
+        export GOWORK="$REPO_ROOT/go.work"
+        go work sync
+    fi
 
     echo ""
     echo "All Go module dependencies updated successfully."

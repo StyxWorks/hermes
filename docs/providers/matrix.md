@@ -6,9 +6,8 @@ on, one `m.room.encrypted` event.
 
 **Messages are not end-to-end encrypted, even in encrypted rooms, unless you set `Encrypt` and supply
 an `Encryptor`.** The provider does not detect encryption; a homeserver can accept the unencrypted
-event, and can then read its text. Hermes provides the seam only: it does not ship an encryptor yet.
-One is planned as a separate module
-([issue #199](https://github.com/StyxWorks/hermes/issues/199)).
+event, and can then read its text. An encryptor ships as a separate, experimental module,
+[`providers/matrix/e2ee`](#the-e2ee-module).
 
 ## Config
 
@@ -95,10 +94,95 @@ sender := matrix.New(matrix.Config{
 
 ## End-to-end encryption
 
-Encryption is off by default. You turn it on by supplying a `matrix.Encryptor`, which does all the
-Olm and Megolm work: device keys, sessions, key sharing, and deciding who gets a key. Hermes does not
-ship one yet. A separate module, `providers/matrix/e2ee`, is planned
-([issue #199](https://github.com/StyxWorks/hermes/issues/199)) and is not available to `go get`.
+Encryption is off by default. You turn it on with `Encrypt` and a `matrix.Encryptor`, which does all
+the Olm and Megolm work: device keys, sessions, key sharing, and deciding who gets a key. Use the
+`e2ee` module, or write your own.
+
+### The `e2ee` module
+
+`github.com/styxworks/hermes/providers/matrix/e2ee` is a Go module of its own, so the root module
+gets none of its dependencies, some of which are MPL-2.0 (`maunium.net/go/mautrix`,
+`go.mau.fi/util`).
+
+```sh
+go get github.com/styxworks/hermes/providers/matrix/e2ee
+```
+
+It is **experimental**: no homeserver other than a local Synapse has been tried. There, an Element Web
+device that was offline while 60 messages were sent, each by a new process, could read all of them
+afterwards.
+
+Read [its README](../../providers/matrix/e2ee/README.md) first: the bot needs a recovery key and a
+new device of its own, and the README covers the `Store` you implement, who gets a key, and the
+limits room members can exhaust.
+
+```go
+encryptor, err := e2ee.New(e2ee.Config{
+	Wrapper:   wrapper,
+	Store:     store,     // your e2ee.Store
+	PickleKey: pickleKey, // at least 32 random bytes; secret
+	OnSkipped: func(_ context.Context, s e2ee.Skipped) { // safe for concurrent use
+		log.Printf("no Matrix room key for %s %s: %s", s.UserID, s.DeviceID, s.Reason)
+	},
+	AllowedUsers: []string{"@alice:example.org"},
+})
+if err != nil {
+	return err
+}
+
+// Cross-signs the device. RecoveryKey is needed the first time.
+if err := encryptor.Setup(ctx, e2ee.SetupRequest{
+	HomeserverURL: "https://matrix.example.org",
+	AccessToken:   os.Getenv("MATRIX_ACCESS_TOKEN"),
+	RecoveryKey:   os.Getenv("MATRIX_RECOVERY_KEY"),
+}); err != nil {
+	return err
+}
+```
+
+Inject it through either constructor:
+
+```go
+sender := matrix.New(matrix.Config{
+	HomeserverURL: "https://matrix.example.org",
+	RoomID:        "!abc123:example.org",
+	AccessToken:   os.Getenv("MATRIX_ACCESS_TOKEN"),
+	Encrypt:       true,
+	Encryptor:     encryptor,
+}, wrapper)
+```
+
+```go
+sender, err := notify.New("matrix", map[string]any{
+	"transport":      wrapper,
+	"homeserver_url": "https://matrix.example.org",
+	"room_id":        "!abc123:example.org",
+	"access_token":   os.Getenv("MATRIX_ACCESS_TOKEN"),
+	"encrypt":        true,
+	"encryptor":      encryptor,
+})
+```
+
+### What `Send` does with `Encrypt` set
+
+- It never falls back to plain text. A missing or nil `Encryptor` (including a nil pointer, map,
+  slice, channel or function in the interface) is an error before anything is rendered or sent.
+- An error from the encryptor is returned wrapped (`failed to encrypt matrix message: ...`), and the
+  provider sends nothing.
+- The result must be a JSON object with no fields but `algorithm`, `ciphertext`, `sender_key`,
+  `session_id` and `device_id`, each a string. `algorithm` must be `m.megolm.v1.aes-sha2`, and
+  `ciphertext` non-empty, unpadded standard base64. Anything else is an error. What passed the check
+  is re-encoded and sent.
+- That check catches mistakes such as echoing the content back. It cannot tell whether the ciphertext
+  is really encrypted, or whether anyone in the room can read it: both are the encryptor's job, as is
+  checking that the room is encrypted.
+- Retries within one `Send` reuse the ciphertext and transaction ID.
+
+In the registry, `encrypt` and `encryptor` are strict, unlike the other keys: `encrypt` must be a
+`bool` (`"true"` and `nil` are errors), an `encryptor` key that is present must hold a non-nil
+`matrix.Encryptor`, even with encryption off, and `encrypt: true` without one is an error.
+
+### Writing your own encryptor
 
 ```go
 type Encryptor interface {
@@ -147,47 +231,8 @@ func (e *hostEncryptor) Encrypt(ctx context.Context, req matrix.EncryptRequest) 
 }
 ```
 
-Inject it through either constructor. `seal` stands for your function:
-
-```go
-encryptor := &hostEncryptor{wrapper: wrapper, seal: seal}
-
-sender := matrix.New(matrix.Config{
-	HomeserverURL: "https://matrix.example.org",
-	RoomID:        "!abc123:example.org",
-	AccessToken:   os.Getenv("MATRIX_ACCESS_TOKEN"),
-	Encrypt:       true,
-	Encryptor:     encryptor,
-}, wrapper)
-```
-
-```go
-sender, err := notify.New("matrix", map[string]any{
-	"transport":      wrapper,
-	"homeserver_url": "https://matrix.example.org",
-	"room_id":        "!abc123:example.org",
-	"access_token":   os.Getenv("MATRIX_ACCESS_TOKEN"),
-	"encrypt":        true,
-	"encryptor":      encryptor,
-})
-```
-
-What `Send` does with `Encrypt` set:
-
-- It never falls back to plain text. A missing or nil `Encryptor` (including a nil pointer, map,
-  slice, channel or function in the interface) is an error before anything is rendered or sent.
-- An error from the encryptor is returned wrapped (`failed to encrypt matrix message: ...`), and the
-  provider sends nothing.
-- The result must be a JSON object with no fields but `algorithm`, `ciphertext`, `sender_key`,
-  `session_id` and `device_id`, each a string. `algorithm` must be `m.megolm.v1.aes-sha2`, and
-  `ciphertext` non-empty, unpadded standard base64. Anything else is an error. What passed the check
-  is re-encoded and sent.
-- That check catches mistakes such as echoing the content back. It cannot tell whether the ciphertext
-  is really encrypted, or whether anyone in the room can read it: both are the encryptor's job, as is
-  checking that the room is encrypted.
-- Retries within one `Send` reuse the ciphertext and transaction ID.
-
-Writing an encryptor:
+Set it as `Config.Encryptor` (or `"encryptor"`) as above, for example
+`&hostEncryptor{wrapper: wrapper, seal: seal}`, where `seal` is your function.
 
 - `HomeserverURL` has only had its form checked. Reach it only through
   `(*transport.Wrapper).HTTPClient` or an equivalent guard. If you wrap that client's `Transport`,
@@ -195,10 +240,6 @@ Writing an encryptor:
 - Honor `ctx`: `Send` waits for `Encrypt` to return.
 - Keep secrets, including `AccessToken`, out of errors and logs. Errors from the client above can
   quote URLs.
-
-In the registry, `encrypt` and `encryptor` are strict, unlike the other keys: `encrypt` must be a
-`bool` (`"true"` and `nil` are errors), an `encryptor` key that is present must hold a non-nil
-`matrix.Encryptor`, even with encryption off, and `encrypt: true` without one is an error.
 
 ## Notes / caveats
 

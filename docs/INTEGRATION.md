@@ -205,11 +205,11 @@ if err != nil {
 
 `matrix.Config.Encryptor` is where Matrix end-to-end encryption plugs in. You implement one method,
 `Encrypt(ctx, matrix.EncryptRequest) (json.RawMessage, error)`, set `Config.Encrypt`, and `Send`
-posts the result instead of the plain message, or fails without sending it. Hermes does not ship an
-implementation yet: a separate module is
-[planned](https://github.com/StyxWorks/hermes/issues/199), so that hosts which do not encrypt get no
-new dependencies. The contract and an example are on
-[the Matrix page](providers/matrix.md#end-to-end-encryption).
+posts the result instead of the plain message, or fails without sending it. An experimental
+implementation ships as a separate Go module,
+[`providers/matrix/e2ee`](../providers/matrix/e2ee/README.md), so that hosts which do not encrypt get
+no new dependencies; its `Store` and `OnSkipped` are seams that you supply. The contract and examples
+are on [the Matrix page](providers/matrix.md#end-to-end-encryption).
 
 ### Calling a provider's API yourself
 

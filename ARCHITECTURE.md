@@ -49,10 +49,15 @@ code.
 
 With `matrix.Config.Encrypt`, the Matrix `Client` builds the plain event content, hands it to
 `Config.Encryptor`, checks the returned `m.room.encrypted` content against an allowlist of fields,
-and sends that through `Wrapper.Send`. It never falls back to plain text. No encryptor ships with
-this module: one is planned as a separate Go module
-([issue #199](https://github.com/StyxWorks/hermes/issues/199)), which keeps its dependencies out of
-this one.
+and sends that through `Wrapper.Send`. It never falls back to plain text.
+
+The encryptor is not part of the root module. `providers/matrix/e2ee` is a nested Go module with its
+own `go.mod`, which keeps mautrix and its dependencies (some MPL-2.0) out of the root. It requires a
+released version of the root module and imports only `transport` and `providers/matrix` from it in
+non-test code, so that a refactor of `internal` packages cannot break a consumer's build. It reaches
+the homeserver through `Wrapper.HTTPClient`, and persists its state through a host-supplied
+`e2ee.Store`; sessions stay in memory. Its use and limits are in
+[its README](./providers/matrix/e2ee/README.md).
 
 ## 2. The `Sender` contract
 
@@ -289,10 +294,17 @@ Under this module's semver policy:
   breaking/major, unchanged from this module's policy before the registry existed — the registry
   doesn't relax this.
 
+`providers/matrix/e2ee` is versioned on its own, with tags `providers/matrix/e2ee/vX.Y.Z`. A commit
+counts toward the root module's release unless all its files are under that directory.
+
 This is stated explicitly here so a contributor (or a coding agent) doesn't have to guess at PR/tag
 time.
 
 ## 6. Repository layout and documentation site
+
+The repository holds two Go modules: the root and `providers/matrix/e2ee`. `./...` at the root does
+not reach the nested one, so CI, the hooks and `scripts/test-coverage.sh` loop over the modules listed
+by `scripts/list-go-modules.sh`. See [CONTRIBUTING.md](./CONTRIBUTING.md#the-nested-module).
 
 Beyond the Go packages above, the repository carries these non-library directories:
 

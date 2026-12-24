@@ -24,6 +24,9 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0.0.0
         with:
           go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            providers/matrix/e2ee/go.sum
 
       - name: Build
         run: go build ./...
@@ -37,6 +40,27 @@ jobs:
       - name: Staticcheck
         run: staticcheck ./...
 
+      # `./...` stops at a nested go.mod, so nested modules need their own pass.
+      # GOWORK=off builds each against the root version its go.mod pins, which
+      # is what consumers get.
+      - name: Nested modules (build, vet, staticcheck)
+        env:
+          GOWORK: 'off'
+        run: |
+          set -euo pipefail
+          modules="$(bash scripts/list-go-modules.sh)"
+          for module in $modules; do
+            [[ "$module" == . ]] && continue
+            echo "== $module"
+            (
+              cd "$module"
+              CGO_ENABLED=0 go build ./...
+              go vet ./...
+              go vet -tags=integration ./...
+              staticcheck ./...
+            )
+          done
+
       - name: Test with coverage
         run: bash scripts/test-coverage.sh
 
@@ -44,8 +68,29 @@ jobs:
         uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: ./coverage.out
+          files: ./coverage.out,./providers/matrix/e2ee/coverage.out
           fail_ci_if_error: false
 
       - name: Integration tests
         run: go test -tags=integration ./...
+
+      # A temporary workspace makes the nested modules use this checkout of the
+      # root instead of the version they pin, so a root change that breaks one
+      # fails here. The go.work lives outside the checkout.
+      - name: Test nested modules against this root
+        env:
+          GOWORK: ${{ runner.temp }}/go.work
+        run: |
+          set -euo pipefail
+          modules="$(bash scripts/list-go-modules.sh)"
+          if [[ "$modules" == . ]]; then
+            echo "No nested modules."
+            exit 0
+          fi
+          # shellcheck disable=SC2086 # one argument per module
+          go work init $modules
+          for module in $modules; do
+            [[ "$module" == . ]] && continue
+            echo "== $module"
+            (cd "$module" && go test -timeout 60s ./...)
+          done

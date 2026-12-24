@@ -1,121 +1,141 @@
-# QA / Security Report: Matrix encryption seam (PR 1)
+# QA / Security Report: Matrix encryption module (PR 2)
 
-- **Date**: 2026-12-23
-- **Scope**: `git diff 21adc5d..HEAD` (`0d42d1b`, `68c0368`) on `feat/matrix-encryption`:
-  `transport.Wrapper.HTTPClient` and the `matrix` `Encrypt`/`Encryptor` seam.
-- **Reference**: `docs/plans/current_spec.md`, sections 4, 9 and 10.
-- **Verdict: PASS. No blocking findings.** Three LOW findings and some notes. No code was changed.
-- **Nothing was tested against a live homeserver**, and there is no real encryptor yet (PR 2).
-  Results come from fake transports, loopback `httptest` servers and reading the code.
-- The documentation commit comes after this review and was not reviewed.
+- **Date**: 2026-12-24
+- **Scope**: `git diff feed0d7..HEAD` (`62ea357` to `2822759`) on `feat/matrix-e2ee-module`: CI and
+  release support for nested modules, and the new module `providers/matrix/e2ee`.
+- **Reference**: `docs/plans/current_spec.md`.
+- **Verdict: PASS for the code. No CRITICAL or HIGH findings.** One MEDIUM release finding, which
+  should be fixed before the pull request is opened. Two LOW findings. No code was changed.
+- **Nothing was tested against a live homeserver.** Results come from the module's fake homeserver,
+  probes against it and reading the code, including the parts of mautrix v0.34.0 it calls.
+- The module documentation comes after this review and was not reviewed.
 
-## 1. Gates
+## 1. Findings
 
-All test runs were memory-capped (8 GB, no swap) with a test timeout, on a `git archive` copy of
-HEAD. No test or probe sent a request off this machine.
+### MEDIUM-1: a `feat:` commit of the module would also release the root module
+
+`0bffddf` (`feat: encrypt Matrix messages`) changes `providers/matrix/e2ee/` and also
+`docs/plans/current_spec.md`. release-please `exclude-paths` leaves a commit out of the root package
+only when **all** of its files are under an excluded path. The root package would therefore count this
+`feat:`, cut a minor release with no root code change, and list the encryption feature in the root
+changelog. Published Go tags cannot be taken back. This breaks the rule in spec section 8.2.
+
+Checked with `git show --name-only` on each commit: it is the only `feat:` commit that touches a file
+outside the module. The effect on release-please is from its documented rule; it was not run.
+
+**Remediation:** during the planned rebase, move the `current_spec.md` change out of `0bffddf` into a
+`docs:` or `chore:` commit. No `origin/feat/matrix-e2ee-module` ref exists locally, so this needs no
+force push.
+
+### LOW-1: one unparsable member event stops every send
+
+The member list is parsed as a whole, with a strict parser. A probe that added a lone UTF-16
+surrogate (`"\ud800"`) to one member event made `Encrypt` fail with
+`list the room's members failed: no usable answer`. It fails closed: nothing is sent.
+
+Whether a real homeserver ever serves such an event was **not** verified; a server that enforces
+canonical JSON should refuse it.
+
+**Remediation:** check this against Synapse. If it can be served, re-encode the members answer
+leniently in `keyFilter`, or decode it event by event, with a test.
+
+### LOW-2: a member can exhaust limits that stop every send
+
+The `keys/query` answer is capped at 16 MiB. The 16 KiB per-entry filter runs after that cap, so it
+does not help once the whole answer is too large. A probe with an 18 MiB answer, all of it one
+member's devices, made `Encrypt` fail with `query keys failed: no usable answer`. It fails closed.
+
+From reading the code, not probed: a few member accounts with many cross-signed devices can pass the
+1000 eligible device limit, which also fails the send. About 20 accounts at 500 devices each can fill
+the 10000 stored devices, after which new devices get no key until `ResetUser`.
+
+**Remediation:** document these in the module README. `AllowedUsers` already limits the damage,
+because users that are not listed are left out of the query. Querying users in batches would be a
+later improvement.
+
+## 2. Gates
+
+All test runs were memory-capped (8 GB, no swap) with a timeout, on a copy of HEAD in a scratch
+directory. Because the module builds only with a local `go.work` until root `v0.9.0` is released, the
+copy used a temporary `replace` to this checkout of the root, with `GOWORK=off`.
 
 | Gate | Result |
 |---|---|
-| `go build ./...` | PASS |
-| `go vet ./...`, `staticcheck ./...`, both also with `-tags=integration` | PASS |
+| Root: `go build`, `go vet`, `staticcheck`, the last two also with `-tags=integration` | PASS |
+| Module: the same, with `CGO_ENABLED=0` for the build | PASS |
 | `gofmt -l .` | PASS (empty) |
-| `go test -count=1 ./...`, and again with `-tags=integration` | PASS |
-| `go test -race -count=10`: `transport`, `providers/matrix`, `providers/all` | PASS |
-| `go test -shuffle=on -count=20`: `transport`, `providers/matrix` | PASS |
-| `scripts/test-coverage.sh` | PASS: total 96.7% |
-| Coverage, touched packages (minimum 85%) | `transport` 98.1%, `providers/matrix` 98.3% |
-| Lowest package in the module | 87.1% (`providers/webpush`) |
+| `scripts/test-coverage.sh`, both modules | PASS |
+| Root coverage | total 96.7%, lowest package 87.1% (`providers/webpush`) |
+| Module coverage (minimum 85%) | 95.7% |
+| `go test -race -count=5`, module | PASS |
+| `go test -race -count=3`: `transport`, `providers/matrix`, `providers/all` | PASS |
+| `go test -shuffle=on -count=8`, module | PASS |
+| `go test -tags=integration`, module | **Skipped**: no homeserver configured |
+| govulncheck v1.11.0, root and module | PASS: no vulnerabilities |
+| Semgrep (`p/golang`, `p/secrets`) | PASS: no findings. Its default ignore list skips test files |
+| gitleaks (`feed0d7..HEAD`) | PASS: no leaks |
+| Grype 0.124.0 (`dir:.`) | PASS: none. Its catalog includes `maunium.net/go/mautrix` v0.34.0 |
+| gosec (through golangci-lint) | No real issue in changed code. `codec.go:56` G407 is a false positive: the nonce is nil and GCM makes a random one. Other hits are in tests or in files this change does not touch |
+| actionlint, shellcheck, JSON syntax of the release and Renovate configs | PASS |
 | Charon import grep (`*.go`, `go.mod`, `go.sum`) | PASS (no hits) |
-| `go.mod`, `go.sum`, `sender.go`, `factory.go` | Unchanged |
-| govulncheck (go1.27.5 toolchain first on `PATH`) | PASS: no vulnerabilities |
-| Semgrep (`p/golang`, `p/secrets`) | PASS: no findings |
-| Grype (`dir:.`) | PASS: no vulnerabilities |
-| `check-suppressions.sh` | PASS: no suppressions on file |
-| gitleaks (the two commits) | PASS: no leaks |
-| golangci-lint with `gosec` only, `providers/matrix` and `transport` | PASS for non-test code. 4 hits in test files, all on made-up fixtures |
-| Trivy | **Not run** (not installed) |
-| CI, including CodeQL | **Not run**: the commits are not on a remote branch yet |
-| Docs build | **Not run**: the documentation is not written yet |
+| Root `go.mod`, `go.sum` | Unchanged |
 
-**CodeQL is not covered by this report.** When the pull request runs, check the `autobuild` log for
-"requires newer Go version" before counting a green result (see `CLAUDE.md`).
+Run govulncheck locally with the Go 1.27.5 `bin` directory first on `PATH`, or it fails to load the
+standard library.
 
-## 2. Security review
+### Not run
 
-### `Wrapper.HTTPClient`
+- **CodeQL does not count as covering this code.** When the pull request runs, the `autobuild` log
+  must show both modules and no "requires newer Go version" (see `CLAUDE.md`).
+- Trivy (not installed). CI itself. release-please and a Renovate dry run.
+- A negative test of the coverage script's "module not found" check, and `go mod verify` and
+  `go mod tidy -diff` for the module: the command was blocked by the session's permission check.
+  The first was read in the script.
+- Mutation testing.
+- The manual run of spec section 10. It is a release gate and this review does not replace it.
+
+## 3. Security review
 
 | Area | Result |
 |---|---|
-| Origin binding | Refused: other host, suffix host, trailing dot, other port, `https` to `http`, userinfo tricks, look-alike Unicode hosts, hand-built `URL` values with `Opaque` or a crafted `Host`. A request is sent only to the bound origin, or to what the validator returns |
-| Built-in validator | With HTTPS only, nothing reached the transport for loopback, `localhost`, `169.254.169.254`, RFC 1918, IPv6 ULA and link-local, IPv4-mapped loopback, `0.0.0.0` or plain `http` |
-| Redirects | Only `307`/`308` within the origin, checked again on each hop. A loop stops after 10, or at the factory's own `CheckRedirect` limit |
-| Retries and amplification | None added. `Send` and `retry.go` are unchanged |
-| Header smuggling | `Host`, `Content-Length`, `Transfer-Encoding`, `Trailer`, `Connection`, `Upgrade` and `Accept-Encoding` are removed in any letter case. Checked on the wire over HTTP/1.1, and over HTTP/2 with a probe |
-| Response limit | A 200 MiB gzip body (about 400 KB compressed) over HTTP/2 stopped at 1 MiB, with about 2 MiB allocated |
-| Request limit | Holds for known and unknown lengths; nothing is sent when it is exceeded |
-| Cookies | Not sent to, or stored from, a host the validator moved the request to |
-| Factory client | Copied, not modified. 50 concurrent requests passed under `-race` |
-| Errors | The guard's own errors quote no URL. `net/http` errors from `client.Do` can, as the doc comment says |
+| SSRF | Every request of the module, secret storage included, goes through the client from `Wrapper.HTTPClient`. The key filter wraps its transport and does not replace it. No other HTTP client, no discovery, no media |
+| Fail closed | No path sends plain text. Only five string fields leave the encryptor, and the provider checks them again. No failing probe returned content |
+| Secret leakage | mautrix errors are never wrapped or formatted. Logging is discarded on the client, the machine and the context. Panic values are dropped. Examples and fixtures use made-up credentials |
+| State sealing | AES-256-GCM, random nonce, HKDF-derived keys, version as additional data. A damaged or unknown blob is an error. Rollback of pins is a documented limit |
+| Sessions | Never persisted. Dropped when the account in the state changes, on a panic, and per room on any failed call |
+| Concurrency | The session cache is used only under the lock, `OnSkipped` runs outside it, `-race` is clean |
+| Retries and amplification | 2 retries per request with at most 2 s backoff, at most 3 restarts on `ErrConflict` |
+| Identity checks | A changed device key, a changed master key and a self-signing key that the pinned master did not sign all exclude the device. `Setup` writes nothing before the recovery key matches the published identity |
 
-As documented, neither URL validation nor the default client stops DNS rebinding.
+### Later hardening commits (`fac324b`, `010bf14`, `2822759`)
 
-### `matrix` encryption seam
+- Probes with one hostile cross-signed member skipped only that member, and the other recipient could
+  decrypt: zero, short, malformed and line-broken identity keys, a short self-signing key, a short
+  master key, a one-time key with a bad curve point, and a lone surrogate in a device entry.
+- Counting identity key claims only among eligible devices holds: ineligible devices stay below the
+  trust level mautrix needs to send a key, and the shared set is checked against the eligible set.
+- While the room key is shared, every answer goes through the `keys/claim` filter, so a `keys/query`
+  made by mautrix at that point would skip the key filter. No such path is reachable: every user
+  passed to the share already has a device list in the per-call store.
+- A 45 s fuzz run of `blunt`, `filterKeys` and `filterClaim` (inputs capped at 64 KiB) found no panic,
+  no length change and no invalid output.
 
-- With `Encrypt` true, no tested path sent plain text: nil encryptor, typed-nil function, encryptor
-  error, `null`, array, trailing data, extra key, key in another case, plain event content, line
-  break in `ciphertext` and an oversized result all sent nothing.
-- A repeated `ciphertext` key is harmless: the checked map is re-marshaled and sent, not the
-  encryptor's bytes.
-- With `Encrypt` false, the event type and body are built as before.
-- No error from the seam quotes the encryptor's output. The encryptor's own error is wrapped with
-  `%w`, so keeping secrets out of it is the implementation's duty, as the interface says. PR 2 must
-  hold to spec section 6.7.
-- `EncryptRequest.HomeserverURL` has **not** been validated when the encryptor receives it, and the
-  request carries the access token. The field comment says both.
-- Examples and fixtures use made-up credentials; the new example is compiled but not run.
+## 4. CI and release configuration
 
-### Mutation testing
+- The nested-module steps are inside the required jobs, so they gate merges. A failure in any module
+  stops the loop.
+- The "Test nested modules against this root" step was reproduced: `go work init` wrote the workspace
+  outside the checkout and the tests passed.
+- The govulncheck SARIF path rewrite ran without error, but with no findings, so it was **not**
+  exercised on a real result.
+- `release-please-config.json`: apart from MEDIUM-1, check the first release PR for the tag
+  `providers/matrix/e2ee/v0.1.0` and that the root tag keeps its `vX.Y.Z` form.
+- Only `maunium.net/go/mautrix` is held back from automerge and pinned by a test. The module's other
+  dependencies follow the normal rules.
 
-23 guards were broken one at a time on a scratch copy (capped, `-timeout 60s`): origin check,
-redirect guard, header removal, both size limits, cookie handling, factory client copy, the
-encrypted-content checks, the plain-text fallback and the registry strictness. 22 made a test fail.
-The one that survived is LOW-1.
+## 5. For the documentation commit
 
-## 3. Findings
-
-No CRITICAL, HIGH or MEDIUM findings.
-
-### LOW-1: no test fails if request trailers are no longer removed
-
-`transport/client.go`, `out.Trailer = nil`. Deleting the line leaves all tests passing, because
-HTTP/1.1 drops trailers on a request with a known length anyway. HTTP/2 does not: a probe with the
-line removed delivered `X-Trail` to the server. **The committed code is correct.**
-
-**Remediation**: add a test with an `httptest` server that has `EnableHTTP2` set, send a request with
-`Trailer`, and assert that `r.Proto` is HTTP/2 and `r.Trailer` is empty.
-
-### LOW-2: one sentence of the `HTTPClient` doc comment is misleading
-
-"A redirect target is validated first and then refused." reads as if every redirect is refused. It
-means a target outside the origin. The line is also not wrapped like the rest.
-
-**Remediation**: "A redirect target outside the origin is validated first and then refused."
-
-### LOW-3: `SECURITY.md` will not describe what PR 1 ships
-
-It describes `Send` only. `HTTPClient` has no retries, header allowlist or error sanitising, and an
-`Encryptor` receives the access token and an unvalidated homeserver URL. The spec updates
-`SECURITY.md` in PR 2, but both APIs are released with PR 1.
-
-**Remediation**: add these points to `SECURITY.md` in PR 1's documentation commit.
-
-## 4. Notes (no action required)
-
-- The allowlist checks the form of `ciphertext` but not of `sender_key`, `session_id` or
-  `device_id`, so a faulty encryptor could put text there. The encryptor is trusted host code.
-- In the registry, a misspelt key such as `"encrypted"` is ignored and the message goes out
-  unencrypted, as with any unknown key. The strictness covers wrong value types only.
-- `HTTPClient` fails a `HEAD` response that carries `Content-Encoding`.
-- A `307`/`308` is not followed when the request body has no `GetBody` (a plain stream): `net/http`
-  returns the `3xx` response. PR 2 should not rely on redirects for streamed bodies.
-- The `Encryptor` doc comment names the `e2ee` module, which does not exist until PR 2.
+- `SECURITY.md` says the library's packages import no third-party modules, and that Hermes ships no
+  `Encryptor`. Both need updating.
+- Note the MPL-2.0 licence of mautrix and `go.mau.fi/util`, the limits in LOW-2, and that CodeQL does
+  not yet cover the code.
