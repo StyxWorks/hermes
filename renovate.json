@@ -12,6 +12,8 @@
   "postUpdateOptions": ["npmDedupe", "gomodTidy"],
   "skipInstalls": false,
   "timezone": "America/New_York",
+  "prConcurrentLimit": 10,
+  "prHourlyLimit": 0,
   "dependencyDashboard": {
     "enabled": true
   },
@@ -20,13 +22,13 @@
   "minimumReleaseAge": null,
   "rebaseWhen": "auto",
   "rangeStrategy": "bump",
-  "automerge": true,
+  "automerge": false,
   "automergeType": "pr",
-  "platformAutomerge": true,
+  "platformAutomerge": false,
   "vulnerabilityAlerts": {
     "enabled": true,
     "dependencyDashboardApproval": false,
-    "automerge": true,
+    "automerge": false,
     "labels": ["security", "vulnerability"]
   },
   "customManagers": [
@@ -73,7 +75,7 @@
         "major"
       ],
       "enabled": false,
-      "automerge": true,
+      "automerge": false,
       "semanticCommitType": "fix",
       "semanticCommitScope": "deps"
     },
