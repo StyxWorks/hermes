@@ -33,7 +33,7 @@ No new provider is added. Delivery is **two PRs**:
 | 3 | Address and secret flags | Nothing machine-readable. |
 | 4 | Connection type, dialer | All 12 network providers use `transport`; `email` hands off to a host `Mailer`. Nothing dials raw TCP. |
 | 5 | Plain title and body | **Not met** for `discord`, `slack`, `telegram`: the title is sent as a top-level `title` key the service ignores. `email` strips line breaks from the body. |
-| 6 | No secrets in errors | Mostly met. The provider error excerpt is withheld only for secrets of 8 characters or more; `apprise`, `pinglet`, `webpush` quote configured (non-secret) values. |
+| 6 | No secrets in errors | Mostly met. The provider error excerpt is withheld only for secrets, and parts of secret URLs, of 8 characters or more; `apprise`, `pinglet`, `webpush` quote configured (non-secret) values. |
 | 7 | Format checks at build | **Not met.** Factories check `transport`, `mailer` and Matrix encryption only; wrong-typed values read as empty (`"ttl": "60"` silently means the default). |
 | 8 | No heavy SDKs | Met: root non-test code imports only the standard library and this module (`go.mod`'s `// indirect` lines come from the `lefthook` tool directive). No test keeps it so. |
 
@@ -56,8 +56,10 @@ wrapped; `e2ee` reports only Matrix error codes.
 `transport.Request` gains an **exported field**:
 
 ```go
-// Secrets holds secret configuration values of this request. A provider error excerpt that contains
-// one of them whole, ignoring case, is left out, however short it is. Empty strings are ignored.
+// Secrets holds secret values of this request, such as a token or the secret part of a URL. If the
+// provider's error message contains one, ignoring case, no excerpt of it is reported. A value shorter
+// than 8 characters counts only where no letter or digit is directly next to it. Empty strings are
+// ignored.
 Secrets []string
 ```
 
@@ -65,27 +67,56 @@ It is additive for keyed literals; an unkeyed `transport.Request{...}` literal s
 
 Changes:
 
-1. `Send` leaves out the excerpt when it, as written or percent-decoded, contains a `Secrets` value.
-   Every HTTP provider passes each of its secret values (§4.3), trimmed as sent; `apprise` passes
-   each URL, `ntfy` also the topic.
-2. No error quotes a configured value: `apprise` type and format, `pinglet` priority and level,
-   `webpush` urgency and topic.
-3. `Send`'s `create outbound request: %w` becomes a fixed message (a parse error would quote the
+1. `Send` checks the provider's message, as written and percent-decoded, against `Secrets` with that
+   rule, **before** it is cut to 100 characters, so a secret split by the cut is still found. The
+   existing 8-character-run check stays. The boundary condition keeps a short value such as `ab1` from
+   withholding every excerpt that happens to contain those letters inside a word.
+2. Each HTTP provider fills `Secrets` with its whole secret values, trimmed as sent, **and** the
+   secret parts below. `transport` does not guess which part of a URL is secret; the provider does.
+3. No error quotes a configured value: `apprise` type and format, `pinglet` priority and level,
+   `webpush` urgency and topic. Each keeps its `<provider>` prefix, which Charon matches.
+4. `Send`'s `create outbound request: %w` becomes a fixed message (a parse error would quote the
    URL).
+
+| Provider | Passed besides the whole secret values |
+|---|---|
+| discord | the token: the segment after the ID in `/webhooks/{id}/{token}`. Another path shape: the generic split |
+| slack | the last path segment (the existing regex fixes the shape) |
+| webhook, webpush (`endpoint`) | the generic split: every path segment and query value |
+| ntfy | the topic and every query value |
+| apprise | each of `urls`: the text after `://` split at `/ @ : ? & = ,`, without parsing it as a URL; after the first `?`, a piece followed by `=` is a parameter name (`to`, `user`) and is left out |
+| telegram | the part of `bot_token` after `:` |
+| gotify, matrix, notifiarr, pinglet, pushover | nothing: the whole value is the secret |
+
+Parts are passed as written and percent-decoded. The generic split and the `apprise` split leave out
+route and option words, so ordinary excerpts survive: `api`, `hook`, `hooks`, `webhook`, `webhooks`,
+`services`, `send`, `message`, `messages`, `notify`, `yes`, `no`, `true`, `false`, and `v` followed by
+digits. The splitting lives in one new package, `providers/internal/secretparts`, with its own tests.
+An excerpt that only happens to contain a part (a host piece of an `apprise` URL, or a path segment
+such as `1` standing alone) is lost; the status code is always reported.
 
 Limits, stated in the `Send` doc and `SECURITY.md`:
 
 - Errors from a host's `Mailer`, `TemplateRenderer` and `Encryptor` are wrapped unchanged.
 - A secret the user writes into `custom_template` can appear in a template parse error.
 - `Wrapper.HTTPClient` errors can quote URLs (existing).
+- A value shorter than 8 characters echoed directly against other letters or digits is shown.
+- A secret that is one of the skipped words, or sits in a URL's host name (outside `apprise`), is not
+  matched as a part.
+- A secret kept in a setting not marked secret (a key in a `gotify` `base_url` query) is covered only
+  by the 8-character rule.
 - A server that transforms a secret before echoing it (HTML entities, split values, up to 7
-  characters of a longer secret, host names) can still get it into the excerpt.
+  characters of a longer secret) can still get it into the excerpt.
 
-Proof: `providers/all/secrets_test.go` builds each provider with a marker in every secret (short
-where the format allows) and drives: a 400 reply echoing the whole request URL, headers and body; a
-transport error quoting them; a validator error quoting the URL; template parse and execution errors;
-an invalid value in each secret. No error may contain a marker. Secret keys are a hand-written table
-in the test.
+Proof: `providers/all/secrets_test.go` builds each provider with a marker in every secret and
+drives: a 400 reply echoing the whole request URL, headers and body; a transport error quoting them;
+a validator error quoting the URL; template parse and execution errors; an invalid value in each
+secret; a secret that straddles the 100-character cut. For every URL-shaped secret and for
+`bot_token`, further replies echo **only the secret part** (for example just the webhook token),
+plain, as `key=<part>` and percent-encoded, with a short part (under 8 characters) where the format
+allows. No error may contain a marker. Unrelated excerpts (`invalid_payload`, `no_service`, `chat
+not found`, `invalid api version`) must still be shown. Secret keys and parts are a hand-written
+table in the test.
 
 ### 3.2 Plain title and body (requirement 5)
 
@@ -103,15 +134,19 @@ payload**, not a setting. The rule applies only when the payload has no `content
 | `title` absent, empty or not a string | `message`, as today |
 | `message` not a string | `message`, as today (title not added) |
 | `title` but no `message` key | the existing "requires ..." error |
-| Telegram payload with `parse_mode` | `message`, as today: an unescaped title or a cut could break the markup and lose the message |
+| Telegram payload with `parse_mode` or `entities` | `message`, as today: a title or a cut could break the markup or shift the entity offsets and lose the message |
 
 No markup is added.
 
-**Length.** A message delivered today must still be delivered. If `message` alone fits the service
-limit but the combined text does not, cut the combined text to the limit on a rune boundary: Discord
-2000, Telegram 4096. Judge "`message` fits" in runes and cut to that many UTF-16 code units, the
-strictest way the service could count. If `message` alone is over the limit, nothing is cut. Slack
-truncates long text itself, so no cut. Implementation confirms both limits against the service docs.
+**Length.** A message delivered today must still be delivered. The limits are Discord 2000 and
+Telegram 4096, counted in UTF-16 code units, the strictest way the service could count:
+
+1. If the combined text is within the limit, send it.
+2. Else, if `message` alone is within it, cut the combined text to the limit, on a rune boundary.
+3. Else send `message` alone, as today.
+
+Slack truncates long text itself, so no cut. Implementation confirms both limits against the service
+docs.
 
 The change also affects custom templates that output `title` and `message` but no `content`/`text`,
 including Charon's "detailed" shape.
@@ -173,11 +208,19 @@ type Setting struct {
     Destination  bool     // see §4.3
     Advanced     bool     // may be collapsed in a form
     HostProvided bool     // the host's code supplies it, not the user
-    Needs        string   // key of a HostProvided setting without which this one must stay off
+    Needs        string   // key of the HostProvided setting this one depends on; see below
+    FormerKeys   []FormerKey // earlier names of Key, which New rejects
     Help         string
     Example      string
     Default      string   // the value used when unset, in string form; see below
     Choices      []Choice // InputSelect only
+}
+
+// FormerKey is an earlier name of a setting, for a host migrating stored settings.
+type FormerKey struct {
+    _    struct{}
+    Key  string // the old config key
+    Note string // empty: a stored value works unchanged under the new key; else what differs
 }
 
 type Description struct {
@@ -219,7 +262,25 @@ Contract:
 - Every error a built-in factory returns is a `*SettingError`. The text is what it is today, or what
   `Send` says today, so no message changes. `Send` returns it too, since it runs the same check.
   `New`'s "no provider registered" error is not one.
-- A rename rejection (`gotify: url`, `matrix: homeserver_url`) names the **new** key.
+- An error about two settings names one: `encryptor` for `encrypt` without an encryptor,
+  `vapid_private_key` for a VAPID pair that does not match, and the group's first key for
+  `ExactlyOne`.
+- `Needs` is the machine-readable dependency: the named key is a `HostProvided` setting in the same
+  description, and it must be supplied whenever this setting is on (a `bool` that is true; any other
+  type that is non-empty). `New` fails otherwise, naming the needed key. A host offers this setting
+  only if it can supply that one. Today: `matrix` `encrypt` needs `encryptor`.
+- **Former names.** A renamed setting lists its old keys in `FormerKeys`, and they are never removed.
+  A factory rejects a config that holds one (even as nil) with a `SettingError` naming the **new**
+  key; the message is unchanged, `gotify: config["url"] was renamed to config["base_url"]`. The
+  rejection is driven by the description (`regconfig.CheckFormerKeys(description, config)`), which
+  replaces the two hand-written checks, so the list and the behaviour cannot differ. A former name is
+  never a current key of the same provider. The two that exist (both v0.10.0):
+
+  | Provider | Former key | Now | Note |
+  |---|---|---|---|
+  | gotify | `url` | `base_url` | The old value was the full message address, posted to as given. `base_url` gets `/message` appended unless its path already ends in it, so check a stored link that does not end in `/message`. |
+  | matrix | `homeserver_url` | `base_url` | none: the value works unchanged |
+
 - `RegisterDescription` and `Describe` normalise names as `Register` and `New` do
   (`ToLower(TrimSpace)`). Both deep-copy, so neither side can change stored data.
 - A host lists providers with `RegisteredTypes()` plus `Describe`. A provider with no description
@@ -234,7 +295,8 @@ Contract:
   under "other".
 - Descriptions live in `providers/<name>/describe.go` (unexported), registered from the same `init`
   as the factory. Shared entries come from helpers in `providers/internal/regconfig`. No new package.
-- Factories are not generated from descriptions; only type checking is driven by them (§4.5).
+- Factories are not generated from descriptions; only the former-key and type checks are driven by
+  them (§4.5).
 
 **`template` contract** (help text and doc comment). `minimal` and `detailed` use the built-in
 payload. `custom`, unset or any other value uses `custom_template` if it is non-empty, else
@@ -303,12 +365,14 @@ All in `providers/all`; test code only.
 1. **Presence.** Every registered name has a description with a matching `Name`, display name, at
    least one known category, a connection, labels and help. `Choices` exist exactly for selects; the
    `Default` and `Example` rules of §4.1 hold; `ExactlyOne` names described keys that are not
-   `Required`; `Needs` names a described `HostProvided` object setting.
+   `Required`; `Needs` names a described `HostProvided` object setting; former keys are unique within
+   a provider and none is a current key of it.
 2. **Keys read equal keys described (source check).** Parse each `providers/*` package with `go/ast`
    and find its `notify.Register` calls (by the call, not by file name): exactly one, with a function
    literal. Its config parameter may appear only as `config["literal"]`,
-   `regconfig.XField(config, "literal")` or `regconfig.CheckTypes(description, config)`; any other
-   use fails. The literals equal the described keys plus a test-owned list of rejected old names.
+   `regconfig.XField(config, "literal")`, `regconfig.CheckFormerKeys(description, config)` or
+   `regconfig.CheckTypes(description, config)`; any other use fails. The literals equal the described
+   keys exactly.
 3. **Config fields equal described keys.** By reflection, the exported fields of each sender's `cfg`,
    in snake_case (one exception: `URLs` is `urls`), equal the described keys without `transport`.
 4. **Wiring.** A hand-written fixture per provider has a distinct valid value for every key (a key
@@ -320,11 +384,13 @@ All in `providers/all`; test code only.
    each `ExactlyOne` group succeed, once per member; both members or none fail. Each choice value is
    accepted; an unknown one is rejected (except `template`); a wrong Go type is rejected; each
    non-empty `Example` builds; `encrypt` without `encryptor` fails. Every failure is checked with
-   `errors.As` for `*SettingError` with the expected `Provider` and `Key`.
+   `errors.As` for `*SettingError` with the expected `Provider` and `Key`. Each former key is
+   rejected under its new key; the existing `gotify` and `matrix` rename tests stay as the
+   hand-written check that neither entry goes missing.
 7. **Stable names.** `providers/all/testdata/settings.golden` records, per provider: categories,
    connection, `SelfHosted`, `ExactlyOne`, whether `HostCode` is set; per setting: key, type, flags,
-   `Needs`; and every choice value. Regenerate with `-update`. A removed or renamed key or choice is
-   a breaking change.
+   `Needs`; every choice value; and every former key with whether it has a `Note`. Regenerate with
+   `-update`. A removed or renamed key or choice is a breaking change; a former key is never removed.
 8. **No provider left out.** Every `providers/*` directory, other than nested modules, whose
    non-test files call `notify.Register` is blank-imported in `all.go`.
 
@@ -423,13 +489,19 @@ Charon pins v0.7.2 and hand-codes per-type facts in
 | `FlagKey`, `FlagDefault`, the allowlist | Charon policy |
 | `TypedSettings`, `NativeDetailedTemplate` | Charon |
 
-The column mapping in `providerConfigMap` and the preview placeholders stay in Charon.
+The column mapping in `providerConfigMap` and the preview placeholders stay in Charon. A host that
+stores settings by key migrates them with `FormerKeys`. Charon keeps the Gotify address in its own
+column, so only the mapping changes for it.
 
-**PR A** needs no code change. Discord, Slack and Telegram messages now start with the title.
+**PR A** needs the v0.10.0 `gotify` rename, as **any** Hermes bump past v0.9.x does: in
+`providerConfigMap` (`services/notify_provider_adapter.go`), `case "gotify"`, `config["url"]` becomes
+`config["base_url"]`. Without it every Gotify send and preview fails. A stored Gotify link that does
+not end in `/message` now has it appended. Charon does not link `matrix`. Nothing else needs a code
+change; Discord, Slack and Telegram messages now start with the title.
 
 **PR B** needs, in the same dependency bump:
 
-1. The v0.10.0 rename first (`gotify` `url` to `base_url`).
+1. The v0.10.0 rename, if it was not already taken with PR A.
 2. **`classifyProviderTestFailure`** (`api/handlers/notification_provider_handler.go`). Its
    `pinglet`/`apprise` settings rules use `strings.HasPrefix(errText, "pinglet "/"apprise ")`.
    Settings errors now come from `buildNotifySender`, wrapped as
@@ -459,30 +531,35 @@ servers and marker loops are bounded in the test.
 **Gate G** (every code commit): `go build ./...`, `go vet ./...`, `staticcheck ./...`, capped
 `bash scripts/test-coverage.sh`.
 
-**Gate G+** (A1 and B3): gate G, then as `ci.yml` does: `go vet -tags=integration ./...` and capped
+**Gate G+** (A1, A2 and B3): gate G, then as `ci.yml` does: `go vet -tags=integration ./...` and capped
 `go test -timeout 60s -tags=integration ./...` at the root; `go vet -tags=integration ./...` in
 `providers/matrix/e2ee` with `GOWORK=off`; and, with `GOWORK` naming a temporary file outside the
 checkout, `go work init . ./providers/matrix/e2ee` and capped `go test -timeout 60s ./...` in the
 module.
+
+Neither PR body may have a line starting with a conventional type (such as `feat:` or `fix:`), or
+with `BREAKING CHANGE` unless it is meant to be read as one. Merge with a merge commit, so each commit
+reaches `main` with its own type.
 
 ### PR A (this branch, after merging `origin/development`)
 
 | # | Commit | Scope and files | Gate |
 |---|---|---|---|
 | A0 | `docs: plan ...` | this spec (committed, then its revision) | |
-| A1 | `fix: keep configured secrets out of send errors` | `transport/wrapper.go`, `hint_filter.go`, tests; each HTTP provider passes `Secrets`; stop quoting values; `providers/all/secrets_test.go` | G+ |
-| A2 | `fix: deliver the title in discord, slack and telegram` | the three providers; `providers/all/content_test.go` | G |
-| A3 | `fix(email): keep line breaks in the body` | `providers/email` | G |
-| A4 | `docs: record the delivery and secrecy fixes` | `SECURITY.md`, `docs/INTEGRATION.md`, `docs/providers/{discord,slack,telegram,email}.md` | docs site build |
+| A1 | `feat(transport): add Request.Secrets` | the field and its filtering: `transport/wrapper.go`, `hint_filter.go`, unit tests of the matching rule | G+ |
+| A2 | `fix: keep configured secrets out of send errors` | each HTTP provider passes `Secrets`; `providers/internal/secretparts`; stop quoting values; fixed create-request message; `providers/all/secrets_test.go` | G+ |
+| A3 | `fix: deliver the title in discord, slack and telegram` | the three providers; `providers/all/content_test.go` | G |
+| A4 | `fix(email): keep line breaks in the body` | `providers/email` | G |
+| A5 | `docs: record the delivery and secrecy fixes` | `SECURITY.md`, `docs/INTEGRATION.md`, `docs/providers/{discord,slack,telegram,email}.md` | docs site build |
 
-The commit body of A1 names the new exported field. `qa-security` runs on PR A before it merges.
+`qa-security` runs on PR A before it merges.
 
 ### PR B (new branch off `development` after PR A merges)
 
 | # | Commit | Scope and files | Depends | Gate |
 |---|---|---|---|---|
 | B1 | `feat: add provider descriptions and setting errors` | `description.go`, `setting_error.go`, tests, `example_test.go`; `regconfig` shared settings | A | G |
-| B2 | `feat: describe every built-in provider` | 13 `describe.go` and `register.go`; §4.4 items 1-5, 7, 8 | B1 | G |
+| B2 | `feat: describe every built-in provider` | 13 `describe.go` and `register.go`; `regconfig.CheckFormerKeys`; §4.4 items 1-5, 7, 8 | B1 | G |
 | B3 | `feat!: check settings when a provider is built` | each `validate()`; `regconfig.CheckTypes`; §4.4 item 6; update tests that use placeholder values | B2 | G+ |
 | B4 | `test: keep the root module free of third-party imports` | `dependencies_test.go` | | G |
 | B5 | `docs: document provider descriptions and host rules` | below | B3 | docs site build |
@@ -496,7 +573,8 @@ and a negative `webpush` `ttl`.
 B5: `ARCHITECTURE.md` new §3.11 "Describing a provider" (required for every new provider, including
 those tracked in #116); §3.1 `describe.go`; §3.5 allowed forms of config access and the
 `cfg`/`wrapper` field names; §3.8 conformance tests; §3.9 construction checks; §3.10 categories as
-data, renamed keys and choices; dialer and dependency rules. `docs/INTEGRATION.md` "Describing
+data; renaming a key adds a `FormerKeys` entry, and renamed choices are breaking; dialer and dependency
+rules. `docs/INTEGRATION.md` "Describing
 providers" with the host rules of §5. `README.md` short paragraph, including nested-module imports.
 `docs/providers/*.md` build-time errors. `ExampleDescribe` is in B1.
 
@@ -507,7 +585,7 @@ Nothing under `providers/matrix/e2ee` changes, so it gets no release.
 
 | Question | Recommended answer |
 |---|---|
-| Release PR A on its own, or batch it? | Batch, unless Charon needs the titles now. The secrecy gap is narrow (a server echoing a secret shorter than 8 characters). |
+| Release PR A on its own, or batch it? | Batch, unless Charon needs the titles now. The secrecy gap is narrow (a server echoing a secret, or URL token, shorter than 8 characters). Either way Charon needs the Gotify rename. |
 | Near the length limit, cut title plus body, or send the body alone? | Cut: the title names the event. The body's tail is lost, which sending the body alone would avoid. |
 | Mark the `webhook` and `ntfy` URLs secret? | Yes. Charon may still show them; that is its policy. |
 | Report `pinglet` as not self-hosted? | Yes; Charon keeps its own override. |
@@ -520,13 +598,15 @@ Nothing under `providers/matrix/e2ee` changes, so it gets no release.
 
 PR A:
 
-- [ ] The §3.1 marker test and §3.2 title/body test pass for every provider; each row of the §3.2
-      table and the length rule have a test.
+- [ ] The §3.1 marker test, including the secret-part echoes and the excerpts that must survive, and
+      the §3.2 title/body test pass for every provider; each row of the §3.2 table and each of the
+      three length steps have a test.
 
 PR B:
 
 - [ ] All 13 providers return a description; §4.4 tests pass and each fails when its property is
       broken (checked once on a scratch copy, capped).
+- [ ] Both former keys are listed, rejected under their new key and in the golden file.
 - [ ] Every §4.5 rule has a test; every factory error is a `*SettingError`; no error echoes a value.
 
 Both:
