@@ -145,6 +145,8 @@ Telegram 4096, counted in UTF-16 code units, the strictest way the service could
 
 1. If the combined text is within the limit, send it.
 2. Else, if `message` alone is within it, cut the combined text to the limit, on a rune boundary.
+   If that would keep none of a non-empty `message`, send `message` alone: a body is never cut away
+   entirely. With an empty `message` the title is cut.
 3. Else send `message` alone, as today.
 
 Slack truncates long text itself, so no cut. Implementation confirms both limits against the service
