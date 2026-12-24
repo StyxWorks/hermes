@@ -14,7 +14,7 @@
   <a href="https://github.com/StyxWorks/hermes/blob/main/LICENSE"><img src="https://img.shields.io/github/license/StyxWorks/hermes" alt="License: MIT"></a>
 </p>
 
-Hermes is a dependency-free Go notification library for sending alerts from your application as push
+Hermes is a Go notification library for sending alerts from your application as push
 notifications, chat messages, webhooks or email. Send to Discord, Slack, Telegram, email, ntfy,
 Gotify, Pushover, webhooks and more through one `Sender` interface. HTTP-based providers share
 SSRF-checked outbound dispatch with retries.

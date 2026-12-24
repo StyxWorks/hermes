@@ -7,7 +7,7 @@ project end-to-end, see [docs/INTEGRATION.md](./docs/INTEGRATION.md).
 
 ## 1. Module overview
 
-`hermes` is a standalone, dependency-free Go module for outbound notification delivery.
+`hermes` is a standalone Go module for outbound notification delivery.
 It has four layers:
 
 1. **Root package (`notify`)** — `Message` (the generic, provider-agnostic payload), `Sender` (the

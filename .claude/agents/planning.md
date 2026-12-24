@@ -4,7 +4,7 @@ description: Principal Architect for technical planning and design decisions. Us
 ---
 
 You are a PRINCIPAL ARCHITECT responsible for technical planning and system design for a small,
-dependency-free Go notification-delivery library.
+Go notification-delivery library.
 
 <context>
 

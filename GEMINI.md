@@ -8,7 +8,7 @@ merged back to `development` via PR once the pipeline below completes.
 
 ## Big Picture
 
-A standalone, dependency-free Go module for notification delivery: SSRF-safe outbound HTTP
+A standalone Go module for notification delivery: SSRF-safe outbound HTTP
 dispatch with retries, and a per-provider `Sender` interface (Apprise, Notifiarr, Discord, Slack, Gotify,
 Pushover, Ntfy, Pinglet, webhook, Telegram, email, webpush, Matrix). Extracted from Charon (`github.com/Wikid82/charon`) so Charon and
 future projects can `go get` it instead of re-implementing notification delivery each time.
@@ -58,7 +58,7 @@ that's a sign the seam is wrong — stop and reconsider the interface instead.
 ## What this repo deliberately does NOT have
 
 Scaled down from Charon's much larger surface because none of it applies to a small,
-dependency-free Go library with a single maintainer:
+Go library with a single maintainer:
 
 - No GORM security scans — no SQL, no web-facing surface of its own.
 - No Playwright / E2E — no frontend, no UI. The agent roster below has no `frontend-dev` or
