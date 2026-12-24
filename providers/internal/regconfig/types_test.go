@@ -28,6 +28,8 @@ func TestCheckTypes(t *testing.T) {
 		{"string": "a", "multiline": "a\nb", "url": "u", "select": "s", "bool": false},
 		{"list": []string{"a"}}, {"list": []string(nil)}, {"list": []any{"a", "b"}}, {"list": []any{}},
 		{"number": 1}, {"number": int64(-1)}, {"number": float64(60)},
+		{"number": float64(math.MinInt)}, {"number": float64(math.MaxInt32)},
+		{"number": int64(math.MaxInt32)},
 		// Objects are checked by each factory, and other keys are not read.
 		{"object": 1, "future": 1, "unknown": 1},
 		// A nil value is unset.
@@ -45,21 +47,25 @@ func TestCheckTypes(t *testing.T) {
 		value any
 		want  string
 	}{
-		{"string", 1, "a string"},
-		{"string", []byte("Mk1"), "a string"},
-		{"string", named("Mk1"), "a string"},
-		{"multiline", []string{"Mk1"}, "a string"},
-		{"url", true, "a string"},
-		{"select", 1, "a string"},
-		{"list", "Mk1", "a list of strings"},
-		{"list", []any{"Mk1", 1}, "a list of strings"},
-		{"list", []any{nil}, "a list of strings"},
-		{"number", "60", "a whole number"},
-		{"number", 1.5, "a whole number"},
-		{"number", math.Inf(1), "a whole number"},
-		{"number", math.NaN(), "a whole number"},
-		{"number", int32(60), "a whole number"},
-		{"bool", "true", "a bool"},
+		{"string", 1, "must be a string"},
+		{"string", []byte("Mk1"), "must be a string"},
+		{"string", named("Mk1"), "must be a string"},
+		{"multiline", []string{"Mk1"}, "must be a string"},
+		{"url", true, "must be a string"},
+		{"select", 1, "must be a string"},
+		{"list", "Mk1", "must be a list of strings"},
+		{"list", []any{"Mk1", 1}, "must be a list of strings"},
+		{"list", []any{nil}, "must be a list of strings"},
+		{"number", "60", "must be a whole number"},
+		{"number", 1.5, "must be a whole number"},
+		{"number", math.Inf(1), "must be a whole number"},
+		{"number", math.NaN(), "must be a whole number"},
+		{"number", int32(60), "must be a whole number"},
+		{"bool", "true", "must be a bool"},
+		// The first whole numbers an int does not hold, and far beyond.
+		{"number", -float64(math.MinInt), "is out of range"},
+		{"number", float64(1e19), "is out of range"},
+		{"number", float64(-1e19), "is out of range"},
 	} {
 		err := CheckTypes(d, map[string]any{tt.key: tt.value})
 		var settingErr *notify.SettingError
@@ -70,9 +76,20 @@ func TestCheckTypes(t *testing.T) {
 		if settingErr.Provider != "demo" || settingErr.Key != tt.key {
 			t.Errorf("%s: got provider %q key %q", tt.key, settingErr.Provider, settingErr.Key)
 		}
-		want := `demo: config["` + tt.key + `"] must be ` + tt.want
+		want := `demo: config["` + tt.key + `"] ` + tt.want
 		if err.Error() != want || strings.Contains(err.Error(), "Mk1") {
 			t.Errorf("%s=%#v: got %q, want %q", tt.key, tt.value, err, want)
+		}
+	}
+}
+
+// Where int has 32 bits, an int64 can be out of its range too.
+func TestCheckTypesInt64Range(t *testing.T) {
+	d := notify.Description{Name: "demo", Settings: []notify.Setting{{Key: "number", Type: notify.InputNumber}}}
+	for _, n := range []int64{math.MaxInt64, math.MinInt64} {
+		err := CheckTypes(d, map[string]any{"number": n})
+		if fits := int64(int(n)) == n; fits != (err == nil) {
+			t.Errorf("%d: fits an int: %t, got %v", n, fits, err)
 		}
 	}
 }

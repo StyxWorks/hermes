@@ -67,8 +67,9 @@ type Config struct {
 	// omits it. A non-empty "discord.color" rendered by a template wins.
 	Color string
 
-	// BaseURL overrides https://notifiarr.com, for a proxy or a test server.
-	// The API key is sent to it. Userinfo, query and fragment are rejected.
+	// BaseURL overrides https://notifiarr.com, for a proxy or a test server:
+	// an http or https URL with a host name. The API key is sent to it.
+	// Userinfo, query and fragment are rejected.
 	// The resulting URL is still validated by the Wrapper's URLValidator.
 	BaseURL string
 
@@ -189,7 +190,7 @@ func resolveBaseURL(raw string) (string, error) {
 		return defaultBaseURL, nil
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Hostname() == "" {
 		return "", errors.New("notifiarr base URL is invalid")
 	}
 	if !regconfig.IsHTTP(u) {

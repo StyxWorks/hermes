@@ -62,8 +62,8 @@ type Config struct {
 	// BaseURL is the root of the Apprise API server, e.g.
 	// "http://apprise.internal:8000". Required: Apprise API has no
 	// documented public/hosted instance, so unlike providers/ntfy or
-	// providers/pinglet there is no default host. Userinfo, query and
-	// fragment are rejected. The resulting URL is still validated by the
+	// providers/pinglet there is no default host. It must be an http or https
+	// URL with a host name; userinfo, query and fragment are rejected. The resulting URL is still validated by the
 	// Wrapper's URLValidator — a private-network/plain-HTTP BaseURL (the
 	// common case for a self-hosted Apprise server) requires the same
 	// WithAllowHTTP(true)/WithURLValidator override documented for
@@ -339,7 +339,7 @@ func resolveBaseURL(raw string) (string, error) {
 		return "", fmt.Errorf("apprise base URL is not configured")
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Hostname() == "" {
 		return "", fmt.Errorf("apprise base URL is invalid")
 	}
 	if !regconfig.IsHTTP(u) {

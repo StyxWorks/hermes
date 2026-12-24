@@ -90,8 +90,8 @@ values on a client from the typed constructor. Wrong Go types are checked by `no
 - `vapid_subject`: missing, or not starting with `mailto:` or `https://`.
 - `endpoint`: missing, or not an `http` or `https` URL with a host.
 - `p256dh`, `auth`: missing, not unpadded base64url, or the wrong length.
-- `ttl`: negative, fractional, or a Go type other than `int`, `int64` or `float64` (an `int32` or
-  `uint` is an error).
+- `ttl`: negative, fractional, outside the range of `int`, or a Go type other than `int`, `int64` or
+  `float64` (an `int32` or `uint` is an error).
 - `urgency`, `topic`: not a value described above.
 
 The messages for `endpoint`, `p256dh` and `auth` read like the send-time ones

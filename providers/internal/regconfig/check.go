@@ -17,8 +17,8 @@ func Invalid(provider, key string, err error) error {
 }
 
 // CheckTypes returns a *notify.SettingError if config holds, for one of d's
-// settings, a value of a Go type that the setting's Type does not take. An
-// absent or nil value is unset. Each factory checks its own objects, and keys d
+// settings, a value of a Go type that the setting's Type does not take, or a
+// number outside the range of int. An absent or nil value is unset. Each factory checks its own objects, and keys d
 // does not describe are not read.
 func CheckTypes(d notify.Description, config map[string]any) error {
 	for _, s := range d.Settings {
@@ -26,32 +26,30 @@ func CheckTypes(d notify.Description, config map[string]any) error {
 		if value == nil {
 			continue
 		}
-		if want := mismatch(s.Type, value); want != "" {
-			return Invalid(d.Name, s.Key, fmt.Errorf("%s: config[%q] must be %s", d.Name, s.Key, want))
+		if problem := typeProblem(s.Type, value); problem != "" {
+			return Invalid(d.Name, s.Key, fmt.Errorf("%s: config[%q] %s", d.Name, s.Key, problem))
 		}
 	}
 	return nil
 }
 
-// mismatch returns what value must be for a setting of type t, or "" if it is
-// that already.
-func mismatch(t notify.InputType, value any) string {
+// typeProblem returns what is wrong with value for a setting of type t, or ""
+// if nothing is.
+func typeProblem(t notify.InputType, value any) string {
 	switch t {
 	case notify.InputString, notify.InputMultiline, notify.InputURL, notify.InputSelect:
 		if _, ok := value.(string); !ok {
-			return "a string"
+			return "must be a string"
 		}
 	case notify.InputList:
 		if !isStringList(value) {
-			return "a list of strings"
+			return "must be a list of strings"
 		}
 	case notify.InputNumber:
-		if !isWholeNumber(value) {
-			return "a whole number"
-		}
+		return numberProblem(value)
 	case notify.InputBool:
 		if _, ok := value.(bool); !ok {
-			return "a bool"
+			return "must be a bool"
 		}
 	}
 	return ""
@@ -73,15 +71,29 @@ func isStringList(value any) bool {
 	return false
 }
 
-// isWholeNumber reports whether IntField reads value without losing a part.
-func isWholeNumber(value any) bool {
+// numberProblem is typeProblem for a number: IntField must read value without
+// losing a part of it.
+func numberProblem(value any) string {
+	const outOfRange = "is out of range"
 	switch n := value.(type) {
-	case int, int64:
-		return true
+	case int:
+		return ""
+	case int64:
+		if int64(int(n)) != n {
+			return outOfRange
+		}
+		return ""
 	case float64:
-		return n == math.Trunc(n) && !math.IsInf(n, 0)
+		// An infinity is its own Trunc, and NaN is not equal to itself.
+		if n == math.Trunc(n) && !math.IsInf(n, 0) {
+			// -MinInt is one more than MaxInt, and exact as a float64.
+			if n < float64(math.MinInt) || n >= -float64(math.MinInt) {
+				return outOfRange
+			}
+			return ""
+		}
 	}
-	return false
+	return "must be a whole number"
 }
 
 // IsHTTP reports whether u is an http or https URL.

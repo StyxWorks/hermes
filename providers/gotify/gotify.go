@@ -17,8 +17,9 @@ import (
 // Config configures a Gotify Sender.
 type Config struct {
 	// BaseURL is the Gotify server address, e.g. https://gotify.example.com,
-	// sub-path allowed. /message is appended unless the path already ends in
-	// it. Userinfo and a fragment are rejected. Required.
+	// sub-path allowed: an http or https URL with a host name. /message is
+	// appended unless the path already ends in it. Userinfo and a fragment are
+	// rejected. Required.
 	BaseURL string
 
 	// Token is the Gotify application token, sent as the X-Gotify-Key
@@ -112,7 +113,7 @@ func messageURL(raw string) (string, error) {
 		return "", fmt.Errorf("gotify base URL is not configured")
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme == "" || u.Host == "" {
+	if err != nil || u.Scheme == "" || u.Hostname() == "" {
 		return "", fmt.Errorf("gotify base URL is invalid")
 	}
 	if !regconfig.IsHTTP(u) {

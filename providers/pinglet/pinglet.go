@@ -54,8 +54,8 @@ type Config struct {
 
 	// BaseURL overrides the Pinglet API base (default
 	// https://pinglet.dev). Pinglet documents no self-hosted deployment,
-	// so this is a test/compatible-host override. Userinfo, query and
-	// fragment are rejected. Optional. The resulting URL is still
+	// so this is a test/compatible-host override: an http or https URL with a
+	// host name. Userinfo, query and fragment are rejected. Optional. The resulting URL is still
 	// validated by the Wrapper's URLValidator.
 	BaseURL string
 
@@ -231,7 +231,7 @@ func resolveBaseURL(raw string) (string, error) {
 		return defaultBaseURL, nil
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Hostname() == "" {
 		return "", fmt.Errorf("pinglet base URL is invalid")
 	}
 	if !regconfig.IsHTTP(u) {

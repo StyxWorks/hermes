@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"maps"
+	"math"
 	"net/http"
 	"reflect"
 	"slices"
@@ -67,6 +68,7 @@ func apiBaseCases(provider string) []constructionCase {
 		"ftp://Mk1.example.test":           scheme,
 		"Mk1.example.test":                 scheme,
 		"https:///Mk1":                     scheme,
+		"https://:443/Mk1":                 scheme,
 		"https://Mk1@api.example.test":     parts,
 		"https://api.example.test?k=Mk1":   parts,
 		"https://api.example.test/Mk1?":    parts,
@@ -99,6 +101,7 @@ func constructionCases(t *testing.T) map[string][]constructionCase {
 
 	return map[string][]constructionCase{
 		"apprise": {
+			one("base_url", "https://:443/Mk1", "apprise base URL is invalid"),
 			one("base_url", "", "apprise base URL is not configured"),
 			one("base_url", "Mk1", "apprise base URL is invalid"),
 			one("base_url", "ftp://Mk1.example.test", "apprise base URL must use http or https"),
@@ -127,6 +130,7 @@ func constructionCases(t *testing.T) map[string][]constructionCase {
 			one("recipients", []string{" ", ""}, "email: no recipients configured"),
 		},
 		"gotify": {
+			one("base_url", "https://:443/Mk1", "gotify base URL is invalid"),
 			one("base_url", "", "gotify base URL is not configured"),
 			one("base_url", "//Mk1.example.test", "gotify base URL is invalid"),
 			one("base_url", "ftp://Mk1.example.test", "gotify base URL must use http or https"),
@@ -134,6 +138,7 @@ func constructionCases(t *testing.T) map[string][]constructionCase {
 				"gotify base URL must not contain userinfo or a fragment"),
 		},
 		"matrix": {
+			one("base_url", "https://:443/Mk1", "matrix base URL is invalid"),
 			one("base_url", " ", "matrix base URL is not configured"),
 			one("base_url", "Mk1", "matrix base URL is invalid"),
 			one("base_url", "ftp://Mk1.example.test", "matrix base URL must use http or https"),
@@ -150,6 +155,7 @@ func constructionCases(t *testing.T) map[string][]constructionCase {
 				send: "matrix encryption is on but no encryptor is configured"},
 		},
 		"notifiarr": {
+			one("base_url", "https://:443/Mk1", "notifiarr base URL is invalid"),
 			one("api_key", "", "notifiarr API key is not configured"),
 			one("api_key", "Mk1", "notifiarr API key must be 16-128 characters of letters, digits, '_' or '-'"),
 			one("channel_id", " ", "notifiarr channel ID is not configured"),
@@ -163,6 +169,7 @@ func constructionCases(t *testing.T) map[string][]constructionCase {
 		"ntfy": {
 			one("url", " ", "ntfy topic URL is not configured"),
 			one("url", "Mk1", "ntfy topic URL is invalid"),
+			one("url", "https://:443/Mk1", "ntfy topic URL is invalid"),
 			one("url", "ftp://ntfy.example.test/Mk1", "ntfy topic URL must use http or https"),
 			one("url", "https://ntfy.example.test/Mk1.x", "ntfy topic is invalid"),
 			one("url", "https://ntfy.example.test/", "ntfy topic URL has no topic"),
@@ -172,6 +179,7 @@ func constructionCases(t *testing.T) map[string][]constructionCase {
 				want: "ntfy topic URL has no topic"},
 		},
 		"pinglet": {
+			one("base_url", "https://:443/Mk1", "pinglet base URL is invalid"),
 			one("namespace", "", "pinglet namespace is not configured"),
 			one("namespace", "Mk1/x", "pinglet namespace is invalid"),
 			one("topic", "", "pinglet topic is not configured"),
@@ -227,6 +235,7 @@ func constructionCases(t *testing.T) map[string][]constructionCase {
 				"webpush: build VAPID header: webpush: endpoint is not a valid URL"),
 			one("endpoint", "ftp://push.example.test/Mk1", "webpush: endpoint must use http or https"),
 			one("endpoint", "https:///Mk1", "webpush: endpoint must use http or https"),
+			one("endpoint", "https://:443/Mk1", "webpush: endpoint must use http or https"),
 			one("p256dh", "", "webpush: p256dh is not configured"),
 			one("p256dh", "Mk1!", "webpush: encrypt payload: webpush: p256dh: invalid base64url encoding: "+
 				"illegal base64 data at input byte 3"),
@@ -416,5 +425,19 @@ func TestTelegramSendsTheTrimmedToken(t *testing.T) {
 	}
 	if path != "/bot0000:FAKE/sendMessage" {
 		t.Errorf("path = %q", path)
+	}
+}
+
+// A ttl that no int holds is out of range on every architecture, whichever way
+// a conversion would have turned it.
+func TestTTLOutOfRange(t *testing.T) {
+	for _, ttl := range []float64{1e19, -1e19, -float64(math.MinInt)} {
+		config := usableConfigs(t)["webpush"]
+		config["transport"] = noRequests(t)
+		config["ttl"] = ttl
+		const want = `webpush: config["ttl"] is out of range`
+		if err := assertRejected(t, "webpush", config, "ttl"); err != nil && err.Error() != want {
+			t.Errorf("ttl %g: got %q, want %q", ttl, err, want)
+		}
 	}
 }

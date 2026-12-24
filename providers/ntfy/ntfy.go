@@ -32,7 +32,8 @@ type Config struct {
 	// URL is the ntfy topic URL, e.g. https://ntfy.sh/my-topic: its last path
 	// segment is the topic. If the template sets "topic" instead, URL is the
 	// server root or a sub-path ending in "/". Without that slash the last
-	// segment of a sub-path is read as the topic.
+	// segment of a sub-path is read as the topic. It must be an http or https
+	// URL with a host name. Required.
 	URL string
 
 	// Token is an optional ntfy access token, sent as an
@@ -190,7 +191,7 @@ var (
 // never quote raw.
 func splitTopicURL(raw string) (server *url.URL, topic string, err error) {
 	server, err = url.Parse(raw)
-	if err != nil || server.Scheme == "" || server.Host == "" {
+	if err != nil || server.Scheme == "" || server.Hostname() == "" {
 		// The parse error quotes the URL, so it is not wrapped.
 		return nil, "", errInvalidURL
 	}

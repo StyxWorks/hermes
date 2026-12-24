@@ -460,7 +460,9 @@ meant the default, a wrong-typed `base_url` the public service, a wrong-typed `r
 layout), and a fractional `ttl` was cut to a whole number.
 
 `Send`, with either kind of constructor, also newly rejects: a URL setting that is not `http` or
-`https` (this matters only with your own `URLValidator`); an empty `telegram` `bot_token` or
-`chat_id`; a `telegram` token holding anything but letters, digits, `_`, `-` and `:`; a `telegram` or
-`pushover` `base_url` with a query or without a host; a `webpush` `endpoint` without a host; and a
-negative `webpush` `ttl`. Surrounding space in a `telegram` token is now removed.
+`https`, or that has no host name, such as `https://:443` (both matter only with your own
+`URLValidator`); an empty `telegram` `bot_token` or `chat_id`; a `telegram` token holding anything
+but letters, digits, `_`, `-` and `:`; a `telegram` or `pushover` `base_url` with a query; and a
+negative `webpush` `ttl`. A typed `webhook` client, and a `telegram` or `pushover` `base_url`, now
+also reject userinfo or a non-empty fragment: these delivered before only with your own
+`URLValidator` that strips them. Surrounding space in a `telegram` token is now removed.

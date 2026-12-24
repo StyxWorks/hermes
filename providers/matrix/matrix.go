@@ -31,9 +31,10 @@ const (
 // Config configures a Matrix Sender.
 type Config struct {
 	// BaseURL is the base URL of the homeserver's Client-Server API,
-	// e.g. https://matrix.example.org, optionally with a sub-path. It is not
-	// the server name: no .well-known discovery is done. Userinfo, a query
-	// and a fragment are rejected. Required.
+	// e.g. https://matrix.example.org, optionally with a sub-path: an http or
+	// https URL with a host name. It is not the server name: no .well-known
+	// discovery is done. Userinfo, a query and a fragment are rejected.
+	// Required.
 	BaseURL string
 
 	// RoomID is the room to send to, e.g. "!abc123:example.org" or, in newer
@@ -220,7 +221,7 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 // Wrapper's URLValidator decides between them. No error quotes raw.
 func resolveBaseURL(raw string) (string, error) {
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Hostname() == "" {
 		return "", fmt.Errorf("matrix base URL is invalid")
 	}
 	if !regconfig.IsHTTP(u) {

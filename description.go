@@ -55,7 +55,9 @@ const (
 	InputMultiline InputType = "multiline"
 	// InputURL takes a string holding a URL.
 	InputURL InputType = "url"
-	// InputSelect takes a string, one of the setting's Choices.
+	// InputSelect takes a string, and the setting's Choices are the values to
+	// offer. New rejects any other value, except for "template", which takes
+	// any string: an unknown one is read as unset.
 	InputSelect InputType = "select"
 	// InputList takes a []string, or a []any of strings.
 	InputList InputType = "list"
