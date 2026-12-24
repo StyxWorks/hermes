@@ -122,8 +122,8 @@ func TestClientSendMinimalTemplateFallsBackToContent(t *testing.T) {
 	if err := json.Unmarshal(rt.lastBody, &payload); err != nil {
 		t.Fatalf("failed to unmarshal dispatched payload: %v", err)
 	}
-	if payload["content"] != "hello world" {
-		t.Fatalf("expected content fallback from message field, got %#v", payload["content"])
+	if payload["content"] != "hi\nhello world" {
+		t.Fatalf("expected content fallback from title and message fields, got %#v", payload["content"])
 	}
 	if rt.lastRequest.Header.Get("User-Agent") == "" {
 		t.Fatal("expected a User-Agent header to be sent")

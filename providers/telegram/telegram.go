@@ -16,6 +16,10 @@ import (
 // defaultBaseURL is the Telegram Bot API's production base.
 const defaultBaseURL = "https://api.telegram.org"
 
+// maxTextUnits is the longest text Telegram takes. Its documentation says
+// "characters"; UTF-16 code units are the strictest way to count them.
+const maxTextUnits = 4096
+
 // Config configures a Telegram Sender.
 type Config struct {
 	// BotToken is the Telegram bot token, embedded directly in the
@@ -72,6 +76,13 @@ func (c *Client) dispatchURL() (string, error) {
 // Send renders msg using the configured template, normalizes the payload
 // to Telegram's expected shape (text, chat_id), and dispatches it via the
 // shared transport.Wrapper.
+//
+// Telegram shows no title of its own. When the payload has no "text", the text
+// sent is its "title" and "message" on separate lines. If that is over 4096
+// characters and "message" alone is not, it is cut to 4096. "message" is sent
+// without the title if it is over 4096 itself, or if the cut would keep none of
+// it. A payload with "parse_mode" or "entities" gets "message" alone, as a title
+// or a cut could break its markup or shift its offsets.
 func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 	tmplStr := render.SelectTemplate(c.cfg.Template, c.cfg.CustomTemplate, render.MinimalTemplate, render.DetailedTemplate)
 	rendered, err := render.Render(tmplStr, render.TemplateData(msg))
@@ -85,11 +96,16 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 	}
 
 	// Telegram requires a 'text' field; fall back to the generic 'message'
-	// field if neither is present.
+	// field, with its 'title', if it is not present.
 	if _, hasText := payload["text"]; !hasText {
 		messageValue, hasMessage := payload["message"]
 		if !hasMessage {
 			return fmt.Errorf("telegram payload requires 'text' field")
+		}
+		_, hasParseMode := payload["parse_mode"]
+		_, hasEntities := payload["entities"]
+		if !hasParseMode && !hasEntities {
+			messageValue = render.MessageWithTitle(messageValue, payload["title"], maxTextUnits)
 		}
 		payload["text"] = messageValue
 	}

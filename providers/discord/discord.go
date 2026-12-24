@@ -16,6 +16,10 @@ import (
 	"github.com/styxworks/hermes/transport"
 )
 
+// maxContentUnits is the longest content Discord takes. Its documentation says
+// "characters"; UTF-16 code units are the strictest way to count them.
+const maxContentUnits = 2000
+
 // Config configures a Discord webhook Sender.
 type Config struct {
 	// WebhookURL is the Discord webhook destination, e.g.
@@ -117,6 +121,12 @@ func isValidRedirectURL(rawURL string) bool {
 // Send renders msg using the configured template, normalizes the payload
 // to Discord's expected shape (content/embeds), and dispatches it via the
 // shared transport.Wrapper.
+//
+// Discord shows no title of its own. When the payload has neither "content"
+// nor "embeds", the content sent is its "title" and "message" on separate
+// lines. If that is over 2000 characters and "message" alone is not, it is cut
+// to 2000. "message" is sent without the title if it is over 2000 itself, or if
+// the cut would keep none of it.
 func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 	if err := ValidateWebhookURL(c.cfg.WebhookURL); err != nil {
 		return err
@@ -137,14 +147,14 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 	}
 
 	// Discord requires either 'content' or 'embeds'; fall back to the
-	// generic 'message' field if neither is present.
+	// generic 'message' field, with its 'title', if neither is present.
 	if _, hasContent := payload["content"]; !hasContent {
 		if _, hasEmbeds := payload["embeds"]; !hasEmbeds {
 			messageValue, hasMessage := payload["message"]
 			if !hasMessage {
 				return fmt.Errorf("discord payload requires 'content' or 'embeds' field")
 			}
-			payload["content"] = messageValue
+			payload["content"] = render.MessageWithTitle(messageValue, payload["title"], maxContentUnits)
 		}
 	}
 
