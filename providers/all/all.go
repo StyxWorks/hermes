@@ -26,6 +26,7 @@ import (
 	_ "github.com/styxworks/hermes/providers/discord"
 	_ "github.com/styxworks/hermes/providers/email"
 	_ "github.com/styxworks/hermes/providers/gotify"
+	_ "github.com/styxworks/hermes/providers/matrix"
 	_ "github.com/styxworks/hermes/providers/notifiarr"
 	_ "github.com/styxworks/hermes/providers/ntfy"
 	_ "github.com/styxworks/hermes/providers/pinglet"

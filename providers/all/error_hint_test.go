@@ -37,6 +37,11 @@ func TestProvidersReportStatusOnly(t *testing.T) {
 		"telegram": {"bot_token": "0000:FAKE-NotARealBotToken", "chat_id": "42"},
 		"discord":  {"webhook_url": "https://discord.com/api/webhooks/000000/FAKE-NOT-A-REAL-SECRET"},
 		"slack":    {"webhook_url": "https://hooks.slack.com/services/T-FAKE-TEST/B-FAKE-TEST/FAKE-NOT-A-REAL-SECRET"},
+		"matrix": {
+			"homeserver_url": "https://matrix.example.org",
+			"room_id":        "!not-a-real-room:example.org",
+			"access_token":   "not-a-real-token",
+		},
 	} {
 		config["transport"] = wrapper
 		sender, err := notify.New(name, config)

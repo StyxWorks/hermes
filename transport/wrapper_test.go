@@ -1269,12 +1269,17 @@ func TestWrapperSendFailsOn3xxThatCannotBeFollowed(t *testing.T) {
 // sendToServer posts body to url through a plain client with three attempts
 // available. checkRedirect may be nil.
 func sendToServer(url string, checkRedirect func(*http.Request, []*http.Request) error, onlyIfUnsent bool) (*Result, error) {
+	return sendMethodToServer("", url, checkRedirect, onlyIfUnsent)
+}
+
+// sendMethodToServer is sendToServer with the Request.Method to use.
+func sendMethodToServer(method, url string, checkRedirect func(*http.Request, []*http.Request) error, onlyIfUnsent bool) (*Result, error) {
 	w := newTestWrapper(
 		WithClientFactory(func(bool, int) *http.Client { return &http.Client{CheckRedirect: checkRedirect} }),
 		WithRetryPolicy(RetryPolicy{MaxAttempts: 3}),
 	)
 	w.sleep = func(time.Duration) {}
-	return w.Send(context.Background(), Request{URL: url, Body: []byte(`{"msg":"x"}`), RetryOnlyIfUnsent: onlyIfUnsent})
+	return w.Send(context.Background(), Request{Method: method, URL: url, Body: []byte(`{"msg":"x"}`), RetryOnlyIfUnsent: onlyIfUnsent})
 }
 
 // redirectServer redirects each path in hops to its location with its status.
@@ -1422,15 +1427,17 @@ func TestWrapperSendRejectedRedirectReasonIgnoresLocation(t *testing.T) {
 }
 
 func TestWrapperSendFollowsBodyPreservingRedirect(t *testing.T) {
-	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
-		srv := newRedirectServer(t, map[string]hop{"/": {status, "/target"}})
+	for _, method := range []string{http.MethodPost, http.MethodPut} {
+		for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+			srv := newRedirectServer(t, map[string]hop{"/": {status, "/target"}})
 
-		if _, err := sendToServer(srv.URL, nil, false); err != nil {
-			t.Fatalf("%d: %v", status, err)
-		}
-		want := `POST {"msg":"x"}`
-		if got := srv.requests("/target"); len(got) != 1 || got[0] != want {
-			t.Errorf("%d: target requests = %q, want [%q]", status, got, want)
+			if _, err := sendMethodToServer(method, srv.URL, nil, false); err != nil {
+				t.Fatalf("%s %d: %v", method, status, err)
+			}
+			want := method + ` {"msg":"x"}`
+			if got := srv.requests("/target"); len(got) != 1 || got[0] != want {
+				t.Errorf("%s %d: target requests = %q, want [%q]", method, status, got, want)
+			}
 		}
 	}
 }
