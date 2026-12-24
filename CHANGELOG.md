@@ -7,6 +7,21 @@ via [GoReleaser](https://goreleaser.com/) on every tagged release.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.11.0](https://github.com/StyxWorks/hermes/compare/v0.10.0...v0.11.0) (2026-12-24)
+
+
+### Features
+
+* **transport:** add Request.Secrets ([ce88196](https://github.com/StyxWorks/hermes/commit/ce881960dce460efdc15ad24b317bb69d0b2b0e7))
+
+
+### Bug Fixes
+
+* close gaps found in review of the delivery fixes ([291a28c](https://github.com/StyxWorks/hermes/commit/291a28ce2ee04df7cb02de42b64255dd2525d020))
+* deliver the title in discord, slack and telegram ([7425014](https://github.com/StyxWorks/hermes/commit/74250149216e169b35e50785fc493df9635d4354))
+* **email:** keep line breaks in the body ([0d1d824](https://github.com/StyxWorks/hermes/commit/0d1d824d6fdc7af32fc9e88abddbc4fa17b93098))
+* keep configured secrets out of send errors ([6d51239](https://github.com/StyxWorks/hermes/commit/6d512395c97f26246ec08868dc09bdcdaa4ddb82))
+
 ## [0.10.0](https://github.com/StyxWorks/hermes/compare/v0.9.0...v0.10.0) (2026-12-24)
 
 
