@@ -353,7 +353,7 @@ last column says yes.
 | apprise | `base_url` url R D; `config_key` string S D; `urls` list S D; `tag` string D A; `notify_type` select A (info, success, warning, failure); `format` select A (text, markdown, html); `basic_auth_user` string A; `basic_auth_password` string S A. ExactlyOne: `config_key`, `urls` | yes: `tag` |
 | discord | `webhook_url` url R S D | yes: `thread_name` |
 | email | `mailer` object R H; `recipients` list R D; `subject_prefix` string A; `renderer` object A H; `template_name` object A H | none |
-| gotify | `base_url` url R D; `token` string S | no |
+| gotify | `base_url` url R D; `token` string S D | no |
 | matrix | `base_url` url R D; `room_id` string R D; `access_token` string R S; `msg_type` select A (m.text, m.notice; `m.text`); `encrypt` bool A (`false`, needs `encryptor`); `encryptor` object A H | no |
 | notifiarr | `api_key` string R S; `channel_id` string R D; `name` string A (`Hermes`); `color` string A; `base_url` url D A (`https://notifiarr.com`; receives the API key) | no: the channel is always overwritten |
 | ntfy | `url` url R S D (the topic name works as a password on public servers); `token` string S | yes: `topic`, used only when `url` names none |

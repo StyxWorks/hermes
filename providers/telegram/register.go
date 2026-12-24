@@ -22,10 +22,14 @@ import (
 //     "custom".
 //   - "custom_template" (string, optional): used when template is "custom".
 func init() {
+	notify.RegisterDescription(description)
 	notify.Register("telegram", func(config map[string]any) (notify.Sender, error) {
 		w, ok := config["transport"].(*transport.Wrapper)
 		if !ok || w == nil {
 			return nil, fmt.Errorf(`telegram: config["transport"] must be a non-nil *transport.Wrapper`)
+		}
+		if err := regconfig.CheckFormerKeys(description, config); err != nil {
+			return nil, err
 		}
 		cfg := Config{
 			BotToken:       regconfig.StringField(config, "bot_token"),

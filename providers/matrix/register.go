@@ -32,13 +32,14 @@ import (
 // The former "homeserver_url" key is an error, whatever its value: it is now
 // "base_url".
 func init() {
+	notify.RegisterDescription(description)
 	notify.Register("matrix", func(config map[string]any) (notify.Sender, error) {
 		w, ok := config["transport"].(*transport.Wrapper)
 		if !ok || w == nil {
 			return nil, fmt.Errorf(`matrix: config["transport"] must be a non-nil *transport.Wrapper`)
 		}
-		if _, present := config["homeserver_url"]; present {
-			return nil, fmt.Errorf(`matrix: config["homeserver_url"] was renamed to config["base_url"]`)
+		if err := regconfig.CheckFormerKeys(description, config); err != nil {
+			return nil, err
 		}
 		cfg := Config{
 			BaseURL:        regconfig.StringField(config, "base_url"),

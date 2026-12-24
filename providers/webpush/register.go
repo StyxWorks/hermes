@@ -19,10 +19,14 @@ import (
 //   - "urgency", "topic" (string, optional).
 //   - "template", "custom_template" (string, optional).
 func init() {
+	notify.RegisterDescription(description)
 	notify.Register("webpush", func(config map[string]any) (notify.Sender, error) {
 		w, ok := config["transport"].(*transport.Wrapper)
 		if !ok || w == nil {
 			return nil, fmt.Errorf(`webpush: config["transport"] must be a non-nil *transport.Wrapper`)
+		}
+		if err := regconfig.CheckFormerKeys(description, config); err != nil {
+			return nil, err
 		}
 		cfg := Config{
 			VAPIDPublicKey:  regconfig.StringField(config, "vapid_public_key"),

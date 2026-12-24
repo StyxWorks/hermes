@@ -21,10 +21,14 @@ import (
 //     "custom".
 //   - "custom_template" (string, optional): used when template is "custom".
 func init() {
+	notify.RegisterDescription(description)
 	notify.Register("ntfy", func(config map[string]any) (notify.Sender, error) {
 		w, ok := config["transport"].(*transport.Wrapper)
 		if !ok || w == nil {
 			return nil, fmt.Errorf(`ntfy: config["transport"] must be a non-nil *transport.Wrapper`)
+		}
+		if err := regconfig.CheckFormerKeys(description, config); err != nil {
+			return nil, err
 		}
 		cfg := Config{
 			URL:            regconfig.StringField(config, "url"),

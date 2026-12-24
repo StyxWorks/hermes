@@ -27,10 +27,14 @@ import (
 //   - "template_name" (optional): func(notify.Message) string — maps a
 //     Message to a host-defined template name.
 func init() {
+	notify.RegisterDescription(description)
 	notify.Register("email", func(config map[string]any) (notify.Sender, error) {
 		mailer, ok := config["mailer"].(Mailer)
 		if !ok || mailer == nil {
 			return nil, fmt.Errorf(`email: config["mailer"] must be a non-nil Mailer`)
+		}
+		if err := regconfig.CheckFormerKeys(description, config); err != nil {
+			return nil, err
 		}
 		cfg := Config{
 			Mailer:        mailer,

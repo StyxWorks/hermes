@@ -1,0 +1,159 @@
+apprise categories=[push automation] connection=http self_hosted=true host_code=false exactly_one=[config_key|urls]
+  base_url url required destination
+  basic_auth_password string secret advanced
+  basic_auth_user string advanced
+  config_key string secret destination
+  custom_template multiline destination advanced
+  format select advanced
+    choice html
+    choice markdown
+    choice text
+  notify_type select advanced
+    choice failure
+    choice info
+    choice success
+    choice warning
+  tag string destination advanced
+  template select destination advanced
+    choice custom
+    choice detailed
+    choice minimal
+  transport object required host_provided
+  urls list secret destination
+discord categories=[chat] connection=http self_hosted=false host_code=false exactly_one=[]
+  custom_template multiline destination advanced
+  template select destination advanced
+    choice custom
+    choice detailed
+    choice minimal
+  transport object required host_provided
+  webhook_url url required secret destination
+email categories=[email] connection=host self_hosted=false host_code=true exactly_one=[]
+  mailer object required host_provided
+  recipients list required destination
+  renderer object advanced host_provided
+  subject_prefix string advanced
+  template_name object advanced host_provided
+gotify categories=[push] connection=http self_hosted=true host_code=false exactly_one=[]
+  base_url url required destination
+    former url note=true
+  custom_template multiline advanced
+  template select advanced
+    choice custom
+    choice detailed
+    choice minimal
+  token string secret destination
+  transport object required host_provided
+matrix categories=[chat] connection=http self_hosted=true host_code=false exactly_one=[]
+  access_token string required secret
+  base_url url required destination
+    former homeserver_url note=false
+  custom_template multiline advanced
+  encrypt bool advanced needs=encryptor
+  encryptor object advanced host_provided
+  msg_type select advanced
+    choice m.notice
+    choice m.text
+  room_id string required destination
+  template select advanced
+    choice custom
+    choice detailed
+    choice minimal
+  transport object required host_provided
+notifiarr categories=[media chat] connection=http self_hosted=false host_code=false exactly_one=[]
+  api_key string required secret
+  base_url url destination advanced
+  channel_id string required destination
+  color string advanced
+  custom_template multiline advanced
+  name string advanced
+  template select advanced
+    choice custom
+    choice detailed
+    choice minimal
+  transport object required host_provided
+ntfy categories=[push] connection=http self_hosted=true host_code=false exactly_one=[]
+  custom_template multiline destination advanced
+  template select destination advanced
+    choice custom
+    choice detailed
+    choice minimal
+  token string secret
+  transport object required host_provided
+  url url required secret destination
+pinglet categories=[push] connection=http self_hosted=false host_code=false exactly_one=[]
+  api_key string required secret
+  base_url url destination advanced
+  custom_template multiline advanced
+  level select
+    choice error
+    choice info
+    choice success
+    choice warning
+  namespace string required destination
+  priority select
+    choice normal
+    choice silent
+    choice urgent
+  template select advanced
+    choice custom
+    choice detailed
+    choice minimal
+  topic string required destination
+  transport object required host_provided
+pushover categories=[push] connection=http self_hosted=false host_code=false exactly_one=[]
+  api_token string required secret
+  base_url url destination advanced
+  custom_template multiline destination advanced
+  template select destination advanced
+    choice custom
+    choice detailed
+    choice minimal
+  transport object required host_provided
+  user_key string required secret destination
+slack categories=[chat] connection=http self_hosted=false host_code=false exactly_one=[]
+  custom_template multiline destination advanced
+  template select destination advanced
+    choice custom
+    choice detailed
+    choice minimal
+  transport object required host_provided
+  webhook_url url required secret destination
+telegram categories=[chat] connection=http self_hosted=false host_code=false exactly_one=[]
+  base_url url destination advanced
+  bot_token string required secret
+  chat_id string required destination
+  custom_template multiline destination advanced
+  template select destination advanced
+    choice custom
+    choice detailed
+    choice minimal
+  transport object required host_provided
+webhook categories=[automation] connection=http self_hosted=true host_code=false exactly_one=[]
+  custom_template multiline advanced
+  template select advanced
+    choice custom
+    choice detailed
+    choice minimal
+  transport object required host_provided
+  url url required secret destination
+webpush categories=[push] connection=http self_hosted=false host_code=true exactly_one=[]
+  auth string required secret host_provided
+  custom_template multiline advanced
+  endpoint url required secret destination host_provided
+  p256dh string required host_provided
+  template select advanced
+    choice custom
+    choice detailed
+    choice minimal
+  topic string advanced
+  transport object required host_provided
+  ttl number advanced
+  urgency select advanced
+    choice high
+    choice low
+    choice normal
+    choice very-low
+  vapid_private_key string required secret host_provided
+  vapid_public_key string required host_provided
+  vapid_subject string required
