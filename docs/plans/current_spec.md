@@ -13,7 +13,7 @@ off `development`. No new provider, no new DI seam, no new exported identifier.
 - Matrix `homeserver_url` / `Config.HomeserverURL` becomes `base_url` / `Config.BaseURL`.
 - `ntfy` and `webhook` keep `url`. No other renames.
 - Using an old name is a clear error that names the new one.
-- A Gotify link carrying `?token=` must work.
+- **No `?token=` support** (decided after review). The transport keeps rejecting it.
 - The release is v0.10.0, not v1.0.0 (`bump-minor-pre-major` on the root package).
 
 **Not renamed:** `matrix.EncryptRequest.HomeserverURL` and `e2ee.SetupRequest.HomeserverURL`. They
@@ -22,13 +22,8 @@ are not provider settings, and `providers/matrix/e2ee` v0.1.0 depends on the fir
 ## 2. Research findings
 
 - `providers/gotify/gotify.go` posts to `Config.URL` as given (only outer space trimmed).
-- **A `?token=` link does not work today.** `transport.Wrapper` rejects any `token`, `auth`,
-  `apikey` or `api_key` query key before dispatch, with any URL validator
-  (`destination URL query authentication is not allowed`; confirmed with a probe on a scratch copy).
-  So this requirement is new behaviour. The transport rule stays; the provider moves the token into
-  the `X-Gotify-Key` header, which Gotify accepts
-  ([`auth/authentication.go`](https://github.com/gotify/server/blob/master/auth/authentication.go):
-  query `token`, then `X-Gotify-Key`).
+- A `?token=` link does not work today: `transport.Wrapper` rejects any `token`, `auth`, `apikey`
+  or `api_key` query key before dispatch. This stays as it is.
 - `providers/matrix/matrix.go` `resolveBaseURL` already builds `scheme://host` + `EscapedPath()`
   with trailing slashes removed. Gotify reuses this shape, which keeps percent escapes (#166).
   `apprise`, `pinglet` and `notifiarr` also trim trailing slashes and reject userinfo, query and
@@ -68,11 +63,7 @@ of `"homeserver_url"`. `New`, `Send` and `Client` signatures are unchanged.
 
 `gotify.Config.BaseURL` doc comment must say: the Gotify server address, e.g.
 `https://gotify.example.com`, sub-path allowed; `/message` is appended unless the path already ends
-in it; a `token` query parameter is sent as `X-Gotify-Key` when `Token` is empty; userinfo and a
-fragment are rejected; required. A `BaseURL` that carries `?token=` is a secret; prefer `Token`.
-
-`gotify.Config.Token` doc comment gains: takes precedence over a `token` query parameter in
-`BaseURL`.
+in it; userinfo and a fragment are rejected; required. `Token` is unchanged.
 
 ### 3.2 Old names
 
@@ -88,30 +79,23 @@ state that the old key is an error. Typed callers get a compile error from the f
 
 ### 3.3 Gotify: from `base_url` to the request URL
 
-An unexported function in `gotify.go` returns the request URL and the query token. `Send` calls it
-first, before rendering, as it checks the URL today. Rules, in order:
+An unexported function in `gotify.go` returns the request URL. `Send` calls it first, before
+rendering, as it checks the URL today. Rules, in order:
 
 1. Trim outer space. Empty: `gotify base URL is not configured`.
 2. `url.Parse`. A parse error, an empty `Scheme` (so `//host` too) or an empty `Host`:
    `gotify base URL is invalid`. The parse error is not wrapped.
 3. Userinfo, or any `#` in the trimmed value:
    `gotify base URL must not contain userinfo or a fragment`.
-4. Query: split the raw query on `&`. A pair is a token pair when its unescaped key is exactly
-   `token`, the pair holds no `;`, and its value unescapes without error. Remove every token pair;
-   the first non-empty value (space trimmed) is the query token. Every other pair is kept, in order
-   and as written. So `Token=`, `auth=`, `apikey=`, `api_key=` and malformed `token` pairs stay, and
-   the transport rejects them as today.
-5. Path: take `EscapedPath()` and remove all trailing slashes. If the last segment, unescaped, is
+4. Path: take `EscapedPath()` and remove all trailing slashes. If the last segment, unescaped, is
    exactly `message`, use the path as is; otherwise append `/message`. No other cleaning.
-6. Result: the origin, built as `(&url.URL{Scheme: u.Scheme, Host: u.Host}).String()` as Matrix's
+5. Result: the origin, built as `(&url.URL{Scheme: u.Scheme, Host: u.Host}).String()` as Matrix's
    `resolveBaseURL` does (plain concatenation breaks an IPv6 zone such as `[fe80::1%25eth0]`), then
-   the path, plus `?` and the kept query only when it is not empty.
+   the path, plus `?` and the raw query as written, only when it is not empty. The provider does not
+   read the query; the transport rejects authentication keys in it, as today.
 
-The scheme is left to the URL validator. `X-Gotify-Key` is the trimmed `Config.Token`, else the
-query token, else omitted. The query token is never sent in the URL and never appears in an error;
-as a header value the transport already redacts it from provider error hints (values of 8 or more
-characters). A query token holding a control character is rejected with
-`gotify token in the base URL is invalid`.
+The scheme is otherwise left to the URL validator. `X-Gotify-Key` is the trimmed `Config.Token`,
+else omitted, as today.
 
 | `base_url` | Request URL |
 |---|---|
@@ -120,8 +104,7 @@ characters). A query token holding a control character is rejected with
 | `https://g.example/gotify/` | `https://g.example/gotify/message` |
 | `https://g.example/gotify/message` | unchanged |
 | `https://g.example/a%2Fb` | `https://g.example/a%2Fb/message` |
-| `https://g.example/message?token=T` | `https://g.example/message`, header `T` |
-| `https://g.example?a=1&token=T` | `https://g.example/message?a=1`, header `T` |
+| `https://g.example?a=1` | `https://g.example/message?a=1` |
 | `https://g.example/message?` | `https://g.example/message` |
 
 A server mounted under a path that itself ends in `/message` must be written `.../message/message`.
@@ -139,7 +122,7 @@ Differences from v0.9.0:
   fragment) are now rejected by the provider.
 - **Changes:** `.../message/` is sent as `.../message`, without relying on a server redirect.
 - **Changes:** a custom `URLValidator` sees the resolved URL, not the stored string.
-- **Now works:** a server root or sub-path without `/message`, and a `?token=` link.
+- **Now works:** a server root or sub-path without `/message`.
 
 ### 3.5 Matrix
 
@@ -159,13 +142,9 @@ runs use the capped form from `CLAUDE.md`.
 
 ### Test cases
 
-- Gotify (`gotify_test.go`, table-driven, fake round tripper): every row of the §3.3 table; `Token`
-  beats the query token; repeated and empty `token` pairs; `Token=x` and `token=x;a=1` still
-  rejected with nothing sent; each error in rules 1 to 3, using a marker secret that must not appear
-  in the error. A 4xx response echoing a query token of 8 or more characters must not show it.
-  A recording `URLValidator` never receives the query token. With `Token` also set, the query token
-  is absent from the URL and the header holds `Token`. `//host` and a query token with CR/LF give
-  their fixed errors.
+- Gotify (`gotify_test.go`, table-driven, fake round tripper): every row of the §3.3 table;
+  `?token=` still rejected with nothing sent; each error in rules 1 to 3, including `//host`, using a
+  marker secret that must not appear in the error.
 - Both `register_test.go`: `base_url` is threaded through; old key alone, old key with `base_url`,
   and old key with an empty, `nil` or non-string value all return the exact §3.2 error and a nil Sender.
 - Matrix: rename in `matrix_test.go`, `encrypt_test.go`, `register_test.go`; update the expected
@@ -177,7 +156,7 @@ runs use the capped form from `CLAUDE.md`.
 |---|---|---|
 | `providers/gotify/{gotify,register}.go` | field, key, doc comments, errors | 3 |
 | `providers/gotify/{gotify_test,register_test,example_test}.go` | new name; example uses the server address | 3 |
-| `docs/providers/gotify.md` | table and examples; `/message` and `?token=` behaviour, saying such a `base_url` is a secret and `Token` is preferred; one line "renamed from `url` in v0.10.0" | 3 |
+| `docs/providers/gotify.md` | table and examples; `/message` behaviour; one line "renamed from `url` in v0.10.0" | 3 |
 | `providers/matrix/{matrix,register}.go` | field, key, doc comments, errors | 4 |
 | `providers/matrix/{matrix_test,encrypt_test,register_test,example_test}.go` | new name | 4 |
 | `providers/all/error_hint_test.go` | new key | 4 |
@@ -291,8 +270,6 @@ Check:
   `/message` URL and should pass unchanged. Any test that asserts the dispatch path of a Gotify URL
   without `/message` needs updating.
 - No Charon code sets `gotify.Config` fields or imports `providers/matrix`.
-- Save-time validation still refuses `?token=`, so hermes's new support is not reachable through
-  Charon's form unless Charon changes that rule.
 - Optional: the frontend placeholder `https://gotify.example.com/message` still works.
 
 From 0.8.0 and 0.9.0:
