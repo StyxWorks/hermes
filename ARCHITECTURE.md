@@ -331,6 +331,17 @@ counts toward the root module's release unless all its files are under that dire
 This is stated explicitly here so a contributor (or a coding agent) doesn't have to guess at PR/tag
 time.
 
+After a release of the root module, `release-please.yml` calls `e2ee-bump.yml`, which opens a pull
+request into `main` that moves the e2ee module to the new version. The pull request merges itself
+with a merge commit once the required checks pass, and release-please then proposes the e2ee release.
+A release of only the e2ee module does not start it. To run it by hand, start the `e2ee-bump`
+workflow, optionally with a root tag.
+
+The workflow needs the `HERMES_BOT_TOKEN` Actions secret: a fine-grained personal access token for
+this repository with Contents and Pull requests read/write. The default `GITHUB_TOKEN` would not
+start the required checks on the pull request, or release-please after the merge. The token
+**expires**: replace the secret before it does, or the workflow fails.
+
 ## 6. Repository layout and documentation site
 
 The repository holds two Go modules: the root and `providers/matrix/e2ee`. `./...` at the root does
