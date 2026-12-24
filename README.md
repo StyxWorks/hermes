@@ -277,7 +277,6 @@ far more services than Hermes does.
 
 Hermes is worth a look if you want:
 
-- no third-party packages compiled into your build;
 - a typed `Config` struct per provider, with a registry for choosing one by name at runtime;
 - one replaceable transport that applies destination validation, redirect rules, retries and size
   limits to every HTTP-based provider.
