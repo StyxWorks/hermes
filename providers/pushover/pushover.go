@@ -32,12 +32,13 @@ type Config struct {
 	// leave this empty.
 	BaseURL string
 
-	// Template selects the JSON payload shape: "minimal" (default),
-	// "detailed", or "custom" (uses CustomTemplate).
+	// Template selects the JSON payload shape: "minimal", "detailed" or
+	// "custom". "custom", unset or any other value uses CustomTemplate if it
+	// is not empty, and otherwise the minimal payload.
 	Template string
 
 	// CustomTemplate is a user-supplied Go text/template string, used when
-	// Template is "custom".
+	// Template is not "minimal" or "detailed".
 	CustomTemplate string
 }
 

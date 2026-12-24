@@ -10,8 +10,8 @@ JSON payload to Slack's expected shape (`text`/`blocks`).
 | Field | Required | Description |
 |---|---|---|
 | `WebhookURL` | Yes | The Slack Incoming Webhook URL. `Send` rejects any URL that doesn't match `https://hooks.slack.com/services/T.../B.../xxx`. |
-| `Template` | No | JSON payload shape: `"minimal"` (default), `"detailed"`, or `"custom"` (uses `CustomTemplate`). |
-| `CustomTemplate` | No | A Go `text/template` string used when `Template` is `"custom"`; must render a JSON object containing `text` or `blocks` (or a generic `message` field, which `Send` maps to `text`; see [Title and message](#title-and-message)). |
+| `Template` | No | JSON payload shape: `"minimal"`, `"detailed"` or `"custom"`. Unset, `"custom"` or any other value uses `CustomTemplate` if it is not empty, and otherwise the minimal payload. |
+| `CustomTemplate` | No | A Go `text/template` string used when `Template` is not `"minimal"` or `"detailed"`; must render a JSON object containing `text` or `blocks` (or a generic `message` field, which `Send` maps to `text`; see [Title and message](#title-and-message)). |
 
 ## Usage
 

@@ -69,13 +69,14 @@ type Config struct {
 	// "info"). A "level" key produced by the template wins.
 	Level string
 
-	// Template selects the JSON payload shape: "minimal" (default),
-	// "detailed" (adds "data", a Pinglet Pro feature holding flat
-	// scalars), or "custom" (uses CustomTemplate).
+	// Template selects the JSON payload shape: "minimal", "detailed" (adds
+	// "data", a Pinglet Pro feature holding flat scalars) or "custom".
+	// "custom", unset or any other value uses CustomTemplate if it is not
+	// empty, and otherwise the minimal payload.
 	Template string
 
 	// CustomTemplate is a user-supplied Go text/template string, used when
-	// Template is "custom". It must render a JSON object containing
+	// Template is not "minimal" or "detailed". It must render a JSON object containing
 	// "message" (or its alias "body").
 	CustomTemplate string
 }

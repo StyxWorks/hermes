@@ -9,8 +9,8 @@ host allowlist (unlike Discord/Slack).
 | Field | Required | Description |
 |---|---|---|
 | `URL` | Yes | The arbitrary destination to POST the rendered JSON payload to. The `transport.Wrapper`'s `URLValidator` is the only SSRF gate — there is no host allowlist. |
-| `Template` | No | JSON payload shape: `"minimal"` (default), `"detailed"`, or `"custom"` (uses `CustomTemplate`). |
-| `CustomTemplate` | No | A Go `text/template` string used when `Template` is `"custom"`. Any valid JSON is accepted — `Send` only checks that the rendered output is valid JSON; it imposes no field requirements. |
+| `Template` | No | JSON payload shape: `"minimal"`, `"detailed"` or `"custom"`. Unset, `"custom"` or any other value uses `CustomTemplate` if it is not empty, and otherwise the minimal payload. |
+| `CustomTemplate` | No | A Go `text/template` string used when `Template` is not `"minimal"` or `"detailed"`. Any valid JSON is accepted — `Send` only checks that the rendered output is valid JSON; it imposes no field requirements. |
 
 ## Usage
 

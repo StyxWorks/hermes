@@ -39,14 +39,15 @@ type Config struct {
 	// "Authorization: Bearer <token>" header when non-empty.
 	Token string
 
-	// Template selects the JSON payload shape: "minimal" (default),
-	// "detailed", or "custom" (uses CustomTemplate). "detailed" sends the
-	// same fields as "minimal", so Message.Data is not shown; a custom
-	// template can put a value into "message".
+	// Template selects the JSON payload shape: "minimal", "detailed" or
+	// "custom". "custom", unset or any other value uses CustomTemplate if it
+	// is not empty, and otherwise the minimal payload. "detailed"
+	// sends the same fields as "minimal", so Message.Data is not shown; a
+	// custom template can put a value into "message".
 	Template string
 
 	// CustomTemplate is a user-supplied Go text/template string, used when
-	// Template is "custom". It must render a JSON object with a "message"
+	// Template is not "minimal" or "detailed". It must render a JSON object with a "message"
 	// that is a string (or null). Besides that, only "topic" (used when URL
 	// names none), "title", "priority" (1 to 5), "tags" (a list of strings),
 	// "click", "icon" (an http:// or https:// URL) and "markdown" are sent;

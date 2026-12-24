@@ -21,9 +21,9 @@ import (
 //   - "base_url" (string, optional): overrides https://pinglet.dev.
 //   - "priority" (string, optional): "silent", "normal" or "urgent".
 //   - "level" (string, optional): "info", "success", "warning" or "error".
-//   - "template" (string, optional): "minimal" (default), "detailed", or
-//     "custom".
-//   - "custom_template" (string, optional): used when template is "custom".
+//   - "template" (string, optional): "minimal", "detailed" or "custom".
+//   - "custom_template" (string, optional): used, if not empty, when template
+//     is not "minimal" or "detailed"; without it the minimal payload is sent.
 func init() {
 	notify.RegisterDescription(description)
 	notify.Register("pinglet", func(config map[string]any) (notify.Sender, error) {

@@ -22,8 +22,8 @@ been confirmed either.
 | `Name` | No | Application name Notifiarr records (default `"Hermes"`). A non-empty `notification.name` from a template wins; a rendered name that is not a string or `null` is an error. |
 | `Color` | No | Default embed color, six hex digits without `#`. Empty omits it. A non-empty `discord.color` from a template wins. |
 | `BaseURL` | No | Overrides `https://notifiarr.com`, for a proxy or a test server. **It receives the API key.** Userinfo, query and fragment are rejected. |
-| `Template` | No | JSON payload shape: `"minimal"` (default), `"detailed"`, or `"custom"` (uses `CustomTemplate`). `"detailed"` renders the same as `"minimal"`. |
-| `CustomTemplate` | No | A Go `text/template` string used when `Template` is `"custom"`. See [Custom templates](#custom-templates). |
+| `Template` | No | JSON payload shape: `"minimal"`, `"detailed"` or `"custom"`. Unset, `"custom"` or any other value uses `CustomTemplate` if it is not empty, and otherwise the minimal payload. `"detailed"` renders the same as `"minimal"`. |
+| `CustomTemplate` | No | A Go `text/template` string used when `Template` is not `"minimal"` or `"detailed"`. See [Custom templates](#custom-templates). |
 
 Surrounding white space is trimmed from `APIKey`, `ChannelID`, `Name`, `Color` and `BaseURL`. An
 invalid value makes `notify.New`, or `Send`, fail without a request.

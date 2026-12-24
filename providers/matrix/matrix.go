@@ -51,13 +51,14 @@ type Config struct {
 	// rules do not notify for "m.notice".
 	MsgType string
 
-	// Template selects the payload: "minimal" (default), "detailed", or
-	// "custom" (uses CustomTemplate). "detailed" sends the same content as
-	// "minimal", so Message.Data is not shown.
+	// Template selects the payload: "minimal", "detailed" or "custom".
+	// "custom", unset or any other value uses CustomTemplate if it is not
+	// empty, and otherwise the minimal payload. "detailed" sends the same
+	// content as "minimal", so Message.Data is not shown.
 	Template string
 
 	// CustomTemplate is a Go text/template string, used when Template is
-	// "custom". It must render a JSON object with a string "message" (or
+	// not "minimal" or "detailed". It must render a JSON object with a string "message" (or
 	// "body"). It may set "title" and "formatted_body" (HTML, sent as
 	// written). Only a string "title" is used; any other type is ignored.
 	// Other keys are dropped.

@@ -151,8 +151,9 @@ type Config struct {
 	BasicAuthUser     string
 	BasicAuthPassword string
 
-	// Template selects the JSON payload shape: "minimal" (default),
-	// "detailed", or "custom" (uses CustomTemplate). NOTE: this is
+	// Template selects the JSON payload shape: "minimal", "detailed" or
+	// "custom". "custom", unset or any other value uses CustomTemplate if it
+	// is not empty, and otherwise the minimal payload. NOTE: this is
 	// Hermes's own Go text/template selection for building the outgoing
 	// JSON request — it has nothing to do with Apprise's own "template"
 	// JSON field (server-side ${NAME} substitution into a saved
@@ -164,7 +165,7 @@ type Config struct {
 	Template string
 
 	// CustomTemplate is a user-supplied Go text/template string, used when
-	// Template is "custom". It must render a JSON object containing
+	// Template is not "minimal" or "detailed". It must render a JSON object containing
 	// "body". The only allowed top-level keys are "body", "title", "type",
 	// "format", "tag" and "template" (Apprise's own field, see Template's
 	// doc comment); any other key makes Send fail without a request. In

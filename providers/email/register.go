@@ -10,17 +10,17 @@ import (
 // init registers this package's Factory under the name "email" with the
 // notify package's registry.
 //
-// Unlike the seven HTTP-based providers, email's Config carries
+// Unlike the HTTP-based providers, email's Config carries
 // non-JSON-serializable Go values (Mailer/TemplateRenderer are behavioral
 // interfaces; TemplateName is a closure) — a host application constructs
-// these at startup and puts the actual values directly into config under
-// the well-known keys below, rather than plain data. There is no
-// "transport" key: email never dials HTTP directly (see email.go's
-// New(cfg Config) *Client, which takes no *transport.Wrapper).
+// these at startup and puts the actual values directly into config under the
+// well-known keys below, rather than plain data. There is no "transport"
+// key: email never dials HTTP directly (see email.go's New(cfg Config)
+// *Client, which takes no *transport.Wrapper).
 //
 // Expected config keys:
 //   - "mailer" (required): Mailer — transports the composed email.
-//   - "recipients" (optional): []string — destination addresses.
+//   - "recipients" (required): []string — destination addresses.
 //   - "subject_prefix" (string, optional): prepended to the message title.
 //   - "renderer" (optional): TemplateRenderer — renders the HTML body; nil
 //     uses the package's built-in neutral template.

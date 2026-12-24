@@ -17,9 +17,9 @@ import (
 //   - "base_url" (string): the Gotify server address, sub-path allowed; see
 //     Config.BaseURL.
 //   - "token" (string, optional): the Gotify application token.
-//   - "template" (string, optional): "minimal" (default), "detailed", or
-//     "custom".
-//   - "custom_template" (string, optional): used when template is "custom".
+//   - "template" (string, optional): "minimal", "detailed" or "custom".
+//   - "custom_template" (string, optional): used, if not empty, when template
+//     is not "minimal" or "detailed"; without it the minimal payload is sent.
 //
 // The former "url" key is an error, whatever its value: it is now "base_url".
 func init() {

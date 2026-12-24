@@ -9,8 +9,8 @@
 | `UserKey` | Yes | The Pushover user (or group) key identifying the recipient. |
 | `APIToken` | Yes | The Pushover application API token. |
 | `BaseURL` | No | Overrides Pushover's API base (default `https://api.pushover.net`). Intended for tests; leave empty in production. |
-| `Template` | No | JSON payload shape: `"minimal"` (default), `"detailed"`, or `"custom"` (uses `CustomTemplate`). |
-| `CustomTemplate` | No | A Go `text/template` string used when `Template` is `"custom"`; must render a JSON object containing a `message` field. |
+| `Template` | No | JSON payload shape: `"minimal"`, `"detailed"` or `"custom"`. Unset, `"custom"` or any other value uses `CustomTemplate` if it is not empty, and otherwise the minimal payload. |
+| `CustomTemplate` | No | A Go `text/template` string used when `Template` is not `"minimal"` or `"detailed"`; must render a JSON object containing a `message` field. |
 
 ## Usage
 

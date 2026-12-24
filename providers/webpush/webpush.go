@@ -108,9 +108,10 @@ type Config struct {
 
 	// --- Payload templating ---
 
-	// Template selects the JSON payload shape: "minimal" (default),
-	// "detailed", or "custom" (uses CustomTemplate) — same convention as
-	// every other JSON-payload provider (providers/internal/render). The
+	// Template selects the JSON payload shape: "minimal", "detailed" or
+	// "custom". "custom", unset or any other value uses CustomTemplate if it
+	// is not empty, and otherwise the minimal payload, as in every other
+	// JSON-payload provider. The
 	// rendered JSON is the plaintext that gets RFC 8291-encrypted; the
 	// receiving service worker's `push` event handler is responsible for
 	// JSON.parse-ing the decrypted payload. This module has no opinion on
@@ -118,7 +119,7 @@ type Config struct {
 	Template string
 
 	// CustomTemplate is a user-supplied Go text/template string, used when
-	// Template is "custom".
+	// Template is not "minimal" or "detailed".
 	CustomTemplate string
 }
 

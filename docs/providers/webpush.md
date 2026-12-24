@@ -21,8 +21,8 @@ does no I/O) and calls `Send` on each.
 | `TTL` | No | Seconds the push service should retain the message if the subscriber is offline, sent as the `TTL` header. `0` uses `DefaultTTL` (four weeks); it must not be negative. |
 | `Urgency` | No | RFC 8030 `Urgency` header: one of `"very-low"`, `"low"`, `"normal"`, `"high"`. Empty omits the header. `Send` rejects any other value. |
 | `Topic` | No | RFC 8030 `Topic` header: up to 32 URL-and-filename-safe base64 characters. When set, a pending undelivered message with the same `Topic` is replaced rather than queued alongside it. |
-| `Template` | No | JSON payload shape: `"minimal"` (default), `"detailed"`, or `"custom"` (uses `CustomTemplate`). This is the plaintext that gets RFC 8291-encrypted; the receiving service worker's `push` handler is responsible for `JSON.parse`-ing it. |
-| `CustomTemplate` | No | A Go `text/template` string used when `Template` is `"custom"`. |
+| `Template` | No | JSON payload shape: `"minimal"`, `"detailed"` or `"custom"`. Unset, `"custom"` or any other value uses `CustomTemplate` if it is not empty, and otherwise the minimal payload. This is the plaintext that gets RFC 8291-encrypted; the receiving service worker's `push` handler is responsible for `JSON.parse`-ing it. |
+| `CustomTemplate` | No | A Go `text/template` string used when `Template` is not `"minimal"` or `"detailed"`. |
 
 ## Usage
 

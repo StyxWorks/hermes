@@ -21,9 +21,9 @@ import (
 //   - "color" (string, optional): six hex digits without "#".
 //   - "base_url" (string, optional): overrides https://notifiarr.com. The API
 //     key is sent to it.
-//   - "template" (string, optional): "minimal" (default), "detailed", or
-//     "custom".
-//   - "custom_template" (string, optional): used when template is "custom".
+//   - "template" (string, optional): "minimal", "detailed" or "custom".
+//   - "custom_template" (string, optional): used, if not empty, when template
+//     is not "minimal" or "detailed"; without it the minimal payload is sent.
 func init() {
 	notify.RegisterDescription(description)
 	notify.Register("notifiarr", func(config map[string]any) (notify.Sender, error) {

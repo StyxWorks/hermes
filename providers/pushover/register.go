@@ -18,9 +18,9 @@ import (
 //   - "api_token" (string): the Pushover application API token.
 //   - "base_url" (string, optional): overrides Pushover's API base;
 //     intended for tests.
-//   - "template" (string, optional): "minimal" (default), "detailed", or
-//     "custom".
-//   - "custom_template" (string, optional): used when template is "custom".
+//   - "template" (string, optional): "minimal", "detailed" or "custom".
+//   - "custom_template" (string, optional): used, if not empty, when template
+//     is not "minimal" or "detailed"; without it the minimal payload is sent.
 func init() {
 	notify.RegisterDescription(description)
 	notify.Register("pushover", func(config map[string]any) (notify.Sender, error) {

@@ -119,9 +119,10 @@ Each built-in provider is its own package under `providers/`. The
 [provider index](./docs/providers/index.md) links to a page for each, with its config fields,
 examples and caveats.
 
-Every HTTP-based provider's `Config.Template` selects the JSON payload shape: `"minimal"` (default),
-`"detailed"`, or `"custom"` (uses `Config.CustomTemplate`, a Go `text/template` string with a
-`toJSON` helper function available, e.g. `{{toJSON .Message}}`). Rendering has fixed
+Every HTTP-based provider's `Config.Template` selects the JSON payload shape: `"minimal"`,
+`"detailed"` or `"custom"`. Unset, `"custom"` or any other value uses `Config.CustomTemplate` (a Go
+`text/template` string with a `toJSON` helper function available, e.g. `{{toJSON .Message}}`) if it
+is not empty, and otherwise the minimal payload. Rendering has fixed
 [size, step and time limits](./docs/INTEGRATION.md#template-limits).
 
 ## Provider registry

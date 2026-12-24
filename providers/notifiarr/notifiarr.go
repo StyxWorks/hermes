@@ -72,13 +72,14 @@ type Config struct {
 	// The resulting URL is still validated by the Wrapper's URLValidator.
 	BaseURL string
 
-	// Template selects the JSON payload shape: "minimal" (default),
-	// "detailed", or "custom" (uses CustomTemplate). "detailed" currently
-	// renders the same as "minimal", so Message.Data is not shown.
+	// Template selects the JSON payload shape: "minimal", "detailed" or
+	// "custom". "custom", unset or any other value uses CustomTemplate if it
+	// is not empty, and otherwise the minimal payload. "detailed"
+	// currently renders the same as "minimal", so Message.Data is not shown.
 	Template string
 
 	// CustomTemplate is a user-supplied Go text/template string, used when
-	// Template is "custom". It must render a JSON object whose only top-level
+	// Template is not "minimal" or "detailed". It must render a JSON object whose only top-level
 	// keys are "notification" and "discord", with a non-empty
 	// "discord.text.description" or "discord.text.fields". For ping IDs from
 	// Message.Data, store int64 or uint64 values (parse strings first) and

@@ -10,8 +10,8 @@ expected shape (`content`/`embeds`).
 | Field | Required | Description |
 |---|---|---|
 | `WebhookURL` | Yes | The Discord webhook destination, e.g. `https://discord.com/api/webhooks/<id>/<token>`. Must be HTTPS and resolve to `discord.com` or `canary.discord.com` — `Send` rejects anything else, including IP literals. |
-| `Template` | No | JSON payload shape: `"minimal"` (default), `"detailed"`, or `"custom"` (uses `CustomTemplate`). |
-| `CustomTemplate` | No | A Go `text/template` string used when `Template` is `"custom"`; must render a JSON object containing `content` or `embeds` (or a generic `message` field, which `Send` maps to `content`; see [Title and message](#title-and-message)). |
+| `Template` | No | JSON payload shape: `"minimal"`, `"detailed"` or `"custom"`. Unset, `"custom"` or any other value uses `CustomTemplate` if it is not empty, and otherwise the minimal payload. |
+| `CustomTemplate` | No | A Go `text/template` string used when `Template` is not `"minimal"` or `"detailed"`; must render a JSON object containing `content` or `embeds` (or a generic `message` field, which `Send` maps to `content`; see [Title and message](#title-and-message)). |
 
 ## Usage
 

@@ -9,8 +9,8 @@ service or a self-hosted ntfy server.
 |---|---|---|
 | `URL` | Yes | The ntfy topic URL, e.g. `https://ntfy.sh/my-topic`: its last path segment is the topic. If the template sets `topic` instead, `URL` is the server root or a sub-path **ending in `/`**. See [Publish URL](#publish-url). |
 | `Token` | No | An ntfy access token. Sent as `Authorization: Bearer <token>` when non-empty — required only for a protected/private topic. |
-| `Template` | No | JSON payload shape: `"minimal"` (default), `"detailed"`, or `"custom"` (uses `CustomTemplate`). `"detailed"` sends the same fields as `"minimal"` for this provider, so `Message.Data` is not shown. |
-| `CustomTemplate` | No | A Go `text/template` string used when `Template` is `"custom"`; must render a JSON object with a `message` that is a string (or `null`). See [Template fields](#template-fields). |
+| `Template` | No | JSON payload shape: `"minimal"`, `"detailed"` or `"custom"`. Unset, `"custom"` or any other value uses `CustomTemplate` if it is not empty, and otherwise the minimal payload. `"detailed"` sends the same fields as `"minimal"` for this provider, so `Message.Data` is not shown. |
+| `CustomTemplate` | No | A Go `text/template` string used when `Template` is not `"minimal"` or `"detailed"`; must render a JSON object with a `message` that is a string (or `null`). See [Template fields](#template-fields). |
 
 ## Usage
 

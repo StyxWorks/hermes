@@ -15,9 +15,9 @@ import (
 //   - "transport" (required): *transport.Wrapper — the shared dispatch
 //     primitive; see transport.NewWrapper.
 //   - "url" (string): the arbitrary destination to POST to.
-//   - "template" (string, optional): "minimal" (default), "detailed", or
-//     "custom".
-//   - "custom_template" (string, optional): used when template is "custom".
+//   - "template" (string, optional): "minimal", "detailed" or "custom".
+//   - "custom_template" (string, optional): used, if not empty, when template
+//     is not "minimal" or "detailed"; without it the minimal payload is sent.
 func init() {
 	notify.RegisterDescription(description)
 	notify.Register("webhook", func(config map[string]any) (notify.Sender, error) {

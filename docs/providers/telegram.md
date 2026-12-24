@@ -10,8 +10,8 @@ to a configured chat.
 | `BotToken` | Yes | The Telegram bot token. Embedded directly in the dispatch URL path (`/bot<token>/sendMessage`) per the Telegram Bot API's own convention — not sent as a header. |
 | `ChatID` | Yes | The destination chat ID, sent as the payload's `chat_id` field. |
 | `BaseURL` | No | Overrides the Telegram Bot API base (default `https://api.telegram.org`). Intended for tests; leave empty in production. |
-| `Template` | No | JSON payload shape: `"minimal"` (default), `"detailed"`, or `"custom"` (uses `CustomTemplate`). |
-| `CustomTemplate` | No | A Go `text/template` string used when `Template` is `"custom"`; must render a JSON object containing a `text` field (or a generic `message` field, which `Send` maps to `text`; see [Title and message](#title-and-message)). |
+| `Template` | No | JSON payload shape: `"minimal"`, `"detailed"` or `"custom"`. Unset, `"custom"` or any other value uses `CustomTemplate` if it is not empty, and otherwise the minimal payload. |
+| `CustomTemplate` | No | A Go `text/template` string used when `Template` is not `"minimal"` or `"detailed"`; must render a JSON object containing a `text` field (or a generic `message` field, which `Send` maps to `text`; see [Title and message](#title-and-message)). |
 
 ## Usage
 
