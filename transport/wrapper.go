@@ -409,7 +409,7 @@ func (w *Wrapper) validateDestination(ctx context.Context, rawURL string) (destU
 		return nil, "", fmt.Errorf("invalid destination URL")
 	}
 
-	if hasDisallowedQueryAuthKey(parsedURL.Query()) {
+	if hasDisallowedQueryAuthKey(parsedURL.RawQuery) {
 		return nil, "", fmt.Errorf("destination URL query authentication is not allowed")
 	}
 
@@ -558,8 +558,18 @@ func effectivePort(u *neturl.URL) string {
 	return "80"
 }
 
-func hasDisallowedQueryAuthKey(query neturl.Values) bool {
-	for key := range query {
+// hasDisallowedQueryAuthKey reports whether rawQuery names an authentication
+// parameter. It reads the raw query because url.Values leaves out pairs holding
+// ";" or a bad percent escape, which are still sent. Servers differ on whether
+// ";" separates pairs, so it is treated as a separator here.
+func hasDisallowedQueryAuthKey(rawQuery string) bool {
+	isSeparator := func(r rune) bool { return r == '&' || r == ';' }
+	for pair := range strings.FieldsFuncSeq(rawQuery, isSeparator) {
+		key, _, _ := strings.Cut(pair, "=")
+		// A key that does not unescape is checked as written.
+		if unescaped, err := neturl.QueryUnescape(key); err == nil {
+			key = unescaped
+		}
 		switch strings.ToLower(strings.TrimSpace(key)) {
 		case "token", "auth", "apikey", "api_key":
 			return true

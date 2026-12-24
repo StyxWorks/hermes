@@ -606,9 +606,7 @@ func TestHasDisallowedQueryAuthKeyAllVariants(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			query := neturl.Values{}
-			query.Set(tt.key, "secret")
-			if got := hasDisallowedQueryAuthKey(query); got != tt.expected {
+			if got := hasDisallowedQueryAuthKey(tt.key + "=secret"); got != tt.expected {
 				t.Fatalf("hasDisallowedQueryAuthKey with key %q = %v, want %v", tt.key, got, tt.expected)
 			}
 		})
@@ -616,7 +614,7 @@ func TestHasDisallowedQueryAuthKeyAllVariants(t *testing.T) {
 }
 
 func TestHasDisallowedQueryAuthKeyEmptyQuery(t *testing.T) {
-	if hasDisallowedQueryAuthKey(neturl.Values{}) {
+	if hasDisallowedQueryAuthKey("") {
 		t.Fatal("expected empty query to be safe")
 	}
 }
