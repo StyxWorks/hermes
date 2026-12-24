@@ -117,6 +117,46 @@ func TestFilterKeysDropsBadEntries(t *testing.T) {
 	}
 }
 
+func TestFilterClaim(t *testing.T) {
+	body := `{
+		"failures": {"example.org": {}},
+		"one_time_keys": {
+			"@alice:example.org": {
+				"GOOD": {"signed_curve25519:A": {"key": "k", "signatures": {}}},
+				"PLAIN": {"curve25519:A": "k"},
+				"KEY": {"signed_curve25519:A": {"key": 5}},
+				"SIGNATURES": {"signed_curve25519:A": {"signatures": 5}},
+				"NUMBER": {"signed_curve25519:A": 5},
+				"ENTRY": 5,
+				"TWICE": {"signed_curve25519:A": {"key": "a", "key": "b"}}
+			},
+			"@bob:example.org": [],
+			"@carol:example.org": "junk"
+		}
+	}`
+	filtered, err := filterClaim([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"failures":{"example.org":{}},"one_time_keys":{"@alice:example.org":{` +
+		`"GOOD":{"signed_curve25519:A":{"key":"k","signatures":{}}},"PLAIN":{"curve25519:A":"k"}}}}`
+	if string(filtered) != want {
+		t.Errorf("filtered = %s\nwant %s", filtered, want)
+	}
+
+	// Another answer that arrives while keys are claimed is not touched.
+	for _, other := range []string{`{}`, `{"b": 1, "a": 2}`} {
+		if filtered, err := filterClaim([]byte(other)); err != nil || string(filtered) != other {
+			t.Errorf("%s became %s, %v", other, filtered, err)
+		}
+	}
+	for _, invalid := range []string{`[]`, `{"one_time_keys":[]}`, `not JSON`} {
+		if _, err := filterClaim([]byte(invalid)); err == nil {
+			t.Errorf("%s was accepted", invalid)
+		}
+	}
+}
+
 // A redirect must not get an answer past the filter.
 func TestRedirectedQueryIsFiltered(t *testing.T) {
 	e := newEnv(t)

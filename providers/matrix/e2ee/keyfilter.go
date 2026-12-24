@@ -31,32 +31,38 @@ var keyUsage = map[string]string{
 // that of their field, since mautrix stores a key by the usages listed, and
 // master or self-signing key entries without exactly one key, of which mautrix
 // would store each in random order. It also drops each device and cross-signing
-// entry that mautrix could not decode, which would lose the whole answer.
+// entry that mautrix could not decode, which would lose the whole answer. A
+// keys/claim answer loses its undecodable one-time keys for the same reason.
 //
-// While asked is set, every successful answer is filtered, whatever URL a
-// redirect led to.
+// While asked or claiming is set, every successful answer is filtered, whatever
+// URL a redirect led to.
 type keyFilter struct {
-	next   http.RoundTripper
-	asked  map[id.UserID]bool
-	answer keyAnswer
+	next     http.RoundTripper
+	asked    map[id.UserID]bool
+	answer   keyAnswer
+	claiming bool
 }
 
 // RoundTrip implements http.RoundTripper.
 func (f *keyFilter) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := f.next.RoundTrip(req)
-	if err != nil || f.asked == nil || resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+	if err != nil || (f.asked == nil && !f.claiming) || resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return resp, err
 	}
 	body, err := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	if err != nil {
-		return nil, errors.New("read the keys/query answer failed")
+		return nil, errors.New("read the answer about keys failed")
 	}
-	filtered, answer, err := filterKeys(body, f.asked)
+	var filtered []byte
+	if f.claiming {
+		filtered, err = filterClaim(body)
+	} else {
+		filtered, f.answer, err = filterKeys(body, f.asked)
+	}
 	if err != nil {
 		return nil, err
 	}
-	f.answer = answer
 	resp.Body = io.NopCloser(bytes.NewReader(filtered))
 	resp.ContentLength = int64(len(filtered))
 	resp.Header.Del("Content-Length")
@@ -81,6 +87,53 @@ func usableDevice(deviceID id.DeviceID, entry json.RawMessage) bool {
 	device, ok := decodes[mautrix.DeviceKeys](entry)
 	return ok && len(deviceID) <= maxIDBytes &&
 		len(device.Keys.GetCurve25519(deviceID)) <= maxKeyBytes && len(device.Keys.GetEd25519(deviceID)) <= maxKeyBytes
+}
+
+// filterClaim drops from a keys/claim answer the one-time keys that mautrix
+// could not decode, device by device. A device that loses its key gets no Olm
+// session and is reported as given no room key. An answer without one-time keys
+// is returned as it is.
+func filterClaim(body []byte) ([]byte, error) {
+	invalid := errors.New("invalid keys/claim answer")
+	var received map[string]json.RawMessage
+	if json.Unmarshal(body, &received) != nil {
+		return nil, invalid
+	}
+	raw, ok := received["one_time_keys"]
+	if !ok {
+		return body, nil
+	}
+	var users map[id.UserID]json.RawMessage
+	if json.Unmarshal(raw, &users) != nil {
+		return nil, invalid
+	}
+	for userID, entry := range users {
+		var devices map[id.DeviceID]json.RawMessage
+		if json.Unmarshal(entry, &devices) != nil {
+			delete(users, userID)
+			continue
+		}
+		for deviceID, keys := range devices {
+			if _, ok := decodes[map[id.KeyID]mautrix.OneTimeKey](keys); !ok {
+				delete(devices, deviceID)
+			}
+		}
+		kept, err := json.Marshal(devices)
+		if err != nil {
+			return nil, invalid
+		}
+		users[userID] = kept
+	}
+	kept, err := json.Marshal(users)
+	if err != nil {
+		return nil, invalid
+	}
+	received["one_time_keys"] = kept
+	out, err := json.Marshal(received)
+	if err != nil {
+		return nil, invalid
+	}
+	return out, nil
 }
 
 // filterKeys filters a keys/query answer. Surviving entries are kept as the raw

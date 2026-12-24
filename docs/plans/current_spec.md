@@ -437,7 +437,9 @@ the persisted state.
   is not exactly the single usage of that field, because mautrix stores a key under the usages its
   entry lists, not under the field it arrived in. Each device and cross-signing entry is also
   decoded on its own, as mautrix will, and only a bad one is dropped (its device stays reported), so
-  that one member cannot block every send.
+  that one member cannot block every send. The `keys/claim` answer made while the room key is shared
+  is filtered the same way: a device whose one-time keys do not decode is dropped from it and reported
+  `SkipNoRoomKey`.
   Surviving entries are **kept as the raw JSON received**, never re-encoded from structs, so their
   signatures still verify. A user without a pin whose entry was dropped has no usable identity and
   is skipped. For a pinned user, a dropped `master_keys` entry leaves the pinned key in force

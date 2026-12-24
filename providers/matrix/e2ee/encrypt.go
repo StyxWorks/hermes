@@ -24,6 +24,7 @@ type call struct {
 	ctx     context.Context // carries the discarding logger
 	mach    *crypto.OlmMachine
 	memory  *crypto.MemoryStore
+	filter  *keyFilter // the one of the client that mach uses
 	state   *state
 	skipped []Skipped
 }
@@ -78,7 +79,7 @@ func (e *Encryptor) attempt(ctx context.Context, req matrix.EncryptRequest) (jso
 		return nil, nil, err
 	}
 
-	c := &call{ctx: ctxQuiet, memory: memory, state: s}
+	c := &call{ctx: ctxQuiet, memory: memory, filter: filter, state: s}
 	c.mach = newMachine(client, memory, settings)
 	if err := c.mach.Load(ctxQuiet); err != nil {
 		return nil, nil, errors.New("e2ee: the Olm account could not be loaded")
@@ -291,7 +292,10 @@ func (e *Encryptor) encrypt(c *call, roomID id.RoomID, settings *roomState, elig
 // share makes a new session for the room, gives it to the eligible devices and
 // records which of them received it: mautrix reports success when some did not.
 func (c *call) share(roomID id.RoomID, eligible devices, shareWith []id.UserID) (*roomSession, error) {
-	if err := c.mach.ShareGroupSession(c.ctx, roomID, shareWith); err != nil {
+	c.filter.claiming = true
+	err := c.mach.ShareGroupSession(c.ctx, roomID, shareWith)
+	c.filter.claiming = false
+	if err != nil {
 		return nil, requestError(c.ctx, "share the room key", err)
 	}
 	session, err := c.memory.GetOutboundGroupSession(c.ctx, roomID)

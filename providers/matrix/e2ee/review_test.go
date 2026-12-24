@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -384,4 +385,48 @@ func TestCopiedIdentityKeyWithdrawnByChangingKeys(t *testing.T) {
 
 	e.wantSkipped(t, Skipped{UserID: string(mallory), DeviceID: "MALLORY", Reason: SkipDeviceKeyChanged})
 	e.reads(t, alicePhone, m)
+}
+
+// mautrix decodes a keys/claim answer as a whole, so a member could block every
+// send with one malformed one-time key.
+func TestMalformedOneTimeKey(t *testing.T) {
+	signed := func(key any) any { return object{"signed_curve25519:AAAA": key} }
+	for name, entry := range map[string]any{
+		"key of the wrong type":        signed(object{"key": 5}),
+		"signatures of the wrong type": signed(object{"key": "k", "signatures": 5}),
+		"a number as the key":          signed(5),
+		"a number as the entry":        5,
+	} {
+		for route, redirected := range map[string]bool{"direct": false, "redirected": true} {
+			t.Run(name+" "+route, func(t *testing.T) {
+				e := newEnv(t)
+				alicePhone := e.member(t, alice, "ALICE")
+				attacker := e.member(t, mallory, "MALLORY")
+				e.hs.editClaim = func(answer map[id.UserID]map[id.DeviceID]any) {
+					if answer[mallory] != nil {
+						answer[mallory]["MALLORY"] = entry
+					}
+				}
+				if redirected {
+					e.hs.override = func(w http.ResponseWriter, r *http.Request) bool {
+						switch r.URL.Path {
+						case "/_matrix/client/v3/keys/claim":
+							http.Redirect(w, r, "/moved", http.StatusTemporaryRedirect)
+						case "/moved":
+							e.hs.keysClaim(w, r)
+						default:
+							return false
+						}
+						return true
+					}
+				}
+
+				m := e.send(t)
+
+				e.wantSkipped(t, Skipped{UserID: string(mallory), DeviceID: "MALLORY", Reason: SkipNoRoomKey})
+				e.reads(t, alicePhone, m)
+				e.cannotRead(t, attacker, m)
+			})
+		}
+	}
 }
