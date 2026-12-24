@@ -21,7 +21,7 @@ Typed constructor:
 wrapper := transport.NewWrapper(transport.WithAllowHTTP(false))
 
 sender := slack.New(slack.Config{
-	WebhookURL: "https://hooks.slack.com/services/T.../B.../xxx", // load the real value from your secret store
+	WebhookURL: "https://hooks.slack.com/services/T-EXAMPLE/B-EXAMPLE/not-a-real-secret", // load the real value from your secret store
 }, wrapper)
 
 err := sender.Send(ctx, notify.Message{
@@ -35,7 +35,7 @@ Registry form:
 ```go
 sender, err := notify.New("slack", map[string]any{
 	"transport":   wrapper,
-	"webhook_url": "https://hooks.slack.com/services/T.../B.../xxx", // load the real value from your secret store
+	"webhook_url": "https://hooks.slack.com/services/T-EXAMPLE/B-EXAMPLE/not-a-real-secret", // load the real value from your secret store
 })
 ```
 
@@ -47,6 +47,13 @@ cut: Slack shortens long text itself.
 
 **Upgrading:** earlier releases sent `message` alone. This also changes a custom template that
 outputs `title` and `message`: output `text` yourself to control the text.
+
+## Build-time errors
+
+`notify.New` returns a `*notify.SettingError` naming the key, and `Send` returns it for the same
+values on a client from the typed constructor. Wrong Go types are checked by `notify.New` only.
+
+- `webhook_url`: missing, or not of the form `https://hooks.slack.com/services/T.../B.../xxx`.
 
 ## Notes / caveats
 

@@ -156,6 +156,15 @@ don't need runtime discovery, since it keeps full compile-time type safety. See
 [docs/INTEGRATION.md](./docs/INTEGRATION.md) for a full integration walkthrough into your own
 project.
 
+`notify.Describe(name)` returns a provider's display name, categories and settings, so that a host
+can list providers and draw a settings form without per-provider code. `notify.New` checks the
+settings and returns a `*notify.SettingError` naming the key. **Upgrading:** it now rejects stored
+settings that it used to accept; see [Describing providers](./docs/INTEGRATION.md#describing-providers).
+
+`providers/all` holds the providers of the root module only. A provider shipped as its own module
+needs its own blank import as well (there is none yet; `providers/matrix/e2ee` is an encryptor, not a
+provider).
+
 ## Transport: SSRF-safe dispatch with retries
 
 `transport.Wrapper` is the shared delivery primitive every HTTP-based provider package dispatches

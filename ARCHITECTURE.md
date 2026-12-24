@@ -12,7 +12,8 @@ It has four layers:
 
 1. **Root package (`notify`)** — `Message` (the generic, provider-agnostic payload), `Sender` (the
    uniform dispatch interface every provider implements), and the provider **registry**
-   (`Register`/`New`/`RegisteredTypes` in `factory.go`) that ties everything below together.
+   (`Register`/`New`/`RegisteredTypes` in `factory.go`) that ties everything below together, plus the
+   provider descriptions (`RegisterDescription`/`Describe`, §3.11).
 2. **`transport`** — the shared, SSRF-safe outbound HTTP primitive (`transport.Wrapper`) that every
    HTTP-based provider dispatches through: destination validation, retry/backoff, redirect
    re-validation, and request/response size caps. `Wrapper.HTTPClient` gives code that speaks a
@@ -101,8 +102,9 @@ for _, s := range senders {
 providers/<name>/
   <name>.go         # Config, Client, New(cfg, w) / New(cfg), Send — the core implementation
   <name>_test.go    # table-driven Send tests, config validation tests
-  register.go       # init()-time notify.Register("<name>", factory) — kept separate from
-                     # <name>.go so registry plumbing doesn't clutter the core constructor logic
+  register.go       # init()-time notify.RegisterDescription and notify.Register("<name>", factory),
+                     # kept out of <name>.go
+  describe.go       # the unexported notify.Description (§3.11)
   register_test.go  # registration round-trip tests
   example_test.go   # Example functions shown on pkg.go.dev (§3.8)
 ```
@@ -148,14 +150,13 @@ failure at the point of the mistake, rather than a runtime type-assertion failur
 
 ### 3.5 The `Register`/factory pattern
 
-`register.go`'s exact template (HTTP-based providers — see `providers/discord/register.go` for the
-canonical example):
+`register.go` for an HTTP-based provider (`providers/discord/register.go` is the canonical example):
 
 ```go
 package <name>
 
 import (
-	"fmt"
+	"errors"
 
 	notify "github.com/styxworks/hermes"
 	"github.com/styxworks/hermes/providers/internal/regconfig"
@@ -163,39 +164,57 @@ import (
 )
 
 func init() {
+	notify.RegisterDescription(description)
 	notify.Register("<name>", func(config map[string]any) (notify.Sender, error) {
 		w, ok := config["transport"].(*transport.Wrapper)
 		if !ok || w == nil {
-			return nil, fmt.Errorf(`<name>: config["transport"] must be a non-nil *transport.Wrapper`)
+			return nil, regconfig.Invalid("<name>", "transport",
+				errors.New(`<name>: config["transport"] must be a non-nil *transport.Wrapper`))
+		}
+		if err := regconfig.CheckFormerKeys(description, config); err != nil {
+			return nil, err
+		}
+		if err := regconfig.CheckTypes(description, config); err != nil {
+			return nil, err
 		}
 		cfg := Config{
 			SomeField: regconfig.StringField(config, "some_field"),
 			// ... one line per Config field
+		}
+		if err := cfg.validate(); err != nil {
+			return nil, err
 		}
 		return New(cfg, w), nil
 	})
 }
 ```
 
+`providers/all` reads this source, so these rules are enforced:
+
+- Each package has exactly one `notify.Register` call, with its directory's name and a function
+  literal.
+- The `config` parameter appears only as `config["literal"]`,
+  `regconfig.XField(config, "literal")`, `regconfig.CheckFormerKeys(description, config)` or
+  `regconfig.CheckTypes(description, config)`, each check exactly once. Any other use (passing it to
+  a helper, ranging over it) fails the test. The literal keys equal the described keys.
+- The `Client` keeps its `Config` in a field named `cfg` and the `*transport.Wrapper` in a field
+  named `wrapper`. The exported `Config` fields, in snake_case (`URLs` is `urls`), equal the
+  described keys other than `transport`.
+
 Key/type conventions:
 
 - `"transport"` is reserved for the shared `*transport.Wrapper`, required by every HTTP-based
   provider's factory.
-- Every other `Config` field is expected under its **lowercase snake_case field name** — e.g.
-  `Config.WebhookURL` → `config["webhook_url"]`, `Config.APIToken` → `config["api_token"]`.
-- Use the shared `providers/internal/regconfig` helpers (`StringField`, `StringSliceField`) to
-  extract plain string/`[]string` values — don't hand-roll the same type-assert-with-default
-  boilerplate in every `register.go`.
-- Behavioral/non-serializable values (interfaces, closures — see `providers/email/register.go`) are
-  type-asserted directly out of the map under their own well-known key; there is no generic
-  extraction helper for these because they're inherently provider-specific.
+- Every other `Config` field is expected under its **lowercase snake_case field name**: for example
+  `Config.WebhookURL` is `config["webhook_url"]`.
+- Read plain values with `regconfig.StringField`, `StringSliceField` and `IntField`. They return the
+  zero value for a wrong type, which is why `CheckTypes` comes first.
+- Behavioral values (interfaces, closures; see `providers/email/register.go`) are type-asserted
+  directly out of the map, and a wrong type is an error.
 - A key that switches a safety property on is strict: `providers/matrix` rejects a wrong-typed or
   nil `"encrypt"` or `"encryptor"` rather than defaulting, so a mistake cannot turn encryption off.
-- **Factories must return an error, never panic, on bad/missing config.** A missing `"transport"`
-  key is a *caller* mistake at runtime (e.g. Charon's
-  adapter built the map wrong) — return `fmt.Errorf`, not `panic`. Contrast with `Register` itself
-  (§5), which panics on a nil/duplicate registration — that's a *programmer* mistake, caught once at
-  `init()` time.
+- **Factories return an error, never panic, on bad config.** That is a caller mistake at run time.
+  `Register` itself panics on a nil or duplicate registration (§4), which is a programmer mistake.
 
 ### 3.6 Adding to `providers/all`
 
@@ -240,15 +259,36 @@ Every provider package's tests should cover, mirroring the existing providers' p
   shows how to use the provider. It must not touch the network: an example that would send has no
   `// Output:` comment, so it is compiled but not run. Use obviously fake credentials.
 
-### 3.9 Config validation/error handling conventions
+The conformance tests in `providers/all` check every registered provider: its description, the config
+keys and fields, the construction rules, that no error shows a secret, and title and body delivery.
+For a new provider, add it to:
 
-The registry's factory layer validates *structurally* the keys that cannot default (`transport`,
-`mailer`, `matrix`'s `encrypt`/`encryptor`) and returns an error naming the key. It also rejects the
-old key of a renamed setting (§3.10). Other settings read as empty when missing or wrong-typed.
-The underlying `Config`-consuming `New`/`Send` still perform their own **semantic** validation
-exactly as they do today (e.g. Discord's webhook-host allowlist, Slack's URL-shape regex, Pushover's
-required user key/API token). The registry layer is a validation step *in front of*, not *instead
-of*, each provider's existing validation.
+- `all.go`, and `wantProviderCount` in `all_test.go`;
+- `wiringFixtures` (a distinct valid value per key) and the `Secret`/`Destination` table of
+  `TestDescriptions_Flags` in `description_test.go`;
+- `usableConfigs` and `constructionCases` in `construction_test.go`;
+- the tables of `secrets_test.go` and `content_test.go`;
+- `testdata/settings.golden`, regenerated with
+  `go test ./providers/all -run TestSettingNamesAreStable -update` (memory-capped, see
+  [CLAUDE.md](./CLAUDE.md)).
+
+### 3.9 Construction checks
+
+Each provider has an unexported `(Config) validate() error`, called by the factory and by `Send`, so
+`notify.New` and a typed-constructor `Client` reject the same values. Typed `New` returns no error;
+its callers see it on `Send`.
+
+- **Offline only:** no DNS and no `URLValidator`. Reject only what can never succeed or is unsafe,
+  and do not guess a service's key formats.
+- **URL settings** must be `http` or `https` (`regconfig.IsHTTP`, `regconfig.CheckAPIBaseURL`).
+- **Types:** `regconfig.CheckTypes` (factory only) rejects a present, non-nil value whose Go type the
+  setting's `InputType` does not take. Objects are checked by each factory. Unknown keys are ignored.
+- **Errors:** every factory error is a `*notify.SettingError` (`regconfig.Invalid`) with a fixed
+  message that never holds the value. An error about two settings names one: `encryptor` for
+  `encrypt` without an encryptor, `vapid_private_key` for a VAPID pair that does not match, the
+  group's first key for `ExactlyOne`.
+- **Templates are not parsed** at build: a parse error quotes the template, and hosts log build
+  errors. `webhook.RenderPreview` checks a template on save.
 
 ### 3.10 Compatibility and setting names
 
@@ -257,15 +297,12 @@ Compatibility:
 - Import paths are permanent: a provider stays at `providers/<name>`.
 - Registered type names (the `notify.New` name, such as `"discord"`) are permanent, because host
   applications may store them.
-- Categories are not built yet ([issue #198](https://github.com/StyxWorks/hermes/issues/198)). If
-  added, each is a separate blank-import package alongside `providers/<name>`, never a folder that
-  providers move into. A provider may be in several. A category only grows: removing a provider from
-  one still compiles, but makes `notify.New` fail at run time.
-- A provider that needs a third-party library is its own nested module from the start. It is left
-  out of `providers/all` and of any category, so that other users do not inherit the dependency.
-- A released setting name is public API, and renaming it is a breaking change. Factories read a
-  missing string key as empty, so a caller still using the old name gets no compile error. A renamed
-  setting's factory therefore rejects the old key with an error naming the new one.
+- Categories are data that a provider's description reports (§3.11), never folders or import paths.
+  Category blank-import packages are deferred until a consumer wants smaller builds.
+- A released setting name is public API, and renaming it is a breaking change. A renamed setting adds
+  a `FormerKeys` entry, which is never removed; `regconfig.CheckFormerKeys` then rejects the old key
+  with an error naming the new one. Removing or renaming a choice value is breaking too.
+  `providers/all/testdata/settings.golden` records these names.
 
 Setting names for new providers (the config map key is the snake_case form of the `Config` field
 name, §3.5):
@@ -277,6 +314,48 @@ name, §3.5):
   `access_token`).
 - `template` and `custom_template` for message templates.
 - A name defined by an outside standard keeps that name (`webpush`: `endpoint`, `p256dh`, `auth`).
+
+**Dependencies.** Standard library first: write request signing and small protocols here rather than
+link a vendor SDK. A third-party library goes only in a nested module, and only when unavoidable.
+`dependencies_test.go` fails on any other import in the root module. A nested provider module is not
+in `providers/all` or in any category list built from it, so a host imports it separately; it runs
+the construction and conformance checks itself.
+
+**Network connections.** HTTP providers go through `Wrapper.Send` or `Wrapper.HTTPClient`. For any
+provider whose connection is neither `http` nor `host` (there is none yet):
+
+- its factory requires a host-supplied `"dialer"` object setting with the shape
+  `DialContext(ctx context.Context, network, address string) (net.Conn, error)`, with no default
+  `net.Dialer`;
+- every connection it or its libraries open goes through it (a library that cannot take one is not
+  used), and it passes the host name, so that the host checks the address it dials;
+- the seam and a new `Connection` value are added with the first such provider.
+
+### 3.11 Describing a provider
+
+Required for every new provider, including those tracked in
+[issue #116](https://github.com/StyxWorks/hermes/issues/116). `describe.go` holds an unexported
+`notify.Description`, registered in the same `init` as the factory, so that a host can list providers
+and draw a settings form without per-provider code. Hermes renders nothing; all text is English.
+
+- `Name` matches the `Register` key. `DisplayName`, at least one of the `Category` constants (the
+  first decides where it is listed) and `Connection` are set. `SelfHosted` means that the user
+  supplies their own server. `HostCode` says what the host writes beyond settings and a transport.
+- `Settings` lists every key the factory accepts, in form order, each with a label and help. Take the
+  shared ones from `regconfig.TransportSetting()` and `regconfig.TemplateSettings(destination)`.
+- `Secret`: a host should mask and seal the value. `Destination`: a change can change which server
+  receives the request or a credential, or which recipient, room, channel, topic or thread receives
+  the message. Set it on the template keys only where the service documents a routing key that Hermes
+  forwards. Object settings are host code and carry neither.
+- `HostProvided`: the host's code supplies the value. `Needs` names a `HostProvided` setting that
+  must be supplied whenever this one is on.
+- `Choices` exist exactly for `InputSelect`. A non-empty `Default` on a select is one of them.
+- `Example` is an obviously fake value that `New` accepts (one element for a list) for every
+  user-typed string, URL, list and number; it is empty for select, bool, multiline, object and
+  `HostProvided` settings.
+- `ExactlyOne` names described keys that are not `Required`.
+
+Factories are not generated from descriptions: only the former-key and type checks read them.
 
 ## 4. The registry internals
 
@@ -298,6 +377,10 @@ not a subpackage — because every provider package already imports the root `no
 - **`RegisteredTypes() []string`** returns the sorted list of currently registered names —
   introspection for a host that wants to validate a config value or populate a UI dropdown against
   exactly what's compiled in.
+- **`RegisterDescription(d Description)`** and **`Describe(name string) (Description, bool)`**
+  (`description.go`) keep the descriptions in a second map. Names are normalised as above, both
+  deep-copy, and `RegisterDescription` panics on an empty or duplicate name. A provider without a
+  description (a host's own) stays valid.
 - The `sync.RWMutex` exists because registrations happen at `init()` time (effectively
   single-threaded, before `main` runs) but `New`/`RegisteredTypes` may be called concurrently from a
   host application's request-handling goroutines.

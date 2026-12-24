@@ -55,6 +55,16 @@ templates), the `text` sent is its `title` and `message` on separate lines.
 **Upgrading:** earlier releases sent `message` alone. This also changes a custom template that
 outputs `title` and `message`: output `text` yourself to control the text.
 
+## Build-time errors
+
+`notify.New` returns a `*notify.SettingError` naming the key, and `Send` returns it for the same
+values on a client from the typed constructor. Wrong Go types are checked by `notify.New` only.
+
+- `bot_token`: missing, or holding anything but letters, digits, `_`, `-` and `:` (surrounding space
+  is removed first).
+- `chat_id`: missing. It is a string: a number is an error.
+- `base_url`: not an `http` or `https` URL with a host, or with userinfo, a query or a fragment.
+
 ## Notes / caveats
 
 - `BotToken` rides in the dispatch URL (`.../bot<token>/sendMessage`), per Telegram's own API

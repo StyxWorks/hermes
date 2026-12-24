@@ -43,6 +43,14 @@ sender, err := notify.New("gotify", map[string]any{
 `base_url` was renamed from `url` in v0.10.0 (`Config.URL` is now `Config.BaseURL`); the registry
 rejects the old key.
 
+## Build-time errors
+
+`notify.New` returns a `*notify.SettingError` naming the key, and `Send` returns it for the same
+values on a client from the typed constructor. Wrong Go types are checked by `notify.New` only.
+
+- `base_url`: missing, not an `http` or `https` URL with a host, or with userinfo or a fragment. The
+  old `url` key is reported under `base_url`.
+
 ## Notes / caveats
 
 - `/message` is appended to the path of `BaseURL` unless its last segment already is `message`, so a

@@ -11,6 +11,10 @@ This page lists every provider currently built into this module, alphabetically.
 page with the full config-field reference, a runnable example in both constructor forms, and
 provider-specific notes/caveats.
 
+`notify.Describe("<name>")` returns a provider's categories and settings, and `notify.New` reports a
+rejected setting as a `*notify.SettingError`; see
+[Describing providers](../INTEGRATION.md#describing-providers).
+
 | Provider | Description |
 |---|---|
 | [Apprise](apprise.md) | Forwards to a self-hosted [Apprise API](https://github.com/caronc/apprise-api) server; does not implement any Apprise URL scheme itself. |

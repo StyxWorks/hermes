@@ -40,6 +40,14 @@ sender, err := notify.New("pushover", map[string]any{
 })
 ```
 
+## Build-time errors
+
+`notify.New` returns a `*notify.SettingError` naming the key, and `Send` returns it for the same
+values on a client from the typed constructor. Wrong Go types are checked by `notify.New` only.
+
+- `user_key`, `api_token`: missing.
+- `base_url`: not an `http` or `https` URL with a host, or with userinfo, a query or a fragment.
+
 ## Notes / caveats
 
 - `UserKey` and `APIToken` are injected into the JSON request body (`token`/`user`), not sent as

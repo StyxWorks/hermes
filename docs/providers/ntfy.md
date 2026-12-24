@@ -98,6 +98,16 @@ they take precedence.
 - These thresholds are fixed. On a server with a `message-size-limit` below 4096, a message between
   that limit and 4096 bytes is still sent as JSON, and fails.
 
+## Build-time errors
+
+`notify.New` returns a `*notify.SettingError` naming the key, and `Send` returns it for the same
+values on a client from the typed constructor. Wrong Go types are checked by `notify.New` only.
+
+- `url`: missing, not an `http` or `https` URL with a host, an invalid topic, or no topic while a
+  built-in template is in effect.
+
+A custom template that renders no `topic` for a `url` without one still fails at `Send`.
+
 ## Notes / caveats
 
 - `Token` is sent in a request header (`Authorization: Bearer`), never in the URL — don't log

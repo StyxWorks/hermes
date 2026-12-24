@@ -48,6 +48,15 @@ sender, err := notify.New("pinglet", map[string]any{
 })
 ```
 
+## Build-time errors
+
+`notify.New` returns a `*notify.SettingError` naming the key, and `Send` returns it for the same
+values on a client from the typed constructor. Wrong Go types are checked by `notify.New` only.
+
+- `namespace`, `topic`, `api_key`: missing; or a `namespace` or `topic` outside the characters above.
+- `priority`, `level`: an unknown value.
+- `base_url`: not an `http` or `https` URL with a host, or with userinfo, a query or a fragment.
+
 ## Notes / caveats
 
 - `APIKey` is sent as `Authorization: Bearer <key>`. Never log it or print a `Config`.

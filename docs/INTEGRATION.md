@@ -202,6 +202,9 @@ if err != nil {
 }
 ```
 
+A rejected setting is a `*notify.SettingError`, from `notify.New` or, with a typed constructor, from
+`Send`: see [Describing providers](#describing-providers).
+
 The HTTP providers keep configured secrets out of these errors, within the
 [stated limits](../SECURITY.md#scope). Errors from your own `Mailer`, `TemplateRenderer` and
 `Encryptor` are wrapped unchanged, so keep secrets out of them.
@@ -354,3 +357,110 @@ below `300`.
 **Testing your integration:** see the README's ["Testing your own
 integration"](../README.md#testing-your-own-integration) section for how to inject a fake HTTP
 round-tripper and a passthrough URL validator so your tests never touch the network.
+
+## Describing providers
+
+Every built-in provider publishes a `notify.Description`, so your application can list providers,
+group them by category and draw a settings form without per-provider code. Hermes renders nothing,
+and all text is English.
+
+```go
+for _, name := range notify.RegisteredTypes() {
+	d, ok := notify.Describe(name)
+	if !ok {
+		continue // a provider of your own, without a description
+	}
+	if d.Connection != notify.ConnectionHTTP && d.Connection != notify.ConnectionHost {
+		continue // a connection your code does not support
+	}
+	for _, s := range d.Settings {
+		if !s.HostProvided {
+			addField(d, s) // your form code
+		}
+	}
+}
+```
+
+Rules for your side:
+
+- Offer a provider only if you support its `Connection` and can meet its `HostCode`. `http` sends
+  through your `*transport.Wrapper`; `host` hands the message to your code (email's `Mailer`). Treat
+  a provider as a public service unless `SelfHosted`.
+- Treat an unknown `Connection` or `InputType` as unsupported, and list an unknown `Category` under
+  "other". The first category decides where a provider is listed.
+- Pass each setting as the Go type of its `Type`. `nil` or an absent key is unset (except `matrix`'s
+  `encrypt` and `encryptor`, which reject `nil`), and unknown keys are ignored.
+
+  | `InputType` | Go type |
+  |---|---|
+  | `InputString`, `InputMultiline`, `InputURL`, `InputSelect` | `string` |
+  | `InputList` | `[]string`, or `[]any` of strings |
+  | `InputNumber` | `int`, `int64` or a whole `float64` |
+  | `InputBool` | `bool` |
+  | `InputObject` | a Go value your code builds; never typed by a user |
+
+- `Secret`: mask the value and store it sealed. `Destination`: a change can change which server
+  receives the request or a credential, or who receives the message; apply your own policy, such as
+  asking for credentials again.
+- `HostProvided`: your code supplies the value. `Needs`: offer the setting only if you can supply the
+  one it names.
+- Exactly one key of each `ExactlyOne` group must be set. `Default` is what an unset setting means,
+  and `Example` is a fake value to use as a placeholder.
+- A provider supports message templates if it has a `template` key. `"minimal"` and `"detailed"` use
+  the built-in payload. `"custom"`, unset or any other value uses `custom_template` if it is not
+  empty, and otherwise the minimal payload.
+- `FormerKeys` lists old names that `New` rejects. Use them to migrate stored settings, and check the
+  `Note`: it is empty when the stored value works unchanged.
+
+### Checking settings on save
+
+`notify.New` checks settings offline, so you can call it when a user saves them:
+
+```go
+_, err := notify.New(providerType, config)
+var settingErr *notify.SettingError
+if errors.As(err, &settingErr) {
+	showFieldError(settingErr.Key, settingErr.Error()) // your form code
+}
+```
+
+- Every error of a built-in factory is a `*notify.SettingError`, and its text never holds the value.
+  "No provider registered" is not one.
+- Passing does not mean a message will arrive: your `URLValidator` runs at `Send`, and templates are
+  not parsed (check one with `webhook.RenderPreview`).
+- If you classify errors by their text, or skip a check when building a sender fails, match
+  `*notify.SettingError` too: these failures now come from `New` rather than `Send`.
+
+### Upgrading: settings `New` now rejects
+
+**Breaking.** `notify.New` used to check little more than `transport`, `mailer`, `matrix`'s
+encryption keys and renamed keys. Other bad values failed at `Send`, or were read as unset. Stored
+settings can therefore now fail at `New`: handle the error per destination, so that one bad row does
+not stop your application.
+
+| Provider | `New` rejects |
+|---|---|
+| all | A missing required setting. A value of the wrong Go type: for example `"60"` or `60.5` for `ttl`, a number for a `chat_id` or `channel_id`, or a list holding a non-string. |
+| [apprise](providers/apprise.md#build-time-errors) | A bad `base_url`; both or neither of `config_key` and `urls`; a malformed `config_key`; a blank `urls` entry; an unknown `notify_type` or `format`. |
+| [discord](providers/discord.md#build-time-errors) | A `webhook_url` that is not a Discord HTTPS URL. |
+| [email](providers/email.md#build-time-errors) | No non-blank recipient; a `renderer` or `template_name` of the wrong type, a named func type included. |
+| [gotify](providers/gotify.md#build-time-errors) | A bad `base_url`; the old `url` key. |
+| [matrix](providers/matrix.md#build-time-errors) | A bad `base_url`, `room_id` or `msg_type`; an empty `access_token`; the old `homeserver_url` key. |
+| [notifiarr](providers/notifiarr.md#build-time-errors) | A malformed `api_key`, `channel_id` or `color`; a bad `base_url`. |
+| [ntfy](providers/ntfy.md#build-time-errors) | A bad `url` or topic; a `url` without a topic while a built-in template is in effect. |
+| [pinglet](providers/pinglet.md#build-time-errors) | A bad `namespace`, `topic` or `base_url`; an unknown `priority` or `level`. |
+| [pushover](providers/pushover.md#build-time-errors) | A bad `base_url`. |
+| [slack](providers/slack.md#build-time-errors) | A `webhook_url` that is not an Incoming Webhook URL. |
+| [telegram](providers/telegram.md#build-time-errors) | A malformed `bot_token`; an empty `chat_id`; a bad `base_url`. |
+| [webhook](providers/webhook.md#build-time-errors) | A bad `url`. |
+| [webpush](providers/webpush.md#build-time-errors) | Bad VAPID keys or subject, `endpoint`, `p256dh`, `auth`, `urgency` or `topic`; a negative `ttl`. |
+
+Some of these settings delivered before. A wrong-typed optional value was ignored (a `ttl` of `"60"`
+meant the default, a wrong-typed `base_url` the public service, a wrong-typed `renderer` the built-in
+layout), and a fractional `ttl` was cut to a whole number.
+
+`Send`, with either kind of constructor, also newly rejects: a URL setting that is not `http` or
+`https` (this matters only with your own `URLValidator`); an empty `telegram` `bot_token` or
+`chat_id`; a `telegram` token holding anything but letters, digits, `_`, `-` and `:`; a `telegram` or
+`pushover` `base_url` with a query or without a host; a `webpush` `endpoint` without a host; and a
+negative `webpush` `ttl`. Surrounding space in a `telegram` token is now removed.

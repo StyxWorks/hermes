@@ -59,6 +59,17 @@ sender, err := notify.New("apprise", map[string]any{
 })
 ```
 
+## Build-time errors
+
+`notify.New` returns a `*notify.SettingError` naming the key, and `Send` returns it for the same
+values on a client from the typed constructor. Wrong Go types are checked by `notify.New` only.
+
+- `base_url`: missing, not an `http` or `https` URL with a host, or with userinfo, a query or a
+  fragment.
+- `config_key`: both or neither of `config_key` and `urls` set, or a malformed key.
+- `urls`: a blank entry.
+- `notify_type`, `format`: an unknown value.
+
 ## Notes / caveats
 
 - `BaseURL` has no default — unlike `providers/ntfy`/`providers/pinglet`, Apprise API has no

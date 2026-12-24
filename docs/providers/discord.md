@@ -51,6 +51,13 @@ with the built-in templates), the `content` sent is its `title` and `message` on
 **Upgrading:** earlier releases sent `message` alone. This also changes a custom template that
 outputs `title` and `message`: output `content` yourself to control the text.
 
+## Build-time errors
+
+`notify.New` returns a `*notify.SettingError` naming the key, and `Send` returns it for the same
+values on a client from the typed constructor. Wrong Go types are checked by `notify.New` only.
+
+- `webhook_url`: missing, or not an HTTPS URL on `discord.com` or `canary.discord.com`.
+
 ## Notes / caveats
 
 - The webhook URL itself *is* the secret — Discord webhooks carry no separate auth header. Treat it
