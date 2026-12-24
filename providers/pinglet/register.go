@@ -1,7 +1,7 @@
 package pinglet
 
 import (
-	"fmt"
+	"errors"
 
 	notify "github.com/styxworks/hermes"
 	"github.com/styxworks/hermes/providers/internal/regconfig"
@@ -29,9 +29,13 @@ func init() {
 	notify.Register("pinglet", func(config map[string]any) (notify.Sender, error) {
 		w, ok := config["transport"].(*transport.Wrapper)
 		if !ok || w == nil {
-			return nil, fmt.Errorf(`pinglet: config["transport"] must be a non-nil *transport.Wrapper`)
+			return nil, regconfig.Invalid("pinglet", "transport",
+				errors.New(`pinglet: config["transport"] must be a non-nil *transport.Wrapper`))
 		}
 		if err := regconfig.CheckFormerKeys(description, config); err != nil {
+			return nil, err
+		}
+		if err := regconfig.CheckTypes(description, config); err != nil {
 			return nil, err
 		}
 		cfg := Config{
@@ -43,6 +47,9 @@ func init() {
 			Level:          regconfig.StringField(config, "level"),
 			Template:       regconfig.StringField(config, "template"),
 			CustomTemplate: regconfig.StringField(config, "custom_template"),
+		}
+		if err := cfg.validate(); err != nil {
+			return nil, err
 		}
 		return New(cfg, w), nil
 	})

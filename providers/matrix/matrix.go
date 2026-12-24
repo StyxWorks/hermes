@@ -7,6 +7,7 @@ import (
 	"context"
 	crand "crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"strings"
 
 	notify "github.com/styxworks/hermes"
+	"github.com/styxworks/hermes/providers/internal/regconfig"
 	render "github.com/styxworks/hermes/providers/internal/render"
 	"github.com/styxworks/hermes/transport"
 )
@@ -107,40 +109,56 @@ type content struct {
 	Mentions struct{} `json:"m.mentions"`
 }
 
+// validate checks the settings, offline. The factory and Send both call it.
+func (c Config) validate() error {
+	invalid := func(key string, err error) error {
+		return regconfig.Invalid("matrix", key, err)
+	}
+	baseURL := strings.TrimSpace(c.BaseURL)
+	if baseURL == "" {
+		return invalid("base_url", errors.New("matrix base URL is not configured"))
+	}
+	roomID := strings.TrimSpace(c.RoomID)
+	if roomID == "" {
+		return invalid("room_id", errors.New("matrix room ID is not configured"))
+	}
+	if strings.TrimSpace(c.AccessToken) == "" {
+		return invalid("access_token", errors.New("matrix access token is not configured"))
+	}
+	if !strings.HasPrefix(roomID, "!") || len(roomID) == 1 || len(roomID) > maxRoomIDBytes {
+		return invalid("room_id", fmt.Errorf(
+			`matrix room ID must start with "!" and be at most %d bytes; room aliases are not supported`,
+			maxRoomIDBytes))
+	}
+	switch strings.TrimSpace(c.MsgType) {
+	case "", msgTypeText, msgTypeNotice:
+	default:
+		return invalid("msg_type", errors.New(`matrix message type must be "m.text" or "m.notice"`))
+	}
+	if _, err := resolveBaseURL(baseURL); err != nil {
+		return invalid("base_url", err)
+	}
+	if c.Encrypt && isNil(c.Encryptor) {
+		return invalid("encryptor", errors.New("matrix encryption is on but no encryptor is configured"))
+	}
+	return nil
+}
+
 // Send renders msg and sends it to the room as one m.room.message event, or,
 // with Config.Encrypt, as one m.room.encrypted event made by Config.Encryptor.
 // Retries within one call reuse its transaction ID and body, so the homeserver
 // does not post it twice. A second call to Send uses a new one.
 func (c *Client) Send(ctx context.Context, msg notify.Message) error {
-	baseURL := strings.TrimSpace(c.cfg.BaseURL)
-	if baseURL == "" {
-		return fmt.Errorf("matrix base URL is not configured")
-	}
-	roomID := strings.TrimSpace(c.cfg.RoomID)
-	if roomID == "" {
-		return fmt.Errorf("matrix room ID is not configured")
-	}
-	token := strings.TrimSpace(c.cfg.AccessToken)
-	if token == "" {
-		return fmt.Errorf("matrix access token is not configured")
-	}
-	if !strings.HasPrefix(roomID, "!") || len(roomID) == 1 || len(roomID) > maxRoomIDBytes {
-		return fmt.Errorf(`matrix room ID must start with "!" and be at most %d bytes; room aliases are not supported`, maxRoomIDBytes)
-	}
-	msgType := strings.TrimSpace(c.cfg.MsgType)
-	switch msgType {
-	case "":
-		msgType = msgTypeText
-	case msgTypeText, msgTypeNotice:
-	default:
-		return fmt.Errorf(`matrix message type must be "m.text" or "m.notice"`)
-	}
-	base, err := resolveBaseURL(baseURL)
-	if err != nil {
+	if err := c.cfg.validate(); err != nil {
 		return err
 	}
-	if c.cfg.Encrypt && isNil(c.cfg.Encryptor) {
-		return fmt.Errorf("matrix encryption is on but no encryptor is configured")
+	// validate has checked what these can reject.
+	base, _ := resolveBaseURL(strings.TrimSpace(c.cfg.BaseURL))
+	roomID := strings.TrimSpace(c.cfg.RoomID)
+	token := strings.TrimSpace(c.cfg.AccessToken)
+	msgType := strings.TrimSpace(c.cfg.MsgType)
+	if msgType == "" {
+		msgType = msgTypeText
 	}
 
 	tmplStr := render.SelectTemplate(c.cfg.Template, c.cfg.CustomTemplate, render.MinimalTemplate, render.DetailedTemplate)
@@ -197,12 +215,15 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 }
 
 // resolveBaseURL checks the base URL and returns it with its path
-// escaped and without a trailing slash. The scheme is left to the Wrapper's
-// URLValidator. No error quotes raw.
+// escaped and without a trailing slash. The scheme must be http or https; the
+// Wrapper's URLValidator decides between them. No error quotes raw.
 func resolveBaseURL(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
 		return "", fmt.Errorf("matrix base URL is invalid")
+	}
+	if !regconfig.IsHTTP(u) {
+		return "", fmt.Errorf("matrix base URL must use http or https")
 	}
 	if u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(raw, "#") {
 		return "", fmt.Errorf("matrix base URL must not contain userinfo, a query or a fragment")

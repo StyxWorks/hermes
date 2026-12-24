@@ -1,7 +1,7 @@
 package webhook
 
 import (
-	"fmt"
+	"errors"
 
 	notify "github.com/styxworks/hermes"
 	"github.com/styxworks/hermes/providers/internal/regconfig"
@@ -23,15 +23,22 @@ func init() {
 	notify.Register("webhook", func(config map[string]any) (notify.Sender, error) {
 		w, ok := config["transport"].(*transport.Wrapper)
 		if !ok || w == nil {
-			return nil, fmt.Errorf(`webhook: config["transport"] must be a non-nil *transport.Wrapper`)
+			return nil, regconfig.Invalid("webhook", "transport",
+				errors.New(`webhook: config["transport"] must be a non-nil *transport.Wrapper`))
 		}
 		if err := regconfig.CheckFormerKeys(description, config); err != nil {
+			return nil, err
+		}
+		if err := regconfig.CheckTypes(description, config); err != nil {
 			return nil, err
 		}
 		cfg := Config{
 			URL:            regconfig.StringField(config, "url"),
 			Template:       regconfig.StringField(config, "template"),
 			CustomTemplate: regconfig.StringField(config, "custom_template"),
+		}
+		if err := cfg.validate(); err != nil {
+			return nil, err
 		}
 		return New(cfg, w), nil
 	})

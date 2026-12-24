@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	notify "github.com/styxworks/hermes"
+	"github.com/styxworks/hermes/providers/internal/regconfig"
 	render "github.com/styxworks/hermes/providers/internal/render"
 	"github.com/styxworks/hermes/transport"
 )
@@ -103,10 +104,10 @@ func New(cfg Config, w *transport.Wrapper) *Client {
 // connection or HTTP 429, because a repeat can post a duplicate message. An
 // error from a timeout or a 5xx does not mean the message was not posted.
 func (c *Client) Send(ctx context.Context, msg notify.Message) error {
-	cfg, err := resolveConfig(c.cfg)
-	if err != nil {
+	if err := c.cfg.validate(); err != nil {
 		return err
 	}
+	cfg, _ := resolveConfig(c.cfg) // validate has checked it
 
 	tmplStr := render.SelectTemplate(cfg.Template, cfg.CustomTemplate, minimalTemplate, detailedTemplate)
 	rendered, err := render.Render(tmplStr, render.TemplateData(msg))
@@ -138,30 +139,39 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 	return nil
 }
 
+// validate checks the settings, offline. The factory and Send both call it.
+func (c Config) validate() error {
+	_, err := resolveConfig(c)
+	return err
+}
+
 // resolveConfig returns cfg trimmed, validated and with BaseURL and Name
-// defaulted. No error quotes a configured value.
+// defaulted. Its errors are *notify.SettingError and quote no configured value.
 func resolveConfig(cfg Config) (Config, error) {
 	cfg.APIKey = strings.TrimSpace(cfg.APIKey)
 	cfg.ChannelID = strings.TrimSpace(cfg.ChannelID)
 	cfg.Name = strings.TrimSpace(cfg.Name)
 	cfg.Color = strings.TrimSpace(cfg.Color)
 
+	invalid := func(key, message string) (Config, error) {
+		return Config{}, regconfig.Invalid("notifiarr", key, errors.New(message))
+	}
 	switch {
 	case cfg.APIKey == "":
-		return Config{}, errors.New("notifiarr API key is not configured")
+		return invalid("api_key", "notifiarr API key is not configured")
 	case cfg.ChannelID == "":
-		return Config{}, errors.New("notifiarr channel ID is not configured")
+		return invalid("channel_id", "notifiarr channel ID is not configured")
 	case !apiKeyPattern.MatchString(cfg.APIKey):
-		return Config{}, errors.New("notifiarr API key must be 16-128 characters of letters, digits, '_' or '-'")
+		return invalid("api_key", "notifiarr API key must be 16-128 characters of letters, digits, '_' or '-'")
 	case !channelIDPattern.MatchString(cfg.ChannelID):
-		return Config{}, errors.New("notifiarr channel ID must be a numeric Discord channel ID")
+		return invalid("channel_id", "notifiarr channel ID must be a numeric Discord channel ID")
 	case cfg.Color != "" && !colorPattern.MatchString(cfg.Color):
-		return Config{}, errors.New("notifiarr color must be six hex digits without '#'")
+		return invalid("color", "notifiarr color must be six hex digits without '#'")
 	}
 
 	base, err := resolveBaseURL(cfg.BaseURL)
 	if err != nil {
-		return Config{}, err
+		return Config{}, regconfig.Invalid("notifiarr", "base_url", err)
 	}
 	cfg.BaseURL = base
 	if cfg.Name == "" {
@@ -180,6 +190,9 @@ func resolveBaseURL(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
 		return "", errors.New("notifiarr base URL is invalid")
+	}
+	if !regconfig.IsHTTP(u) {
+		return "", errors.New("notifiarr base URL must use http or https")
 	}
 	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") {
 		return "", errors.New("notifiarr base URL must not contain userinfo, a query or a fragment")

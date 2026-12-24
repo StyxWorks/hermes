@@ -101,6 +101,9 @@ func TestRegister_Encryption(t *testing.T) {
 		"off without encryptor": {map[string]any{"encrypt": false}, false, nil},
 	} {
 		tt.config["transport"] = transport.NewWrapper()
+		tt.config["base_url"] = testHomeserver
+		tt.config["room_id"] = testRoomID
+		tt.config["access_token"] = testToken
 		sender, err := notify.New("matrix", tt.config)
 		if err != nil {
 			t.Errorf("%s: %v", name, err)

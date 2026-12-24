@@ -1,7 +1,7 @@
 package email
 
 import (
-	"fmt"
+	"errors"
 
 	notify "github.com/styxworks/hermes"
 	"github.com/styxworks/hermes/providers/internal/regconfig"
@@ -26,14 +26,21 @@ import (
 //     uses the package's built-in neutral template.
 //   - "template_name" (optional): func(notify.Message) string — maps a
 //     Message to a host-defined template name.
+//
+// A missing setting that is required, or a value of the wrong type (a
+// "renderer" or "template_name" included), is a *notify.SettingError.
 func init() {
 	notify.RegisterDescription(description)
 	notify.Register("email", func(config map[string]any) (notify.Sender, error) {
 		mailer, ok := config["mailer"].(Mailer)
 		if !ok || mailer == nil {
-			return nil, fmt.Errorf(`email: config["mailer"] must be a non-nil Mailer`)
+			return nil, regconfig.Invalid("email", "mailer",
+				errors.New(`email: config["mailer"] must be a non-nil Mailer`))
 		}
 		if err := regconfig.CheckFormerKeys(description, config); err != nil {
+			return nil, err
+		}
+		if err := regconfig.CheckTypes(description, config); err != nil {
 			return nil, err
 		}
 		cfg := Config{
@@ -41,11 +48,20 @@ func init() {
 			SubjectPrefix: regconfig.StringField(config, "subject_prefix"),
 			Recipients:    regconfig.StringSliceField(config, "recipients"),
 		}
-		if r, ok := config["renderer"].(TemplateRenderer); ok {
-			cfg.Renderer = r
+		if v := config["renderer"]; v != nil {
+			if cfg.Renderer, ok = v.(TemplateRenderer); !ok {
+				return nil, regconfig.Invalid("email", "renderer",
+					errors.New(`email: config["renderer"] must be a TemplateRenderer`))
+			}
 		}
-		if tn, ok := config["template_name"].(func(notify.Message) string); ok {
-			cfg.TemplateName = tn
+		if v := config["template_name"]; v != nil {
+			if cfg.TemplateName, ok = v.(func(notify.Message) string); !ok {
+				return nil, regconfig.Invalid("email", "template_name",
+					errors.New(`email: config["template_name"] must be a func(notify.Message) string`))
+			}
+		}
+		if err := cfg.validate(); err != nil {
+			return nil, err
 		}
 		return New(cfg), nil
 	})

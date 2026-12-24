@@ -4,12 +4,14 @@ package pinglet
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
 	"strings"
 
 	notify "github.com/styxworks/hermes"
+	"github.com/styxworks/hermes/providers/internal/regconfig"
 	render "github.com/styxworks/hermes/providers/internal/render"
 	"github.com/styxworks/hermes/transport"
 )
@@ -92,41 +94,55 @@ func New(cfg Config, w *transport.Wrapper) *Client {
 	return &Client{cfg: cfg, wrapper: w}
 }
 
+// validate checks the settings, offline. The factory and Send both call it.
+func (c Config) validate() error {
+	invalid := func(key string, err error) error {
+		return regconfig.Invalid("pinglet", key, err)
+	}
+	ns := strings.TrimSpace(c.Namespace)
+	if ns == "" {
+		return invalid("namespace", errors.New("pinglet namespace is not configured"))
+	}
+	topic := strings.TrimSpace(c.Topic)
+	if topic == "" {
+		return invalid("topic", errors.New("pinglet topic is not configured"))
+	}
+	if strings.TrimSpace(c.APIKey) == "" {
+		return invalid("api_key", errors.New("pinglet API key is not configured"))
+	}
+	if !topicPattern.MatchString(topic) {
+		return invalid("topic", errors.New("pinglet topic must be 1-32 characters of a-z, 0-9, '-' or '_', "+
+			"starting and ending with a letter or digit"))
+	}
+	if err := validateNamespace(ns); err != nil {
+		return invalid("namespace", err)
+	}
+	if _, err := normalizeEnum("priority", c.Priority, validPriorities); err != nil {
+		return invalid("priority", err)
+	}
+	if _, err := normalizeEnum("level", c.Level, validLevels); err != nil {
+		return invalid("level", err)
+	}
+	if _, err := resolveBaseURL(c.BaseURL); err != nil {
+		return invalid("base_url", err)
+	}
+	return nil
+}
+
 // Send renders msg using the configured template and publishes it to the
 // Pinglet topic via the shared transport.Wrapper. The response body, which
 // contains a share link, is discarded.
 func (c *Client) Send(ctx context.Context, msg notify.Message) error {
+	if err := c.cfg.validate(); err != nil {
+		return err
+	}
+	// validate has checked what these can reject.
 	ns := strings.TrimSpace(c.cfg.Namespace)
-	if ns == "" {
-		return fmt.Errorf("pinglet namespace is not configured")
-	}
 	topic := strings.TrimSpace(c.cfg.Topic)
-	if topic == "" {
-		return fmt.Errorf("pinglet topic is not configured")
-	}
 	key := strings.TrimSpace(c.cfg.APIKey)
-	if key == "" {
-		return fmt.Errorf("pinglet API key is not configured")
-	}
-	if !topicPattern.MatchString(topic) {
-		return fmt.Errorf("pinglet topic must be 1-32 characters of a-z, 0-9, '-' or '_', starting and ending with a letter or digit")
-	}
-	if err := validateNamespace(ns); err != nil {
-		return err
-	}
-	priority, err := normalizeEnum("priority", c.cfg.Priority, validPriorities)
-	if err != nil {
-		return err
-	}
-	level, err := normalizeEnum("level", c.cfg.Level, validLevels)
-	if err != nil {
-		return err
-	}
-
-	base, err := resolveBaseURL(c.cfg.BaseURL)
-	if err != nil {
-		return err
-	}
+	priority, _ := normalizeEnum("priority", c.cfg.Priority, validPriorities)
+	level, _ := normalizeEnum("level", c.cfg.Level, validLevels)
+	base, _ := resolveBaseURL(c.cfg.BaseURL)
 	target := base + "/" + url.PathEscape(ns) + "/" + url.PathEscape(topic)
 
 	tmplStr := render.SelectTemplate(c.cfg.Template, c.cfg.CustomTemplate, minimalTemplate, detailedTemplate)
@@ -216,6 +232,9 @@ func resolveBaseURL(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
 		return "", fmt.Errorf("pinglet base URL is invalid")
+	}
+	if !regconfig.IsHTTP(u) {
+		return "", fmt.Errorf("pinglet base URL must use http or https")
 	}
 	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") {
 		return "", fmt.Errorf("pinglet base URL must not contain userinfo, a query or a fragment")

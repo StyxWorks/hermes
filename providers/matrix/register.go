@@ -1,7 +1,7 @@
 package matrix
 
 import (
-	"fmt"
+	"errors"
 
 	notify "github.com/styxworks/hermes"
 	"github.com/styxworks/hermes/providers/internal/regconfig"
@@ -36,7 +36,8 @@ func init() {
 	notify.Register("matrix", func(config map[string]any) (notify.Sender, error) {
 		w, ok := config["transport"].(*transport.Wrapper)
 		if !ok || w == nil {
-			return nil, fmt.Errorf(`matrix: config["transport"] must be a non-nil *transport.Wrapper`)
+			return nil, regconfig.Invalid("matrix", "transport",
+				errors.New(`matrix: config["transport"] must be a non-nil *transport.Wrapper`))
 		}
 		if err := regconfig.CheckFormerKeys(description, config); err != nil {
 			return nil, err
@@ -51,16 +52,25 @@ func init() {
 		}
 		if v, present := config["encrypt"]; present {
 			if cfg.Encrypt, ok = v.(bool); !ok {
-				return nil, fmt.Errorf(`matrix: config["encrypt"] must be a bool`)
+				return nil, regconfig.Invalid("matrix", "encrypt",
+					errors.New(`matrix: config["encrypt"] must be a bool`))
 			}
 		}
 		if v, present := config["encryptor"]; present {
 			if cfg.Encryptor, ok = v.(Encryptor); !ok || isNil(cfg.Encryptor) {
-				return nil, fmt.Errorf(`matrix: config["encryptor"] must be a non-nil matrix.Encryptor`)
+				return nil, regconfig.Invalid("matrix", "encryptor",
+					errors.New(`matrix: config["encryptor"] must be a non-nil matrix.Encryptor`))
 			}
 		}
 		if cfg.Encrypt && cfg.Encryptor == nil {
-			return nil, fmt.Errorf(`matrix: config["encryptor"] is required when config["encrypt"] is true`)
+			return nil, regconfig.Invalid("matrix", "encryptor",
+				errors.New(`matrix: config["encryptor"] is required when config["encrypt"] is true`))
+		}
+		if err := regconfig.CheckTypes(description, config); err != nil {
+			return nil, err
+		}
+		if err := cfg.validate(); err != nil {
+			return nil, err
 		}
 		return New(cfg, w), nil
 	})

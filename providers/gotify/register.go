@@ -1,7 +1,7 @@
 package gotify
 
 import (
-	"fmt"
+	"errors"
 
 	notify "github.com/styxworks/hermes"
 	"github.com/styxworks/hermes/providers/internal/regconfig"
@@ -27,9 +27,13 @@ func init() {
 	notify.Register("gotify", func(config map[string]any) (notify.Sender, error) {
 		w, ok := config["transport"].(*transport.Wrapper)
 		if !ok || w == nil {
-			return nil, fmt.Errorf(`gotify: config["transport"] must be a non-nil *transport.Wrapper`)
+			return nil, regconfig.Invalid("gotify", "transport",
+				errors.New(`gotify: config["transport"] must be a non-nil *transport.Wrapper`))
 		}
 		if err := regconfig.CheckFormerKeys(description, config); err != nil {
+			return nil, err
+		}
+		if err := regconfig.CheckTypes(description, config); err != nil {
 			return nil, err
 		}
 		cfg := Config{
@@ -37,6 +41,9 @@ func init() {
 			Token:          regconfig.StringField(config, "token"),
 			Template:       regconfig.StringField(config, "template"),
 			CustomTemplate: regconfig.StringField(config, "custom_template"),
+		}
+		if err := cfg.validate(); err != nil {
+			return nil, err
 		}
 		return New(cfg, w), nil
 	})

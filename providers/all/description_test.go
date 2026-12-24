@@ -161,20 +161,44 @@ func TestDescriptions_FormerKeys(t *testing.T) {
 				}
 				seen[former.Key] = true
 
-				config := maps.Clone(wiringFixtures(t)[name])
-				config[former.Key] = nil
-				_, err := notify.New(name, config)
-				var settingErr *notify.SettingError
-				if !errors.As(err, &settingErr) {
-					t.Errorf("%s: config[%q] gave %v, want a *notify.SettingError", name, former.Key, err)
-					continue
-				}
-				if settingErr.Provider != name || settingErr.Key != s.Key {
-					t.Errorf("%s: got provider %q key %q", name, settingErr.Provider, settingErr.Key)
+				want := fmt.Sprintf("%s: config[%q] was renamed to config[%q]", name, former.Key, s.Key)
+				for _, value := range []any{nil, "", 1, rejectedMarker} {
+					config := maps.Clone(wiringFixtures(t)[name])
+					config[former.Key] = value
+					if err := assertRejected(t, name, config, s.Key); err != nil && err.Error() != want {
+						t.Errorf("%s: config[%q]: got %q, want %q", name, former.Key, err, want)
+					}
 				}
 			}
 		}
 	}
+}
+
+// rejectedMarker is part of every unusable value, so that no error can quote
+// one unnoticed.
+const rejectedMarker = "Mk1"
+
+// assertRejected builds the provider from config, checks that it fails with a
+// *notify.SettingError for key that does not quote the value, and returns the
+// error.
+func assertRejected(t *testing.T, name string, config map[string]any, key string) error {
+	t.Helper()
+	sender, err := notify.New(name, config)
+	var settingErr *notify.SettingError
+	if !errors.As(err, &settingErr) {
+		t.Errorf("%s %s: got %v, want a *notify.SettingError", name, key, err)
+		return nil
+	}
+	if sender != nil {
+		t.Errorf("%s %s: got a sender with the error", name, key)
+	}
+	if settingErr.Provider != name || settingErr.Key != key {
+		t.Errorf("%s: got provider %q key %q, want key %q (%v)", name, settingErr.Provider, settingErr.Key, key, err)
+	}
+	if strings.Contains(err.Error(), rejectedMarker) {
+		t.Errorf("%s %s: the error quotes the value: %v", name, key, err)
+	}
+	return err
 }
 
 type fixtureEncryptor struct{}
@@ -549,6 +573,73 @@ func TestDescriptions_ValuesAreAccepted(t *testing.T) {
 						send(s.Key+"="+value, config)
 					}
 				}
+			}
+		})
+	}
+}
+
+// hostValues returns a usable value for every host-provided setting but the
+// transport.
+func hostValues(t *testing.T) map[string]any {
+	t.Helper()
+	host := webpushKeys(t)
+	host["mailer"] = &captureMailer{}
+	host["encryptor"] = &fixtureEncryptor{}
+	host["renderer"] = &fixtureRenderer{}
+	host["template_name"] = func(notify.Message) string { return "fixture" }
+	return host
+}
+
+// What a description rules out is rejected: a missing Required setting, none or
+// two of an ExactlyOne group, an unknown choice, a wrong Go type and a setting
+// without the one it Needs.
+func TestDescriptions_ValuesAreRejected(t *testing.T) {
+	type wrong struct{ value string }
+	host := hostValues(t)
+
+	for _, name := range notify.RegisteredTypes() {
+		t.Run(name, func(t *testing.T) {
+			d := describe(t, name)
+			bases := minimalConfigs(t, d, host)
+			for _, base := range bases {
+				if _, ok := settingNamed(d, "transport"); ok {
+					base["transport"] = transport.NewWrapper()
+				}
+			}
+			base := bases[0]
+			with := func(key string, value any) map[string]any {
+				config := maps.Clone(base)
+				config[key] = value
+				return config
+			}
+
+			for _, s := range d.Settings {
+				if s.Required {
+					config := maps.Clone(base)
+					delete(config, s.Key)
+					assertRejected(t, name, config, s.Key)
+				}
+				assertRejected(t, name, with(s.Key, wrong{rejectedMarker}), s.Key)
+				// Any value is accepted for template: see TemplateSettings.
+				if s.Type == notify.InputSelect && s.Key != "template" {
+					assertRejected(t, name, with(s.Key, rejectedMarker), s.Key)
+				}
+				if s.Needs != "" {
+					config := with(s.Key, true)
+					delete(config, s.Needs)
+					assertRejected(t, name, config, s.Needs)
+				}
+			}
+
+			for _, group := range d.ExactlyOne {
+				none, both := maps.Clone(base), maps.Clone(base)
+				for _, key := range group {
+					delete(none, key)
+					s, _ := settingNamed(d, key)
+					both[key] = typed(t, s, s.Example)
+				}
+				assertRejected(t, name, none, group[0])
+				assertRejected(t, name, both, group[0])
 			}
 		})
 	}

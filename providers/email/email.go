@@ -6,10 +6,12 @@ package email
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
 	notify "github.com/styxworks/hermes"
+	"github.com/styxworks/hermes/providers/internal/regconfig"
 )
 
 // Mailer transports an already-composed email. The host application owns
@@ -68,6 +70,28 @@ func New(cfg Config) *Client {
 	return &Client{cfg: cfg}
 }
 
+// validate checks the settings. The factory and Send both call it.
+func (c Config) validate() error {
+	if c.Mailer == nil {
+		return regconfig.Invalid("email", "mailer", errors.New("email: no Mailer configured"))
+	}
+	if len(c.recipients()) == 0 {
+		return regconfig.Invalid("email", "recipients", errors.New("email: no recipients configured"))
+	}
+	return nil
+}
+
+// recipients returns the Recipients that are not blank, trimmed.
+func (c Config) recipients() []string {
+	recipients := make([]string, 0, len(c.Recipients))
+	for _, r := range c.Recipients {
+		if trimmed := strings.TrimSpace(r); trimmed != "" {
+			recipients = append(recipients, trimmed)
+		}
+	}
+	return recipients
+}
+
 // Send sanitizes msg's Title/Body, renders an HTML body (via cfg.Renderer
 // or the built-in default template), and hands the composed email to
 // cfg.Mailer.
@@ -77,19 +101,10 @@ func New(cfg Config) *Client {
 // body keeps its tabs and line breaks, with "\r\n" and a lone "\r" turned into
 // "\n".
 func (c *Client) Send(ctx context.Context, msg notify.Message) error {
-	if c.cfg.Mailer == nil {
-		return fmt.Errorf("email: no Mailer configured")
+	if err := c.cfg.validate(); err != nil {
+		return err
 	}
-
-	recipients := make([]string, 0, len(c.cfg.Recipients))
-	for _, r := range c.cfg.Recipients {
-		if trimmed := strings.TrimSpace(r); trimmed != "" {
-			recipients = append(recipients, trimmed)
-		}
-	}
-	if len(recipients) == 0 {
-		return fmt.Errorf("email: no recipients configured")
-	}
+	recipients := c.cfg.recipients()
 
 	msg = msg.Normalized()
 	msg.Title = sanitizeForEmail(msg.Title)

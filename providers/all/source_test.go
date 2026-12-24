@@ -112,7 +112,7 @@ func stringLiteral(e ast.Expr) (string, bool) {
 
 // configKeys returns the keys a factory reads. The config parameter may appear
 // only in the forms read here, so that no key is read unseen.
-func configKeys(t *testing.T, factory *ast.FuncLit, regconfig string) (keys []string, checksFormerKeys int) {
+func configKeys(t *testing.T, factory *ast.FuncLit, regconfig string) (keys []string, checks map[string]int) {
 	t.Helper()
 	params := factory.Type.Params.List
 	if len(params) != 1 || len(params[0].Names) != 1 {
@@ -125,6 +125,7 @@ func configKeys(t *testing.T, factory *ast.FuncLit, regconfig string) (keys []st
 		return ok && id.Name == config
 	}
 	allowed := map[ast.Expr]bool{}
+	checks = map[string]int{}
 	read := map[string]bool{}
 	allow := func(use, key ast.Expr) {
 		if s, ok := stringLiteral(key); ok && isConfig(use) {
@@ -147,9 +148,7 @@ func configKeys(t *testing.T, factory *ast.FuncLit, regconfig string) (keys []st
 			case name == "CheckFormerKeys" || name == "CheckTypes":
 				if d, ok := n.Args[0].(*ast.Ident); ok && d.Name == "description" && isConfig(n.Args[1]) {
 					allowed[n.Args[1]] = true
-					if name == "CheckFormerKeys" {
-						checksFormerKeys++
-					}
+					checks[name]++
 				}
 			}
 		}
@@ -161,7 +160,7 @@ func configKeys(t *testing.T, factory *ast.FuncLit, regconfig string) (keys []st
 		}
 		return true
 	})
-	return slices.Sorted(maps.Keys(read)), checksFormerKeys
+	return slices.Sorted(maps.Keys(read)), checks
 }
 
 // The keys each factory reads are the described keys, no more and no less.
@@ -186,8 +185,10 @@ func TestFactoriesReadTheDescribedKeys(t *testing.T) {
 			if want := keysOf(describe(t, name).Settings); !slices.Equal(keys, want) {
 				t.Errorf("reads     %v\ndescribes %v", keys, want)
 			}
-			if checks != 1 {
-				t.Errorf("%d calls of regconfig.CheckFormerKeys(description, config), want 1", checks)
+			for _, check := range []string{"CheckFormerKeys", "CheckTypes"} {
+				if checks[check] != 1 {
+					t.Errorf("%d calls of regconfig.%s(description, config), want 1", checks[check], check)
+				}
 			}
 		})
 	}

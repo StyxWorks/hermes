@@ -1,7 +1,7 @@
 package apprise
 
 import (
-	"fmt"
+	"errors"
 
 	notify "github.com/styxworks/hermes"
 	"github.com/styxworks/hermes/providers/internal/regconfig"
@@ -33,9 +33,13 @@ func init() {
 	notify.Register("apprise", func(config map[string]any) (notify.Sender, error) {
 		w, ok := config["transport"].(*transport.Wrapper)
 		if !ok || w == nil {
-			return nil, fmt.Errorf(`apprise: config["transport"] must be a non-nil *transport.Wrapper`)
+			return nil, regconfig.Invalid("apprise", "transport",
+				errors.New(`apprise: config["transport"] must be a non-nil *transport.Wrapper`))
 		}
 		if err := regconfig.CheckFormerKeys(description, config); err != nil {
+			return nil, err
+		}
+		if err := regconfig.CheckTypes(description, config); err != nil {
 			return nil, err
 		}
 		cfg := Config{
@@ -49,6 +53,9 @@ func init() {
 			BasicAuthPassword: regconfig.StringField(config, "basic_auth_password"),
 			Template:          regconfig.StringField(config, "template"),
 			CustomTemplate:    regconfig.StringField(config, "custom_template"),
+		}
+		if err := cfg.validate(); err != nil {
+			return nil, err
 		}
 		return New(cfg, w), nil
 	})

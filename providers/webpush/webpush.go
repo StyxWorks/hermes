@@ -14,12 +14,15 @@ import (
 	"crypto/elliptic"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	neturl "net/url"
 	"regexp"
 	"strconv"
 	"strings"
 
 	notify "github.com/styxworks/hermes"
+	"github.com/styxworks/hermes/providers/internal/regconfig"
 	render "github.com/styxworks/hermes/providers/internal/render"
 	"github.com/styxworks/hermes/providers/internal/secretparts"
 	"github.com/styxworks/hermes/transport"
@@ -69,7 +72,7 @@ type Config struct {
 	// --- Subscriber destination (the browser's PushSubscription) ---
 
 	// Endpoint is the subscription's push service URL, from
-	// PushSubscription.endpoint. Required.
+	// PushSubscription.endpoint: http or https. Required.
 	Endpoint string
 
 	// P256dh is the subscriber's P-256 Diffie-Hellman public key, from
@@ -86,7 +89,8 @@ type Config struct {
 
 	// TTL is the number of seconds the push service should retain the
 	// message if the subscriber is currently offline, sent as the "TTL"
-	// header. Zero uses DefaultTTL — see that constant's doc comment.
+	// header. Zero uses DefaultTTL — see that constant's doc comment. It
+	// must not be negative.
 	TTL int
 
 	// Urgency is an optional RFC 8030 "Urgency" header value: one of
@@ -140,24 +144,94 @@ func New(cfg Config, w *transport.Wrapper) *Client {
 func verifyVAPIDKeyPairMatches(vapidPublicKey, vapidPrivateKey string) error {
 	privRaw, err := base64.RawURLEncoding.DecodeString(vapidPrivateKey)
 	if err != nil {
-		return fmt.Errorf("webpush: VAPID private key: invalid base64url encoding: %w", err)
+		return regconfig.Invalid("webpush", "vapid_private_key", fmt.Errorf("webpush: VAPID private key: invalid base64url encoding: %w", err))
 	}
 	priv, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), privRaw)
 	if err != nil {
-		return fmt.Errorf("webpush: VAPID private key: %w", err)
+		return regconfig.Invalid("webpush", "vapid_private_key", fmt.Errorf("webpush: VAPID private key: %w", err))
 	}
 	derivedPub, err := priv.PublicKey.Bytes()
 	if err != nil {
-		return fmt.Errorf("webpush: VAPID private key: %w", err)
+		return regconfig.Invalid("webpush", "vapid_private_key", fmt.Errorf("webpush: VAPID private key: %w", err))
 	}
 
 	pubRaw, err := base64.RawURLEncoding.DecodeString(vapidPublicKey)
 	if err != nil {
-		return fmt.Errorf("webpush: VAPID public key: invalid base64url encoding: %w", err)
+		return regconfig.Invalid("webpush", "vapid_public_key", fmt.Errorf("webpush: VAPID public key: invalid base64url encoding: %w", err))
 	}
 
 	if !bytes.Equal(derivedPub, pubRaw) {
-		return fmt.Errorf("webpush: VAPID public/private key pair does not match")
+		return regconfig.Invalid("webpush", "vapid_private_key",
+			errors.New("webpush: VAPID public/private key pair does not match"))
+	}
+	return nil
+}
+
+// validate checks the settings, offline. The factory and Send both call it.
+// The subscription's keys are checked for encoding and length only.
+func (c Config) validate() error {
+	invalid := func(key string, err error) error {
+		return regconfig.Invalid("webpush", key, err)
+	}
+	vapidPublicKey := strings.TrimSpace(c.VAPIDPublicKey)
+	if vapidPublicKey == "" {
+		return invalid("vapid_public_key", errors.New("webpush: VAPID public key is not configured"))
+	}
+	vapidPrivateKey := strings.TrimSpace(c.VAPIDPrivateKey)
+	if vapidPrivateKey == "" {
+		return invalid("vapid_private_key", errors.New("webpush: VAPID private key is not configured"))
+	}
+	vapidSubject := strings.TrimSpace(c.VAPIDSubject)
+	if vapidSubject == "" {
+		return invalid("vapid_subject", errors.New("webpush: VAPID subject is not configured"))
+	}
+	if !strings.HasPrefix(vapidSubject, "mailto:") && !strings.HasPrefix(vapidSubject, "https://") {
+		return invalid("vapid_subject",
+			fmt.Errorf("webpush: VAPID subject must start with %q or %q", "mailto:", "https://"))
+	}
+	endpoint := strings.TrimSpace(c.Endpoint)
+	if endpoint == "" {
+		return invalid("endpoint", errors.New("webpush: endpoint is not configured"))
+	}
+	p256dh := strings.TrimSpace(c.P256dh)
+	if p256dh == "" {
+		return invalid("p256dh", errors.New("webpush: p256dh is not configured"))
+	}
+	auth := strings.TrimSpace(c.Auth)
+	if auth == "" {
+		return invalid("auth", errors.New("webpush: auth is not configured"))
+	}
+
+	if err := verifyVAPIDKeyPairMatches(vapidPublicKey, vapidPrivateKey); err != nil {
+		return err
+	}
+	// The messages are those of encryption, which checks the same.
+	if _, err := decodeP256dh(p256dh); err != nil {
+		return invalid("p256dh", fmt.Errorf("webpush: encrypt payload: %w", err))
+	}
+	if _, err := decodeAuth(auth); err != nil {
+		return invalid("auth", fmt.Errorf("webpush: encrypt payload: %w", err))
+	}
+
+	// The parse error quotes the endpoint, so it is not wrapped.
+	u, err := neturl.Parse(endpoint)
+	if err != nil {
+		return invalid("endpoint", errors.New("webpush: build VAPID header: webpush: endpoint is not a valid URL"))
+	}
+	if !regconfig.IsHTTP(u) || u.Hostname() == "" {
+		return invalid("endpoint", errors.New("webpush: endpoint must use http or https"))
+	}
+
+	if c.TTL < 0 {
+		return invalid("ttl", errors.New("webpush: ttl must not be negative"))
+	}
+	switch strings.TrimSpace(c.Urgency) {
+	case "", "very-low", "low", "normal", "high":
+	default:
+		return invalid("urgency", errors.New("webpush: invalid urgency"))
+	}
+	if topic := strings.TrimSpace(c.Topic); topic != "" && !topicPattern.MatchString(topic) {
+		return invalid("topic", errors.New("webpush: invalid topic: must be 1-32 URL-safe base64 characters"))
 	}
 	return nil
 }
@@ -167,51 +241,17 @@ func verifyVAPIDKeyPairMatches(vapidPublicKey, vapidPrivateKey string) error {
 // cfg.Endpoint via the shared transport.Wrapper, authenticated with an
 // RFC 8292 VAPID JSON Web Token signed for this request.
 func (c *Client) Send(ctx context.Context, msg notify.Message) error {
-	vapidPublicKey := strings.TrimSpace(c.cfg.VAPIDPublicKey)
-	if vapidPublicKey == "" {
-		return fmt.Errorf("webpush: VAPID public key is not configured")
-	}
-	vapidPrivateKey := strings.TrimSpace(c.cfg.VAPIDPrivateKey)
-	if vapidPrivateKey == "" {
-		return fmt.Errorf("webpush: VAPID private key is not configured")
-	}
-	vapidSubject := strings.TrimSpace(c.cfg.VAPIDSubject)
-	if vapidSubject == "" {
-		return fmt.Errorf("webpush: VAPID subject is not configured")
-	}
-	if !strings.HasPrefix(vapidSubject, "mailto:") && !strings.HasPrefix(vapidSubject, "https://") {
-		return fmt.Errorf("webpush: VAPID subject must start with %q or %q", "mailto:", "https://")
-	}
-	endpoint := strings.TrimSpace(c.cfg.Endpoint)
-	if endpoint == "" {
-		return fmt.Errorf("webpush: endpoint is not configured")
-	}
-	p256dh := strings.TrimSpace(c.cfg.P256dh)
-	if p256dh == "" {
-		return fmt.Errorf("webpush: p256dh is not configured")
-	}
-	auth := strings.TrimSpace(c.cfg.Auth)
-	if auth == "" {
-		return fmt.Errorf("webpush: auth is not configured")
-	}
-
-	if err := verifyVAPIDKeyPairMatches(vapidPublicKey, vapidPrivateKey); err != nil {
+	if err := c.cfg.validate(); err != nil {
 		return err
 	}
-
+	vapidPublicKey := strings.TrimSpace(c.cfg.VAPIDPublicKey)
+	vapidPrivateKey := strings.TrimSpace(c.cfg.VAPIDPrivateKey)
+	vapidSubject := strings.TrimSpace(c.cfg.VAPIDSubject)
+	endpoint := strings.TrimSpace(c.cfg.Endpoint)
+	p256dh := strings.TrimSpace(c.cfg.P256dh)
+	auth := strings.TrimSpace(c.cfg.Auth)
 	urgency := strings.TrimSpace(c.cfg.Urgency)
-	if urgency != "" {
-		switch urgency {
-		case "very-low", "low", "normal", "high":
-		default:
-			return fmt.Errorf("webpush: invalid urgency")
-		}
-	}
-
 	topic := strings.TrimSpace(c.cfg.Topic)
-	if topic != "" && !topicPattern.MatchString(topic) {
-		return fmt.Errorf("webpush: invalid topic: must be 1-32 URL-safe base64 characters")
-	}
 
 	tmplStr := render.SelectTemplate(c.cfg.Template, c.cfg.CustomTemplate, render.MinimalTemplate, render.DetailedTemplate)
 	rendered, err := render.Render(tmplStr, render.TemplateData(msg))

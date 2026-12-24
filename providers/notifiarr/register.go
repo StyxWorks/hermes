@@ -1,7 +1,7 @@
 package notifiarr
 
 import (
-	"fmt"
+	"errors"
 
 	notify "github.com/styxworks/hermes"
 	"github.com/styxworks/hermes/providers/internal/regconfig"
@@ -15,8 +15,8 @@ import (
 //   - "transport" (required): *transport.Wrapper — the shared dispatch
 //     primitive; see transport.NewWrapper.
 //   - "api_key" (string, required): the Notifiarr API key.
-//   - "channel_id" (string, required): the Discord channel ID. A number reads
-//     as unset.
+//   - "channel_id" (string, required): the Discord channel ID. A number is an
+//     error: Discord IDs do not fit in a float64.
 //   - "name" (string, optional): the application name, default "Hermes".
 //   - "color" (string, optional): six hex digits without "#".
 //   - "base_url" (string, optional): overrides https://notifiarr.com. The API
@@ -29,9 +29,13 @@ func init() {
 	notify.Register("notifiarr", func(config map[string]any) (notify.Sender, error) {
 		w, ok := config["transport"].(*transport.Wrapper)
 		if !ok || w == nil {
-			return nil, fmt.Errorf(`notifiarr: config["transport"] must be a non-nil *transport.Wrapper`)
+			return nil, regconfig.Invalid("notifiarr", "transport",
+				errors.New(`notifiarr: config["transport"] must be a non-nil *transport.Wrapper`))
 		}
 		if err := regconfig.CheckFormerKeys(description, config); err != nil {
+			return nil, err
+		}
+		if err := regconfig.CheckTypes(description, config); err != nil {
 			return nil, err
 		}
 		cfg := Config{
@@ -42,6 +46,9 @@ func init() {
 			BaseURL:        regconfig.StringField(config, "base_url"),
 			Template:       regconfig.StringField(config, "template"),
 			CustomTemplate: regconfig.StringField(config, "custom_template"),
+		}
+		if err := cfg.validate(); err != nil {
+			return nil, err
 		}
 		return New(cfg, w), nil
 	})

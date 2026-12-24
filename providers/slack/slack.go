@@ -4,11 +4,13 @@ package slack
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 
 	notify "github.com/styxworks/hermes"
+	"github.com/styxworks/hermes/providers/internal/regconfig"
 	render "github.com/styxworks/hermes/providers/internal/render"
 	"github.com/styxworks/hermes/providers/internal/secretparts"
 	"github.com/styxworks/hermes/transport"
@@ -54,6 +56,21 @@ func ValidateWebhookURL(rawURL string) error {
 	return nil
 }
 
+// validate checks the settings, offline. The factory and Send both call it.
+func (c Config) validate() error {
+	webhookURL := strings.TrimSpace(c.WebhookURL)
+	var err error
+	if webhookURL == "" {
+		err = errors.New("slack webhook URL is not configured")
+	} else {
+		err = ValidateWebhookURL(webhookURL)
+	}
+	if err != nil {
+		return regconfig.Invalid("slack", "webhook_url", err)
+	}
+	return nil
+}
+
 // Send renders msg using the configured template, normalizes the payload
 // to Slack's expected shape (text/blocks), and dispatches it via the
 // shared transport.Wrapper.
@@ -62,13 +79,10 @@ func ValidateWebhookURL(rawURL string) error {
 // "blocks", the text sent is its "title" and "message" on separate lines.
 // Nothing is cut: Slack shortens long text itself.
 func (c *Client) Send(ctx context.Context, msg notify.Message) error {
-	webhookURL := strings.TrimSpace(c.cfg.WebhookURL)
-	if webhookURL == "" {
-		return fmt.Errorf("slack webhook URL is not configured")
-	}
-	if err := ValidateWebhookURL(webhookURL); err != nil {
+	if err := c.cfg.validate(); err != nil {
 		return err
 	}
+	webhookURL := strings.TrimSpace(c.cfg.WebhookURL)
 
 	tmplStr := render.SelectTemplate(c.cfg.Template, c.cfg.CustomTemplate, render.MinimalTemplate, render.DetailedTemplate)
 	rendered, err := render.Render(tmplStr, render.TemplateData(msg))

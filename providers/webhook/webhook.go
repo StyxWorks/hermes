@@ -6,10 +6,13 @@ package webhook
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	neturl "net/url"
 	"strings"
 
 	notify "github.com/styxworks/hermes"
+	"github.com/styxworks/hermes/providers/internal/regconfig"
 	render "github.com/styxworks/hermes/providers/internal/render"
 	"github.com/styxworks/hermes/providers/internal/secretparts"
 	"github.com/styxworks/hermes/transport"
@@ -26,8 +29,9 @@ const (
 // Config configures a generic webhook Sender.
 type Config struct {
 	// URL is the arbitrary destination to POST the rendered JSON payload
-	// to. Unlike Discord/Slack, there is no host allowlist — the
-	// transport.Wrapper's URLValidator is the only SSRF gate.
+	// to: an http or https URL with a host and without userinfo or a
+	// fragment. Unlike Discord/Slack, there is no host allowlist — the
+	// transport.Wrapper's URLValidator is the only SSRF gate. Required.
 	URL string
 
 	// Template selects the JSON payload shape: "minimal" (default),
@@ -53,14 +57,43 @@ func New(cfg Config, w *transport.Wrapper) *Client {
 	return &Client{cfg: cfg, wrapper: w}
 }
 
+// validate checks the settings, offline. The factory and Send both call it.
+func (c Config) validate() error {
+	if err := checkURL(c.URL); err != nil {
+		return regconfig.Invalid("webhook", "url", err)
+	}
+	return nil
+}
+
+// checkURL rejects a destination that could never be sent to. Its errors do not
+// quote raw.
+func checkURL(raw string) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return errors.New("webhook URL is not configured")
+	}
+	u, err := neturl.Parse(raw)
+	switch {
+	case err != nil:
+		// The parse error quotes the URL, so it is not wrapped.
+		return errors.New("webhook URL is invalid")
+	case !regconfig.IsHTTP(u) || u.Hostname() == "":
+		return errors.New("webhook URL must use http or https")
+	// An empty fragment is dropped when sending, so it is let through.
+	case u.User != nil || u.Fragment != "":
+		return errors.New("webhook URL must not contain userinfo or a fragment")
+	}
+	return nil
+}
+
 // Send renders msg using the configured template and dispatches the raw
 // JSON payload as-is — no provider-specific field requirements — via the
 // shared transport.Wrapper.
 func (c *Client) Send(ctx context.Context, msg notify.Message) error {
-	url := strings.TrimSpace(c.cfg.URL)
-	if url == "" {
-		return fmt.Errorf("webhook URL is not configured")
+	if err := c.cfg.validate(); err != nil {
+		return err
 	}
+	url := strings.TrimSpace(c.cfg.URL)
 
 	tmplStr := render.SelectTemplate(c.cfg.Template, c.cfg.CustomTemplate, render.MinimalTemplate, render.DetailedTemplate)
 	rendered, err := render.Render(tmplStr, render.TemplateData(msg))
