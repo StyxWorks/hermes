@@ -35,6 +35,12 @@ var privateCIDRs = []string{
 	"240.0.0.0/4",        // Reserved for future use
 	"255.255.255.255/32", // Broadcast
 
+	// Cloud platform endpoints outside the ranges above. Only these addresses:
+	// the rest of 100.64.0.0/10 is left open, as Tailscale uses it.
+	"100.100.100.200/32", // Alibaba Cloud metadata
+	"192.0.0.192/32",     // Oracle Cloud metadata
+	"168.63.129.16/32",   // Azure platform
+
 	// IPv6 Loopback
 	"::1/128",
 
@@ -43,6 +49,29 @@ var privateCIDRs = []string{
 
 	// IPv6 Link-Local
 	"fe80::/10",
+
+	// NAT64 local-use prefix (RFC 8215). Blocked whole: where the IPv4 address
+	// sits depends on the operator's prefix length.
+	"64:ff9b:1::/48",
+}
+
+// Prefixes whose addresses carry an IPv4 address at a fixed position. They are
+// not blocked outright: with DNS64, public hosts resolve into the NAT64 one.
+var (
+	nat64Block = mustParseCIDRs([]string{"64:ff9b::/96"})[0] // RFC 6052
+	sixToFour  = mustParseCIDRs([]string{"2002::/16"})[0]    // RFC 3056
+)
+
+// embeddedIPv4 returns the IPv4 address carried by a NAT64 or 6to4 address, or
+// nil if ip is neither.
+func embeddedIPv4(ip net.IP) net.IP {
+	switch {
+	case nat64Block.Contains(ip):
+		return ip[12:16]
+	case sixToFour.Contains(ip):
+		return ip[2:6]
+	}
+	return nil
 }
 
 var privateBlocks = mustParseCIDRs(privateCIDRs)
@@ -62,7 +91,8 @@ func mustParseCIDRs(cidrs []string) []*net.IPNet {
 }
 
 // isPrivateIP reports whether ip falls in a private, loopback, link-local,
-// or other reserved range that DefaultURLValidator blocks.
+// or other reserved range that DefaultURLValidator blocks. A NAT64 or 6to4
+// address is judged by the IPv4 address it carries.
 func isPrivateIP(ip net.IP) bool {
 	if ip == nil {
 		return true
@@ -72,6 +102,10 @@ func isPrivateIP(ip net.IP) bool {
 	// checked against the IPv4 ranges above.
 	if ip4 := ip.To4(); ip4 != nil {
 		ip = ip4
+	} else if ip4 := embeddedIPv4(ip); ip4 != nil {
+		// Loopback stays blocked here: isAllowedIP's localhost exception only
+		// applies to real loopback addresses.
+		return isPrivateIP(ip4)
 	}
 
 	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
@@ -104,10 +138,16 @@ func isLocalDestinationHost(host string) bool {
 //   - When allowHTTP is true, plain http:// is allowed, and loopback
 //     destinations are allowed only when the hostname is "localhost" or a
 //     loopback IP literal.
-//   - IP-literal hosts are rejected if they fall in a private/reserved
-//     range (RFC 1918, loopback, link-local, IANA-reserved, IPv6 ULA).
+//   - IP-literal hosts are rejected if they are private (RFC 1918, IPv6
+//     ULA), loopback, link-local, multicast, unspecified, in 0.0.0.0/8 or
+//     240.0.0.0/4, in the NAT64 local-use prefix 64:ff9b:1::/48, or one of
+//     the cloud platform addresses 100.100.100.200, 192.0.0.192 and
+//     168.63.129.16. The rest of 100.64.0.0/10 is allowed.
+//   - A NAT64 (64:ff9b::/96) or 6to4 (2002::/16) address is judged by the
+//     IPv4 address it carries. Loopback in either form is rejected even with
+//     allowHTTP. Other NAT64 prefixes are not recognized.
 //   - Hostnames are resolved via DNS and every resolved address must pass
-//     the same private/reserved-range check.
+//     the same checks.
 //   - URLs carrying userinfo are rejected (kept in the Wrapper itself as a
 //     defense-in-depth generic check, but rejecting it here too costs
 //     nothing and keeps this validator usable standalone).

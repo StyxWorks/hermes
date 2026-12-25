@@ -1,112 +1,89 @@
-# QA / Security Report: provider descriptions and construction checks (PR B)
+# QA / Security Report: blocked address gaps in the built-in URL check
 
 - **Date**: 2026-12-24
-- **Scope**: `origin/development..fd199ff` on `feat/describe-providers` (7 commits, 0 behind):
-  provider descriptions, `SettingError`, settings checked at construction, the dependency test and
-  docs. `fd199ff` had not been seen by the supervisor and is covered here.
-- **Reference**: `docs/plans/current_spec.md` sections 4, 5, 6 and 8.
-- **Verdict: PASS. No CRITICAL or HIGH findings, nothing blocking.** One MEDIUM that predates this
-  branch, one LOW, and two informational items. No code was changed by this review.
-- Not run: Trivy, CodeQL and GitHub Actions on this branch, and anything against a live service
-  (section 4).
+- **Scope**: `origin/development..7670f2a` on `fix/blocked-address-gaps` (1 commit, 0 behind):
+  `transport/validate_default.go`, its new test file, `SECURITY.md` and `README.md`.
+- **Verdict: PASS. Nothing blocking.** No CRITICAL, HIGH or MEDIUM finding, and no bypass of the new
+  rules found. Two LOW items and two informational ones. No code was changed by this review.
+- Not run: GitHub Actions itself (and so no SARIF or Codecov upload), and anything against a live
+  service. Some scanners differ slightly from CI (section 4).
 
 ## 1. Findings
 
 | # | Severity | Finding | Remediation |
 |---|---|---|---|
-| MEDIUM-1 | MEDIUM (predates this branch, not blocking) | `DefaultURLValidator` accepts some special-purpose addresses, among them `100.64.0.0/10` (which holds the `100.100.100.200` cloud metadata address and Tailscale), `192.0.0.192` (another metadata address), `198.18.0.0/15`, `64:ff9b::a9fe:a9fe` and `2002:a9fe:a9fe::1`. Reproduced: the validator allows each, and each of the 10 providers that take any host tries to send to `100.64.0.1`. `SECURITY.md` says the list is not complete | Add the ranges to `privateCIDRs` in `transport/validate_default.go`, or name them in `SECURITY.md`. Blocking `100.64.0.0/10` would stop self-hosted servers reached over Tailscale, so it is the maintainer's decision. Not filed by this review |
-| LOW-1 | LOW | Coverage margin is thin: `providers/webpush` 85.5% (87.1% in the PR A report) and `providers/webhook` 86.4%, against a floor of 85%. Several new rejection branches are tested only from `providers/all`, which per-package coverage does not count | Add rejection tables for `Config.validate` in those two packages |
-| INFO-1 | INFO | For a URL such as `https://:443`, the `webhook`, `webpush`, `telegram` and `pushover` errors say "must use http or https" although the scheme is right; the host name is what is missing | Optional: a separate "is invalid" message |
-| INFO-2 | INFO | The local `govulncheck` fails to load packages unless the Go 1.27.5 toolchain is first on `PATH` with `GOTOOLCHAIN=local`. Local setup only | None in this repository |
+| LOW-1 | LOW | On a network whose DNS64 uses the local-use prefix `64:ff9b:1::/48`, an IPv4-only public host resolves to its public A record plus a synthesized address in that prefix. One disallowed address rejects the whole name, so the default validator refuses every such host. Reproduced with a stubbed resolver. This follows from the approved block, but no document says so | Add a sentence to `SECURITY.md`: such hosts need their own `WithURLValidator` |
+| LOW-2 | LOW | Two boundaries are untested. Widening `64:ff9b:1::/48` to `64:ff9b::/47`, or the NAT64 `/96` to `/80`, leaves the `transport` tests passing | Add `{"just past NAT64 /96", "64:ff9b::1:a9fe:a9fe"}` to `allowedAddresses`. Checked on a scratch copy: it passes as is and fails under both changes |
+| INFO-1 | INFO | With the cgo resolver, `https://168.063.129.016` is accepted: leading zeros are read as octal, so it means `168.51.129.14`. The dialer connects to that same address, so it is not a way to reach `168.63.129.16` | None |
+| INFO-2 | INFO (predates this branch) | Other special-purpose ranges are still allowed, for example `198.18.0.0/15`. `SECURITY.md` says the list is not complete. The rest of the previous report's MEDIUM-1 is closed here, or left open by decision (`100.64.0.0/10`) | None needed |
 
 ## 2. Security review
 
-### Descriptions
+### Bypass attempts
 
-- The 13 descriptions were read against the table in spec 4.3 and the construction code. Every
-  credential, and every URL that is itself a credential, is `Secret`; every server address,
-  recipient, room, channel and topic is `Destination`, as are templates where a custom template can
-  set a routing key (`apprise`, `discord`, `ntfy`, `pushover`, `slack`, `telegram`).
-- `gotify` `base_url` keeps a query and is not `Secret`. `transport` refuses `token`, `auth`,
-  `apikey` and `api_key` query parameters, so a Gotify token in the address cannot be sent.
-- `Describe` and `RegisterDescription` deep-copy every slice.
+- **Spellings**: 101 host forms of the blocked addresses, with and without a port, over `https` and
+  `http`, with `allowHTTP` on and off, sent through `Wrapper.Send` with the real `net/http` dialer and
+  both the Go and cgo resolvers. The forms included decimal, hex, octal and short IPv4, trailing dot,
+  full-width digits, ideographic dots, percent escapes, userinfo tricks, IPv4-mapped, NAT64, 6to4 and
+  local-use forms, upper case and expanded IPv6, and zones. The dialer hook aborts before `connect`,
+  so nothing was sent. No blocked address was ever dialled.
+- **Resolved versus literal**: both paths apply the same check. One blocked address among several
+  still rejects the name.
+- **`allowHTTP`**: loopback inside NAT64 or 6to4 is rejected. `localhost` and real loopback literals
+  still work.
+- **Redirects**: `307`, `308` and `302` to each kind of blocked target made one request only. A
+  same-host redirect whose name then resolves to a blocked address was refused, in both `Send` and
+  `Wrapper.HTTPClient`. Stub servers stopped on their own.
 
-### Errors never echo a value
+### Nothing else newly rejected
 
-A probe made 1,944 `New` calls (each non-object setting of every provider, with 27 malformed or
-wrong-typed shapes holding a marker), then `Send` on each sender that built, with a transport that
-never reaches the network. No error, at any level of its chain, held the marker. Every `New` failure
-was a `*SettingError` naming its provider. The marker was never placed in a URL host name: errors of
-the default validator name the host, as before.
+About 23.7 million addresses (samples across IPv4 and their NAT64 and 6to4 forms, bit flips at the
+prefix edges, random IPv6) were compared with `origin/development` and with a separate model of the
+design. All matched. Newly rejected: the three cloud addresses (also mapped, NAT64 and 6to4), NAT64
+and 6to4 addresses carrying a blocked IPv4, and `64:ff9b:1::/48`. Nothing is newly allowed. NAT64
+and 6to4 forms of public addresses, and of the rest of `100.64.0.0/10`, still work.
 
-### URL checks, SSRF and retry
+### Documentation
 
-- Every URL setting now needs `http` or `https` and a host name. Userinfo is rejected at
-  construction by all but `discord`, `ntfy` and `webpush`, where `transport` still refuses it at
-  send, as before.
-- `transport/` has **no diff**, so validation, redirects and retry are unchanged. The providers'
-  `transport.Request` values differ only in how `pushover` and `telegram` compute the URL, and the
-  `telegram` token in that URL is now trimmed, matching the one in `Secrets`.
-- 220 sends through the 10 providers that take any host, to loopback, RFC 1918, link-local,
-  unspecified, unique local and IPv4-mapped literals, were all refused with no request made, with
-  and without `WithAllowHTTP` (loopback left out when allowed). `discord` and `slack` refuse such a
-  URL at construction. See MEDIUM-1 for the ranges not covered.
+The statements in `SECURITY.md`, `README.md` and the `DefaultURLValidator` doc comment match the
+code, including what is not recognized (other NAT64 prefixes, `::/96`, Teredo). The README link to
+`SECURITY.md#scope` is rewritten correctly for the docs site, which builds with `--strict`.
 
-### `fd199ff`
+### Retry and API
 
-Correct. The `Hostname()` checks reject a port-only host in every URL setting. The `ttl` range check
-holds at both ends for `float64` and `int64`, on 64-bit and 32-bit. The `BREAKING CHANGE` footer of
-`f1e3368` already names both, so the commit's `chore:` type loses nothing from the changelog.
-
-### Other
-
+- `retry.go`, `wrapper.go`, `client.go`, `client_executor.go`, `go.mod` and `go.sum` have no diff.
+- `go doc -all` of every non-internal package of the root module differs from `origin/development`
+  only in the `DefaultURLValidator` comment.
 - **No `github.com/Wikid82/charon` import**: zero hits in Go files, `go.mod` and `go.sum`.
-- No exported signature was removed or changed. `go.mod`, `go.sum` and `providers/matrix/e2ee` are
-  unchanged.
-- All 13 providers have an `example_test.go`.
 
-### Test strength
+## 3. Test strength
 
-12 mutations on a scratch copy, memory-capped, were all caught: an unflagged `Secret` and
-`Destination`; a skipped `CheckTypes`; each host name check reverted (provider and shared); the
-`ttl` range check and the `webhook` userinfo check removed; a dropped former key; an untrimmed
-`telegram` token; an undescribed config key; a plain error from a factory; and an error echoing a
-value. A third-party import added to the root package fails `dependencies_test.go`. No mutation
-removed a bound.
+15 mutations on a scratch copy, memory-capped: 12 caught. Two survivors are LOW-2. The third
+(dropping the early return for an embedded address and falling through to the same checks) behaves
+identically, so no test can catch it. No mutation removed a bound.
 
-## 3. Gates
+## 4. Gates
 
 Test runs were memory-capped (8 GB, no swap) with `-timeout 60s`. Go 1.27.5.
 
 | Gate | Result |
 |---|---|
-| Root: `go build`, `go vet`, `go vet -tags=integration`, `staticcheck` 2026.2.2 | PASS |
-| e2ee, `GOWORK=off`: `CGO_ENABLED=0 go build`, `go vet` (both), `staticcheck` | PASS |
-| `gofmt -l` on tracked Go files | PASS (empty) |
-| `scripts/test-coverage.sh`, both modules | PASS |
-| Coverage | root 94.8% total, lowest `providers/webpush` 85.5%; e2ee 95.7% |
-| Root tests, `-count=1 -race -shuffle=on` | PASS |
-| `go test -tags=integration ./...`, root | PASS |
-| e2ee tests with a temporary `go.work` outside the checkout | PASS |
-| `GOARCH=386`: build, and tests of every package except `providers/internal/render` | PASS |
-| Docs: `sync-docs.sh`, `zensical build --strict` | PASS, no issues |
-| `scripts/security/check-suppressions.sh` | PASS (0 entries) |
-| `govulncheck` 1.11.0 (set up as in INFO-2), root and e2ee | PASS, no vulnerabilities |
-| Semgrep 1.190.0, `p/golang` and `p/secrets`, clean export of `HEAD` | PASS, 0 findings |
-| Grype 0.124.0, clean export of `HEAD` | PASS, no findings at the gate |
+| `go build`, `go vet`, `staticcheck`, `gofmt` | clean |
+| Nested `e2ee` module: build, vet (also `-tags=integration`), staticcheck with `GOWORK=off` | clean |
+| `scripts/test-coverage.sh` (uncached) | pass. `transport` 98.5%, root total 94.8%, `e2ee` 95.7%, lowest `webpush` 85.5% (unchanged) |
+| `go test -tags=integration ./...` | pass |
+| `e2ee` tests against this root (temporary `go.work`) | pass |
+| `go test -race ./transport/...` (extra) | pass |
+| `check-suppressions.sh` | 0 entries |
+| govulncheck v1.11.0, root and `e2ee` | no vulnerabilities |
+| Semgrep 1.190.0, `p/golang` and `p/secrets`, and its gate | 0 findings |
+| Grype 0.124.0 and its gate | no blocking findings |
+| Trivy 0.77.0 (pinned image, signature verified), and its gate | no vulnerabilities or secrets |
+| CodeQL, `go`, `security-and-quality` | 0 results over 67 files, including `validate_default.go`; no extraction error |
+| gitleaks (not a CI gate) | 6 hits in test fixtures, the same six on `origin/development`; none in the new commit |
+| Docs site: `sync-docs.sh`, `zensical build --strict` | pass |
 
-`providers/internal/render` does not compile its tests on 32-bit (`funcs_test.go:211`). This predates
-the branch and is already filed.
-
-## 4. Not run, and caveats
-
-- **Trivy**: not installed locally. The `Trivy (filesystem)` job on the pull request is its first run
-  for this branch.
-- **CodeQL**: not run for this branch, which is not pushed. The latest `development` run succeeded
-  and its `autobuild` step extracted the Hermes packages with no `requires newer Go version` error.
-  Check the same on the PR run rather than trusting the green mark.
-- **GitHub Actions**: the workflows were not executed; their commands were run locally. The Codecov
-  upload was not run.
-- **Charon**: the host changes of spec section 5 were not checked against Charon's code. Its two
-  follow-ups (`classifyProviderTestFailure` and `checkNtfyTopic`) are needed with the version bump.
-- **Live services**: nothing was sent to any provider.
+Differences from CI: Semgrep ran from the local binary, not the pinned image. The local cosign needed
+`--new-bundle-format=true` to read Trivy's signature. CodeQL ran locally (CLI 2.27.6, `go-queries`
+1.6.9) on the root module, which may not match the bundle CI uses; the CI extractor gap described in
+`CLAUDE.md` still applies to the run on GitHub, so check its `autobuild` log before counting it.
