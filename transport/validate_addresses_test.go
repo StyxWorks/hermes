@@ -38,6 +38,7 @@ var allowedAddresses = []struct{ name, ip string }{
 	{"next to 168.63.129.16", "168.63.129.17"},
 	{"NAT64 public", "64:ff9b::8.8.8.8"},
 	{"NAT64 100.64/10", "64:ff9b::100.64.0.1"},
+	{"just past NAT64 /96", "64:ff9b::1:a9fe:a9fe"},
 	{"6to4 public", "2002:0808:0808::1"},
 	{"just past 6to4", "2003:0a00:0001::1"},
 }

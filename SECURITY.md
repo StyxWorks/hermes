@@ -47,7 +47,9 @@ where notifications go. Areas of particular interest:
   by the IPv4 address they carry. It is not a list of every special-purpose range.
 - The rest of `100.64.0.0/10` is deliberately allowed, because Tailscale hosts self-hosted servers
   there. Also not recognized: an operator's own NAT64 prefix and other forms that carry an IPv4
-  address, such as IPv4-compatible `::/96` and Teredo `2001::/32`.
+  address, such as IPv4-compatible `::/96` and Teredo `2001::/32`. On a network whose DNS64 uses
+  `64:ff9b:1::/48`, every IPv4-only host is rejected, so such hosts need their own
+  `WithURLValidator`.
 - It does **not** re-check the address at connection time, so it does not stop DNS rebinding, and
   the default `*http.Client` adds no SSRF hardening. Hosts that accept untrusted destinations
   should supply their own `WithClientFactory` and `WithURLValidator`.
