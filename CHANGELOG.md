@@ -7,6 +7,14 @@ via [GoReleaser](https://goreleaser.com/) on every tagged release.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.12.1](https://github.com/StyxWorks/hermes/compare/v0.12.0...v0.12.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **deps:** update module github.com/urfave/cli/v3 to v3.16.3 ([#278](https://github.com/StyxWorks/hermes/issues/278)) ([d64940e](https://github.com/StyxWorks/hermes/commit/d64940e2f0d1e6e2c7dff3f4a6ce642c3b481d10))
+* **transport:** block cloud platform and translated addresses ([7670f2a](https://github.com/StyxWorks/hermes/commit/7670f2a1f9992249e6ed163597ea9e45f28e2589))
+
 ## [0.12.0](https://github.com/StyxWorks/hermes/compare/v0.11.0...v0.12.0) (2026-12-24)
 
 
