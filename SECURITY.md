@@ -41,8 +41,13 @@ where notifications go. Areas of particular interest:
   its own limit. The client returned by your `ClientFactory` is not modified.
 - The built-in `DefaultURLValidator` requires HTTPS unless plain HTTP is explicitly allowed, and
   rejects private (RFC 1918 and IPv6 unique local), loopback, link-local, multicast, unspecified,
-  `0.0.0.0/8` and `240.0.0.0/4` addresses, whether given literally or returned by DNS. It is not a
-  list of every special-purpose range.
+  `0.0.0.0/8` and `240.0.0.0/4` addresses, the cloud platform addresses `100.100.100.200`,
+  `192.0.0.192` and `168.63.129.16`, and the NAT64 local-use prefix `64:ff9b:1::/48`, whether given
+  literally or returned by DNS. NAT64 (`64:ff9b::/96`) and 6to4 (`2002::/16`) addresses are judged
+  by the IPv4 address they carry. It is not a list of every special-purpose range.
+- The rest of `100.64.0.0/10` is deliberately allowed, because Tailscale hosts self-hosted servers
+  there. Also not recognized: an operator's own NAT64 prefix and other forms that carry an IPv4
+  address, such as IPv4-compatible `::/96` and Teredo `2001::/32`.
 - It does **not** re-check the address at connection time, so it does not stop DNS rebinding, and
   the default `*http.Client` adds no SSRF hardening. Hosts that accept untrusted destinations
   should supply their own `WithClientFactory` and `WithURLValidator`.

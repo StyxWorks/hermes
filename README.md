@@ -220,8 +220,9 @@ wrapper := transport.NewWrapper(
 
 With no options, `NewWrapper()` uses a conservative, dependency-free built-in `DefaultURLValidator`
 (rejects non-HTTPS unless `allowHTTP`, rejects IP literals and DNS-resolved addresses in RFC 1918 /
-loopback / link-local / other reserved ranges) and a plain `*http.Client` with no additional
-hardening. That's enough to be useful standalone, but a production host with its own SSRF
+loopback / link-local / other reserved ranges and a few cloud platform addresses; see
+[SECURITY.md](SECURITY.md#scope) for the list and its gaps) and a plain `*http.Client` with no
+additional hardening. That's enough to be useful standalone, but a production host with its own SSRF
 infrastructure (DNS-rebinding protection at dial time, a shared IP-blocklist, etc.) should override
 both:
 
