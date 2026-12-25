@@ -7,6 +7,19 @@ via [GoReleaser](https://goreleaser.com/) on every tagged release.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.12.0](https://github.com/StyxWorks/hermes/compare/v0.11.0...v0.12.0) (2026-12-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* notify.New now rejects missing, malformed and wrong-typed settings, including a non-whole ttl and a list holding a non-string; and New and Send now reject a URL setting that is not http or https or has no host name, a webhook url or a telegram or pushover base_url with userinfo or a fragment, a telegram bot token or chat ID that is empty, a telegram token with other than letters, digits, _, -, :, a telegram or pushover base_url with a query, and a negative or out-of-range webpush ttl.
+
+### Features
+
+* add provider descriptions and setting errors ([14d3179](https://github.com/StyxWorks/hermes/commit/14d3179e0bc7e7fb71ef817583b70276b5dd490b))
+* check settings when a provider is built ([f1e3368](https://github.com/StyxWorks/hermes/commit/f1e3368c64c423b3963142f78714278d333dc430))
+* describe every built-in provider ([486f757](https://github.com/StyxWorks/hermes/commit/486f757f90b0921a7847dd5f3d23f0c02406290d))
+
 ## [0.11.0](https://github.com/StyxWorks/hermes/compare/v0.10.0...v0.11.0) (2026-12-24)
 
 
