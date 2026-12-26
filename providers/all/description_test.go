@@ -286,6 +286,10 @@ func wiringFixtures(t *testing.T) map[string]map[string]any {
 		"telegram": with(map[string]any{
 			"bot_token": "1234:fixture", "chat_id": "42", "base_url": "https://telegram.example.test",
 		}),
+		"trigv": with(map[string]any{
+			"channel": "fixture-channel", "api_key": "fixture-key",
+			"base_url": "https://trigv.example.test", "level": "error", "delivery_urgency": "time_sensitive",
+		}),
 		"webhook": with(map[string]any{"url": "https://hook.example.test/fixture"}),
 		"webpush": webpushValues,
 	}
@@ -460,6 +464,7 @@ func TestDescriptions_Flags(t *testing.T) {
 			secret:      []string{"bot_token"},
 			destination: []string{"base_url", "chat_id", "custom_template", "template"},
 		},
+		"trigv":   {secret: []string{"api_key"}, destination: []string{"api_key", "base_url", "channel"}},
 		"webhook": {secret: []string{"url"}, destination: []string{"url"}},
 		"webpush": {
 			secret:      []string{"auth", "endpoint", "vapid_private_key"},

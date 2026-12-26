@@ -1,89 +1,114 @@
-# QA / Security Report: blocked address gaps in the built-in URL check
+# QA / Security Report: Trigv provider
 
-- **Date**: 2026-12-24
-- **Scope**: `origin/development..7670f2a` on `fix/blocked-address-gaps` (1 commit, 0 behind):
-  `transport/validate_default.go`, its new test file, `SECURITY.md` and `README.md`.
-- **Verdict: PASS. Nothing blocking.** No CRITICAL, HIGH or MEDIUM finding, and no bypass of the new
-  rules found. Two LOW items and two informational ones. No code was changed by this review.
-- Not run: GitHub Actions itself (and so no SARIF or Codecov upload), and anything against a live
-  service. Some scanners differ slightly from CI (section 4).
+- **Date**: 2026-12-26
+- **Scope**: `f14af5e..3580984` on `feat/trigv-provider` (3 commits): `transport` allows `Accept`
+  (`5678a8a`), the `providers/trigv` sender (`92d9217`), registration, description and
+  `providers/all` (`3580984`). Plan: `docs/plans/current_spec.md`.
+- **Verdict: PASS. Nothing blocking.** No CRITICAL, HIGH or MEDIUM finding. Two LOW items, both
+  already recorded in the plan as known limitations, and some informational ones. Only this report
+  was changed.
+- Documentation (commit 4) is written after this review and is not covered.
+- Not run: Trivy (not installed), GitHub Actions on this branch (so no SARIF or Codecov upload) and
+  anything against the real Trigv service (section 5).
 
-## 1. Findings
+## 1. Blocking findings
+
+None.
+
+## 2. Non-blocking findings
 
 | # | Severity | Finding | Remediation |
 |---|---|---|---|
-| LOW-1 | LOW | On a network whose DNS64 uses the local-use prefix `64:ff9b:1::/48`, an IPv4-only public host resolves to its public A record plus a synthesized address in that prefix. One disallowed address rejects the whole name, so the default validator refuses every such host. Reproduced with a stubbed resolver. This follows from the approved block, but no document says so | Add a sentence to `SECURITY.md`: such hosts need their own `WithURLValidator` |
-| LOW-2 | LOW | Two boundaries are untested. Widening `64:ff9b:1::/48` to `64:ff9b::/47`, or the NAT64 `/96` to `/80`, leaves the `transport` tests passing | Add `{"just past NAT64 /96", "64:ff9b::1:a9fe:a9fe"}` to `allowedAddresses`. Checked on a scratch copy: it passes as is and fails under both changes |
-| INFO-1 | INFO | With the cgo resolver, `https://168.063.129.016` is accepted: leading zeros are read as octal, so it means `168.51.129.14`. The dialer connects to that same address, so it is not a way to reach `168.63.129.16` | None |
-| INFO-2 | INFO (predates this branch) | Other special-purpose ranges are still allowed, for example `198.18.0.0/15`. `SECURITY.md` says the list is not complete. The rest of the previous report's MEDIUM-1 is closed here, or left open by decision (`100.64.0.0/10`) | None needed |
+| LOW-1 | LOW | `Retry-After` is ignored. Against a fake 429 or 503 asking for 60 s, `Send` made 3 requests in under 1 s and failed. Bounded, but the retries are wasted and may count towards Trigv's 60 per minute (not documented either way) | Accepted by the plan (section 3.7). State it in the commit 4 docs. Honouring `Retry-After` would be a separate transport change |
+| LOW-2 | LOW | `Send` can fail for a delivered push, and calling it again uses a new idempotency key, so it pushes twice. Reproduced: a client timeout after the 202 headers gives `read response body: request timed out` after one attempt. A 409 (not retried) after an ambiguous attempt has the same effect | Accepted by the plan; the `Send` doc comment says so. State it in the commit 4 docs |
+| INFO-1 | INFO | An API key with CR, LF or NUL inside it passes `validate` and `Send` fails with `outbound request failed: connection failed`. Nothing reaches the server and the key is not shown, but the message does not point at the key | Optional: reject such characters in `validate` with a `SettingError`, as some providers do. The plan chose not to check the key format |
+| INFO-2 | INFO | No repository test shows that a followed same-origin 307/308 keeps `Accept`. It does (section 3) | Optional: add one case to `transport/wrapper_test.go` |
+| INFO-3 | INFO (outside this branch) | CI CodeQL now extracts the Go code: run `51941125227` on `development` used CodeQL 2.27.7, scanned 77 of 196 Go files and logged no `requires newer Go version`. The "known gap" text in `CLAUDE.md` and `codeql.yml` looks outdated. This branch has not been scanned by CI yet | Maintainer: check the run for the PR, then update the note |
+| INFO-4 | INFO (local machine) | `.claude/worktrees/test-memory-guard` is a leftover worktree that local path-based scanners also read. The system Go is 1.26.8, and `govulncheck` fails to load packages unless the 1.27.5 toolchain is first on `PATH` | Maintainer: remove the worktree when it is no longer needed |
 
-## 2. Security review
+## 3. Security review
 
-### Bypass attempts
+Probes ran on a scratch copy, memory-capped, against fake or loopback servers only.
 
-- **Spellings**: 101 host forms of the blocked addresses, with and without a port, over `https` and
-  `http`, with `allowHTTP` on and off, sent through `Wrapper.Send` with the real `net/http` dialer and
-  both the Go and cgo resolvers. The forms included decimal, hex, octal and short IPv4, trailing dot,
-  full-width digits, ideographic dots, percent escapes, userinfo tricks, IPv4-mapped, NAT64, 6to4 and
-  local-use forms, upper case and expanded IPv6, and zones. The dialer hook aborts before `connect`,
-  so nothing was sent. No blocked address was ever dialled.
-- **Resolved versus literal**: both paths apply the same check. One blocked address among several
-  still rejects the name.
-- **`allowHTTP`**: loopback inside NAT64 or 6to4 is rejected. `localhost` and real loopback literals
-  still work.
-- **Redirects**: `307`, `308` and `302` to each kind of blocked target made one request only. A
-  same-host redirect whose name then resolves to a blocked address was refused, in both `Send` and
-  `Wrapper.HTTPClient`. Stub servers stopped on their own.
+### SSRF and URL validation
 
-### Nothing else newly rejected
+- With the default validator, `base_url` set to loopback, private, link-local, unique local,
+  IPv4-mapped, `0.0.0.0`, the `100.100.100.200` metadata address, `localhost` or any `http` URL:
+  rejected, no request made (15 forms).
+- `base_url` with userinfo, query, fragment (empty ones too), no host or another scheme is rejected
+  offline, and the error holds no value.
 
-About 23.7 million addresses (samples across IPv4 and their NAT64 and 6to4 forms, bit flips at the
-prefix edges, random IPv6) were compared with `origin/development` and with a separate model of the
-design. All matched. Newly rejected: the three cloud addresses (also mapped, NAT64 and 6to4), NAT64
-and 6to4 addresses carrying a blocked IPv4, and `64:ff9b:1::/48`. Nothing is newly allowed. NAT64
-and 6to4 forms of public addresses, and of the rest of `100.64.0.0/10`, still work.
+### Redirects and the `Accept` header
 
-### Documentation
+- 301, 302 and 303: one request, refused. This covers the HTML redirect Trigv can answer with when
+  `Accept` is missing.
+- Same-origin 307 and 308: followed with the same method, body (so the same idempotency key),
+  `Accept` and `Authorization`. An endless loop stopped at 10 requests and was not retried.
+- Cross-origin 302, 307 and 308: not followed, `Authorization` not sent (repository test).
+- The only transport change is `accept` in the allowlist, plus its doc comment. No default is added.
+  A direct `Wrapper.Send` caller's `Accept` is now sent; the commit message says so. All ten names
+  in the `README.md` list match the code.
 
-The statements in `SECURITY.md`, `README.md` and the `DefaultURLValidator` doc comment match the
-code, including what is not recognized (other NAT64 prefixes, `::/96`, Teredo). The README link to
-`SECURITY.md#scope` is rewritten correctly for the docs site, which builds with `--strict`.
+### Secrets
 
-### Retry and API
+- The key goes only in `Authorization: Bearer` and in `Request.Secrets`. It is in no URL, and the
+  provider logs nothing.
+- Not found in errors for: 4xx bodies echoing the whole key or parts of it, transport errors,
+  validator rejection, a failed body read, or unusable keys.
+- Trigv's expected messages ("Channel not found.", length limits) still reach the caller. The limits
+  of redaction in `SECURITY.md` apply.
+- Examples and tests use fake keys. `gitleaks` on the three commits: no leaks.
 
-- `retry.go`, `wrapper.go`, `client.go`, `client_executor.go`, `go.mod` and `go.sum` have no diff.
-- `go doc -all` of every non-internal package of the root module differs from `origin/development`
-  only in the `DefaultURLValidator` comment.
+### Retry, timeout and duplicate pushes
+
+- At most 3 requests per `Send` by default for 429 and 5xx; 409 and other 4xx get one.
+- A timeout before the response headers was retried 3 times with the same key. After the headers it
+  was not retried (LOW-2).
+- A template cannot set the idempotency key or the channel.
+
+### Template handling
+
+- Built-ins encode every value with `toJSON`. Rendering keeps the shared size, step and time limits.
+- A bounded 45 s fuzz (about 155,000 executions) of template, title and body found no payload
+  without the configured channel, a fresh 26-character key and a non-blank string title, or with
+  `message` left in it. No panic.
+
+### Other
+
 - **No `github.com/Wikid82/charon` import**: zero hits in Go files, `go.mod` and `go.sum`.
+- No change to `go.mod` or `go.sum`, and no existing exported signature changed.
 
-## 3. Test strength
+## 4. Test strength
 
-15 mutations on a scratch copy, memory-capped: 12 caught. Two survivors are LOW-2. The third
-(dropping the early return for an embedded address and falling through to the same checks) behaves
-identically, so no test can catch it. No mutation removed a bound.
+17 mutations of `trigv.go` and the allowlist on a scratch copy, memory-capped: all caught. None
+removed a redirect, retry, size or time limit. Trigv tests also passed 20 times shuffled.
 
-## 4. Gates
+## 5. Gates
 
-Test runs were memory-capped (8 GB, no swap) with `-timeout 60s`. Go 1.27.5.
+Test runs were memory-capped (8 GB, no swap) with a test timeout. Go 1.27.5.
 
 | Gate | Result |
 |---|---|
-| `go build`, `go vet`, `staticcheck`, `gofmt` | clean |
-| Nested `e2ee` module: build, vet (also `-tags=integration`), staticcheck with `GOWORK=off` | clean |
-| `scripts/test-coverage.sh` (uncached) | pass. `transport` 98.5%, root total 94.8%, `e2ee` 95.7%, lowest `webpush` 85.5% (unchanged) |
+| `go build`, `go vet` (also `-tags=integration`), `staticcheck` 2026.2.2, `gofmt` | clean |
+| Nested `e2ee` module: build (`CGO_ENABLED=0`), vet (also integration), staticcheck, `GOWORK=off` | clean |
+| `GOARCH=386 go vet`, both modules, with and without `-tags=integration` | clean |
+| `scripts/test-coverage.sh` (uncached) | pass. `providers/trigv` 96.4%, `transport` 98.5%, root total 94.9%, `e2ee` 95.7%, lowest `webpush` 85.5% |
 | `go test -tags=integration ./...` | pass |
 | `e2ee` tests against this root (temporary `go.work`) | pass |
-| `go test -race ./transport/...` (extra) | pass |
+| `go test -race` on `transport`, `providers/trigv`, `providers/all` (extra) | pass |
 | `check-suppressions.sh` | 0 entries |
-| govulncheck v1.11.0, root and `e2ee` | no vulnerabilities |
-| Semgrep 1.190.0, `p/golang` and `p/secrets`, and its gate | 0 findings |
-| Grype 0.124.0 and its gate | no blocking findings |
-| Trivy 0.77.0 (pinned image, signature verified), and its gate | no vulnerabilities or secrets |
-| CodeQL, `go`, `security-and-quality` | 0 results over 67 files, including `validate_default.go`; no extraction error |
-| gitleaks (not a CI gate) | 6 hits in test fixtures, the same six on `origin/development`; none in the new commit |
-| Docs site: `sync-docs.sh`, `zensical build --strict` | pass |
+| `govulncheck` v1.11.0, root and `e2ee` | no vulnerabilities (with the 1.27.5 toolchain on `PATH`, INFO-4) |
+| Semgrep 1.190.0, `p/golang` and `p/secrets`, and its gate | 0 findings, 157 files |
+| Grype 0.124.0 and its gate | pass. 6 Medium/Low, all `pip` in the untracked `docs-site/.venv` |
+| CodeQL 2.27.6 local, `go`, security-and-quality, and its gate | 0 results, `trigv` sources included |
+| `actionlint` (extra) | clean |
+| Docs site `sync-docs.sh`, `zensical build --strict` (scratch copy) | pass |
 
-Differences from CI: Semgrep ran from the local binary, not the pinned image. The local cosign needed
-`--new-bundle-format=true` to read Trivy's signature. CodeQL ran locally (CLI 2.27.6, `go-queries`
-1.6.9) on the root module, which may not match the bundle CI uses; the CI extractor gap described in
-`CLAUDE.md` still applies to the run on GitHub, so check its `autobuild` log before counting it.
+**Not run or not verified**
+
+- **Trivy**: not installed locally.
+- CI itself on this branch. Semgrep ran from the local binary, not the pinned image.
+- Cloud scanners (Aikido, Semgrep platform): they would upload repository code.
+- Live Trigv behaviour: the success path, JSON errors with `Accept`, how the 120, 255 and 1000
+  limits are counted, and idempotency handling. The plan's section 7 recommends a live test before
+  release.

@@ -431,6 +431,51 @@ func TestWrapperSendPassesThroughWebPushHeaders(t *testing.T) {
 	}
 }
 
+func TestSanitizeOutboundHeadersAllowsAccept(t *testing.T) {
+	for _, name := range []string{"Accept", "accept"} {
+		t.Run(name, func(t *testing.T) {
+			headers := sanitizeOutboundHeaders(map[string]string{name: "application/json"})
+
+			if got := headers["Accept"]; got != "application/json" {
+				t.Fatalf("expected %q to be allowed as Accept, got %#v", name, headers)
+			}
+		})
+	}
+}
+
+func TestWrapperSendAcceptHeader(t *testing.T) {
+	tests := map[string]struct {
+		headers map[string]string
+		want    []string
+	}{
+		"set":   {map[string]string{"Accept": "application/json"}, []string{"application/json"}},
+		"unset": {nil, nil},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			var captured http.Header
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				captured = r.Header.Clone()
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer server.Close()
+
+			wrapper := newTestWrapper(
+				WithRetryPolicy(RetryPolicy{MaxAttempts: 1}),
+				WithClientFactory(func(bool, int) *http.Client { return server.Client() }),
+			)
+
+			if _, err := wrapper.Send(context.Background(), Request{URL: server.URL, Headers: tt.headers}); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			if got := captured.Values("Accept"); !slices.Equal(got, tt.want) {
+				t.Fatalf("Accept = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestWrapperApplyRedirectGuardNilClient(t *testing.T) {
 	wrapper := newTestWrapper()
 	wrapper.applyRedirectGuard(nil)

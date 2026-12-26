@@ -192,8 +192,9 @@ through:
   error, and a refused redirect is not retried. See
   [Redirects](./docs/INTEGRATION.md#redirects).
 - Caps request bodies at 256 KiB and response bodies at 1 MiB.
-- Allowlists outbound headers (`Content-Type`, `User-Agent`, `X-Request-ID`, `X-Gotify-Key`,
-  `Authorization`) — anything else you pass in `Request.Headers` is silently dropped.
+- Allowlists outbound headers (`Content-Type`, `User-Agent`, `Accept`, `X-Request-ID`,
+  `X-Gotify-Key`, `Authorization`, `Content-Encoding`, `TTL`, `Urgency`, `Topic`), matching names
+  ignoring case — anything else you pass in `Request.Headers` is silently dropped.
 - Rejects destination URLs carrying credentials, fragments, or common auth-looking query
   parameters (`token`, `auth`, `apikey`, `api_key`).
 
