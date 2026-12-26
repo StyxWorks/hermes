@@ -208,7 +208,7 @@ func sizedValues() []any {
 	n := 7
 	ch := make(chan int)
 	return []any{
-		nil, true, 0, -1 << 63, uint64(math.MaxUint64), 'x', 1.5, -math.MaxFloat64, float32(3),
+		nil, true, 0, math.MinInt, uint64(math.MaxUint64), 'x', 1.5, -math.MaxFloat64, float32(3),
 		complex(-math.MaxFloat64, math.MaxFloat64), "", "plain", "a\"\\\n<>&\x00\x7f\u2028é\U000e0001\xff",
 		[]byte{0, 128, 255}, [3]byte{1, 2, 3}, []string{"a", "b"}, []any{nil, 1, "x", []any{}},
 		map[string]any{"k<": []float64{1e300}}, map[int]string{-5: "v"}, map[text]int{{}: 1},
