@@ -157,6 +157,9 @@ Doc comments must say:
   `DeliveryUrgency` are case-insensitive; empty omits the field; a template value wins. `BaseURL` is
   an http or https URL with a host name, without userinfo, query or fragment; `/v1/events` is
   appended; the key is sent to it; the Wrapper's `URLValidator` still applies.
+- `Config.CustomTemplate`: what it must render (as `pinglet` documents there): a JSON object;
+  `message` or `description`, not both; `body` without either is an error; `channel` and
+  `idempotency_key` are overwritten.
 - `Send`: how the title is chosen; that each call uses a new idempotency key, which a template
   cannot set; that the response body is discarded; and that an error does not prove nothing was
   delivered. In particular, a network error or client timeout while the response body is read is not
@@ -376,7 +379,8 @@ Commit 1, `transport/wrapper_test.go`:
 
 - `sanitizeOutboundHeaders` keeps `Accept`, also given as `accept`.
 - Through `Wrapper.Send` with one attempt, the server receives `Accept: application/json`; a request
-  without it sends no `Accept` header. These fail before the change.
+  without it sends no `Accept` header. The two checks that `Accept` arrives fail before the
+  change; the unset case already passes and guards against adding a default.
 
 `providers/trigv/trigv_test.go` (table-driven, with a round tripper that records every body):
 
@@ -438,8 +442,9 @@ retrying.
 
 `docs/providers/trigv.md`, in the layout of `pinglet.md`: config table; typed and registry examples
 with the key from the environment; built-in templates and what they do not send; the title rule;
-custom-template keys including `url` and `image_url`, the `body` error, and that `idempotency_key`
-and `channel` are overwritten; retries, the known limitations of §3.7 (`Retry-After` on 429 and 503,
+custom-template keys including `url` and `image_url`, the `body` error, that `body` beside
+`message` or `description` is ignored by Trigv, and that `idempotency_key` and `channel` are
+overwritten; retries, the known limitations of §3.7 (`Retry-After` on 429 and 503,
 errors after delivery, duplicates on re-send) and the rate limit; build-time errors; the
 `events:write` scope; `base_url` is not a self-hosting claim. Then the other documentation rows of
 §3.10.
