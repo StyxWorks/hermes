@@ -129,6 +129,24 @@ telegram categories=[chat] connection=http self_hosted=false host_code=false exa
     choice detailed
     choice minimal
   transport object required host_provided
+trigv categories=[push] connection=http self_hosted=false host_code=false exactly_one=[]
+  api_key string required secret destination
+  base_url url destination advanced
+  channel string required destination
+  custom_template multiline advanced
+  delivery_urgency select
+    choice standard
+    choice time_sensitive
+  level select
+    choice error
+    choice info
+    choice success
+    choice warning
+  template select advanced
+    choice custom
+    choice detailed
+    choice minimal
+  transport object required host_provided
 webhook categories=[automation] connection=http self_hosted=true host_code=false exactly_one=[]
   custom_template multiline advanced
   template select advanced

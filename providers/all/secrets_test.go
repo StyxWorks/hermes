@@ -141,6 +141,14 @@ func secretCases(t *testing.T) []secretCase {
 			invalid: map[string][]any{"bot_token": badKeys},
 		},
 		{
+			name: "trigv", provider: "trigv",
+			// '9' is outside crand.Text's alphabet, so the random
+			// idempotency key cannot contain this one.
+			config:  map[string]any{"channel": "general", "api_key": "Tv9q"},
+			secrets: []string{"api_key"},
+			invalid: map[string][]any{"api_key": badKeys},
+		},
+		{
 			name: "webhook", provider: "webhook",
 			config:  map[string]any{"url": "https://hook.example.test/api/Zq7x/Sb2m%40n?sig=Wm4v%40r&Jk2p"},
 			secrets: []string{"url"},
@@ -384,6 +392,8 @@ func TestErrorsDoNotQuoteSettings(t *testing.T) {
 		{"apprise config key", "format", "apprise format is not supported"},
 		{"pinglet", "priority", "pinglet priority is not supported"},
 		{"pinglet", "level", "pinglet level is not supported"},
+		{"trigv", "level", "trigv level is not supported"},
+		{"trigv", "delivery_urgency", "trigv delivery_urgency is not supported"},
 		{"webpush", "urgency", "webpush: invalid urgency"},
 		{"webpush", "topic", "webpush: invalid topic: must be 1-32 URL-safe base64 characters"},
 	} {
