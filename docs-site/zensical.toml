@@ -36,6 +36,7 @@ nav = [
     "providers/pushover.md",
     "providers/slack.md",
     "providers/telegram.md",
+    "providers/trigv.md",
     "providers/webhook.md",
     "providers/webpush.md",
   ] },

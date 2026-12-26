@@ -74,9 +74,9 @@ type Config struct {
 
 	// CustomTemplate is a user-supplied Go text/template string, used when
 	// Template is not "minimal" or "detailed". It must render a JSON object.
-	// "message" is sent as Trigv's "description"; set one of the two, not
-	// both. "body" without either is an error. "channel" and
-	// "idempotency_key" are overwritten.
+	// "message" is sent as Trigv's "description"; do not set both. "body"
+	// without either is an error. "channel" and "idempotency_key" are
+	// overwritten.
 	CustomTemplate string
 }
 
