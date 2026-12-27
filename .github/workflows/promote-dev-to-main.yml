@@ -205,6 +205,7 @@ jobs:
               head: 'development',
               base: 'main',
               body,
+              draft: false,
             });
             core.info(`Created PR #${pr.data.number}: ${pr.data.html_url}`);
 
@@ -226,3 +227,25 @@ jobs:
               issue_number: pr.data.number,
               labels: ['automated', 'promotion'],
             });
+
+            try {
+              await github.rest.issues.addAssignees({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: pr.data.number,
+                assignees: ['Wikid82'],
+              });
+            } catch (err) {
+              core.warning(`Failed to add assignee to PR #${pr.data.number}: ${err.message}`);
+            }
+
+            try {
+              await github.rest.pulls.requestReviewers({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: pr.data.number,
+                reviewers: ['Wikid82'],
+              });
+            } catch (err) {
+              core.warning(`Failed to request reviewer on PR #${pr.data.number}: ${err.message}`);
+            }
