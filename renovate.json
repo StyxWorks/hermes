@@ -88,7 +88,7 @@
       "matchPackageNames": ["zensical"],
       "semanticCommitType": "fix",
       "semanticCommitScope": "deps",
-      "automerge": true
+      "automerge": false
     },
     {
       "description": "Security scanner pins are CI-only tooling, so keep bumps as chore: (non-releasable) rather than deps: (cuts a release).",
@@ -96,7 +96,7 @@
       "matchFileNames": [".github/workflows/security-scan.yml"],
       "semanticCommitType": "fix",
       "semanticCommitScope": "deps",
-      "automerge": true
+      "automerge": false
     },
     {
       "description": "Safety: keep major updates separate and require manual review",
