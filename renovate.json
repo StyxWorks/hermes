@@ -20,6 +20,7 @@
     "enabled": true
   },
   "dependencyDashboardApproval": false,
+  "prCreation": "immediate",
   "labels": ["dependencies"],
   "minimumReleaseAge": null,
   "rebaseWhen": "auto",
@@ -30,6 +31,7 @@
   "vulnerabilityAlerts": {
     "enabled": true,
     "dependencyDashboardApproval": false,
+    "prCreation": "immediate",
     "automerge": false,
     "labels": ["security", "vulnerability"]
   },
@@ -62,6 +64,7 @@
       ],
       "enabled": true,
       "dependencyDashboardApproval": false,
+      "prCreation": "immediate",
       "semanticCommitType": "fix",
       "semanticCommitScope": "deps"
     },
