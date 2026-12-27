@@ -8,7 +8,7 @@ import (
 // description tells a host what this provider is and which settings it takes.
 var description = notify.Description{
 	Name:        "apprise",
-	DisplayName: "Apprise",
+	DisplayName: "Apprise API",
 	Categories:  []notify.Category{notify.CategoryPush, notify.CategoryAutomation},
 	Connection:  notify.ConnectionHTTP,
 	SelfHosted:  true,
