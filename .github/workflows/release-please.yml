@@ -23,6 +23,38 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
+      - name: Assign and request review on release PR
+        if: steps.release.outputs.prs_created == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PRS_JSON: ${{ steps.release.outputs.prs }}
+        with:
+          script: |
+            const prs = JSON.parse(process.env.PRS_JSON || '[]');
+            for (const pr of prs) {
+              if (!pr?.number) continue;
+              try {
+                await github.rest.issues.addAssignees({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: pr.number,
+                  assignees: ['Wikid82'],
+                });
+              } catch (err) {
+                core.warning(`Failed to add assignee to PR #${pr.number}: ${err.message}`);
+              }
+              try {
+                await github.rest.pulls.requestReviewers({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  pull_number: pr.number,
+                  reviewers: ['Wikid82'],
+                });
+              } catch (err) {
+                core.warning(`Failed to request reviewer on PR #${pr.number}: ${err.message}`);
+              }
+            }
+
   # A release of the root module moves the e2ee module to it.
   e2ee-bump:
     needs: release-please

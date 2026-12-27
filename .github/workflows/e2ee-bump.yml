@@ -10,7 +10,7 @@ name: e2ee-bump
 # The pull request is created with the HERMES_BOT_TOKEN secret (a fine-grained
 # PAT), because GitHub starts no workflow runs for events caused by
 # GITHUB_TOKEN: the required checks would not run, and the merge would not start
-# release-please. Only the pull request and auto-merge steps receive the token.
+# release-please. Only the pull request, reviewer, and auto-merge steps receive the token.
 
 on:
   workflow_call:
@@ -92,6 +92,7 @@ jobs:
           labels: |
             dependencies
             automated
+          assignees: Wikid82
           body: |
             Automated update of the Hermes version that `providers/matrix/e2ee` requires,
             from `${{ steps.bump.outputs.previous }}` to `${{ steps.bump.outputs.version }}`.
@@ -104,6 +105,26 @@ jobs:
             e2ee module would not be released.
 
             Opened by `.github/workflows/e2ee-bump.yml`.
+
+      # Request review separately rather than via create-pull-request's
+      # `reviewers:` input: when HERMES_BOT_TOKEN is a PAT owned by Wikid82,
+      # GitHub rejects self-review requests with HTTP 422, which would fail the
+      # PR creation step. Skipping cleanly when the PR author matches keeps
+      # auto-merge working while still requesting review if the token is moved
+      # to a dedicated bot or GitHub App.
+      - name: Request reviewer
+        if: steps.bump.outputs.changed == 'true' && steps.cpr.outputs.pull-request-number != ''
+        env:
+          GH_TOKEN: ${{ secrets.HERMES_BOT_TOKEN }}
+          PR_NUMBER: ${{ steps.cpr.outputs.pull-request-number }}
+        run: |
+          author="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json author --jq '.author.login')"
+          if [[ "${author,,}" == "wikid82" ]]; then
+            echo "Skipping review request on PR #$PR_NUMBER: GitHub does not allow requesting a review from the PR author ($author)."
+          else
+            gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --add-reviewer Wikid82 \
+              || echo "::warning::Could not request reviewer Wikid82 on PR #$PR_NUMBER."
+          fi
 
       - name: Enable auto-merge
         if: steps.bump.outputs.changed == 'true' && steps.cpr.outputs.pull-request-number != ''
