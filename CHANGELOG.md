@@ -7,6 +7,33 @@ via [GoReleaser](https://goreleaser.com/) on every tagged release.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.13.0](https://github.com/StyxWorks/hermes/compare/v0.12.1...v0.13.0) (2026-12-28)
+
+
+### Features
+
+* add the Trigv provider ([#292](https://github.com/StyxWorks/hermes/issues/292)) ([6c78bbd](https://github.com/StyxWorks/hermes/commit/6c78bbdcbafbdeeca65eeeb42662797542684577))
+* add the Trigv sender ([92d9217](https://github.com/StyxWorks/hermes/commit/92d92178560ff5691c4cdee58150bd3aefb70e66)), refs [#12](https://github.com/StyxWorks/hermes/issues/12)
+* register and describe the Trigv provider ([3580984](https://github.com/StyxWorks/hermes/commit/358098436af1aca874f8326f48a33a271a291a4d)), refs [#12](https://github.com/StyxWorks/hermes/issues/12)
+* **transport:** allow the Accept outbound header ([5678a8a](https://github.com/StyxWorks/hermes/commit/5678a8a9928f0fb78b493936a48b1ef77fdf8673)), refs [#12](https://github.com/StyxWorks/hermes/issues/12)
+
+
+### Bug Fixes
+
+* **deps:** update module github.com/bmatcuk/doublestar/v4 to v4.10.8 ([80bac26](https://github.com/StyxWorks/hermes/commit/80bac26e840e65c8e748283ad650a62c96af3ce0))
+* **deps:** update module github.com/bmatcuk/doublestar/v4 to v4.10.8 ([#293](https://github.com/StyxWorks/hermes/issues/293)) ([d91d688](https://github.com/StyxWorks/hermes/commit/d91d688de8fbb1c378e7ab29894c2f9dcbfca1b1))
+* **deps:** update module github.com/bmatcuk/doublestar/v4 to v4.10.9 ([26f0f6d](https://github.com/StyxWorks/hermes/commit/26f0f6dc317fcba736d5aac1e97c12fa7a36079b))
+* **deps:** update module github.com/bmatcuk/doublestar/v4 to v4.10.9 ([#294](https://github.com/StyxWorks/hermes/issues/294)) ([675972e](https://github.com/StyxWorks/hermes/commit/675972ec5219f274b93b234a729bcdf78125ec2d))
+* **deps:** update module github.com/urfave/cli/v3 to v3.17.0 ([05b174d](https://github.com/StyxWorks/hermes/commit/05b174d13c1b0a394b10d6c845bc403e06a72d06))
+* **deps:** update module github.com/urfave/cli/v3 to v3.17.0 ([#295](https://github.com/StyxWorks/hermes/issues/295)) ([b69809e](https://github.com/StyxWorks/hermes/commit/b69809e9f99961caefcc834b69636138ff3cdfe8))
+* **deps:** update module github.com/urfave/cli/v3 to v3.17.1 ([de2e711](https://github.com/StyxWorks/hermes/commit/de2e711780439e90edd2335274a7ef74d3b2dc67))
+* **deps:** update module github.com/urfave/cli/v3 to v3.17.1 ([#300](https://github.com/StyxWorks/hermes/issues/300)) ([7d1fb06](https://github.com/StyxWorks/hermes/commit/7d1fb063a6c1eeda63fdcc10031fe158c58417a0))
+* **deps:** update module github.com/xo/terminfo to v1.3.2 ([4d4b804](https://github.com/StyxWorks/hermes/commit/4d4b804153ae06e54e7a1b3872673efb6f288e1c))
+* **deps:** update module github.com/xo/terminfo to v1.3.2 ([#291](https://github.com/StyxWorks/hermes/issues/291)) ([55eb40f](https://github.com/StyxWorks/hermes/commit/55eb40fe007dcc30fd54c82804b19b9ef62e5ba7))
+* **deps:** update module github.com/xo/terminfo to v1.4.0 ([af71701](https://github.com/StyxWorks/hermes/commit/af717011cf0b40f6a985f8f720bf55360eed7482))
+* **deps:** update module github.com/xo/terminfo to v1.4.0 ([1252259](https://github.com/StyxWorks/hermes/commit/125225952cd3cdd2036c74467dfa10f56941a5fc))
+* update display name of the Apprise provider to "Apprise API" ([08de4fa](https://github.com/StyxWorks/hermes/commit/08de4fa273974dfbac24d1b75391ba438ae39f56))
+
 ## [0.12.1](https://github.com/StyxWorks/hermes/compare/v0.12.0...v0.12.1) (2026-12-25)
 
 
