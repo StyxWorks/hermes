@@ -7,6 +7,22 @@ via [GoReleaser](https://goreleaser.com/) on every tagged release.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.14.0](https://github.com/StyxWorks/hermes/compare/v0.13.0...v0.14.0) (2026-12-28)
+
+
+### Features
+
+* **transport:** let the response status decide when the body is incomplete ([5584649](https://github.com/StyxWorks/hermes/commit/5584649136e9107421311bd9f835fc87ebd6fe9f))
+* **transport:** let the response status decide when the body is incomplete ([2b30c6e](https://github.com/StyxWorks/hermes/commit/2b30c6ecabab0d1862eb354a2febe8a840aa4656))
+* **transport:** let the response status decide when the body is incomplete ([#310](https://github.com/StyxWorks/hermes/issues/310)) ([3975fff](https://github.com/StyxWorks/hermes/commit/3975fffdf6531f76170f7b20e70d2ed4c7644a62))
+
+
+### Bug Fixes
+
+* **transport:** handle status 101 without reading the body ([#313](https://github.com/StyxWorks/hermes/issues/313)) ([04aa9e6](https://github.com/StyxWorks/hermes/commit/04aa9e63d374d163707c653715e2d39712877c73))
+* **transport:** report status 101 without reading the body ([2020560](https://github.com/StyxWorks/hermes/commit/20205608c4a3e94afd6d4574a62fdaf1b092be81))
+* **transport:** return an empty body for status 101 from HTTPClient ([12d3090](https://github.com/StyxWorks/hermes/commit/12d3090a471a893a7d3963830681d7661b6b492d))
+
 ## [0.13.0](https://github.com/StyxWorks/hermes/compare/v0.12.1...v0.13.0) (2026-12-28)
 
 
