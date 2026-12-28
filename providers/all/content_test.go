@@ -179,7 +179,11 @@ func TestEveryProviderDeliversTitleAndBody(t *testing.T) {
 			shown:  both("text"),
 		},
 		"telegram": {config: map[string]any{"bot_token": "0000:FAKE", "chat_id": "42"}, shown: both("text")},
-		"webhook":  {config: map[string]any{"url": "https://hook.example.test/in"}, shown: titleAndMessage},
+		"trigv": {
+			config: map[string]any{"channel": "general", "api_key": "FAKE"},
+			shown:  shown{[]string{"title"}, []string{"description"}},
+		},
+		"webhook": {config: map[string]any{"url": "https://hook.example.test/in"}, shown: titleAndMessage},
 		"webpush": {
 			config: map[string]any{
 				"vapid_public_key": vapidPublic, "vapid_private_key": vapidPrivate,

@@ -61,6 +61,25 @@ jobs:
             )
           done
 
+      # The runner is 64-bit, so a constant that overflows a 32-bit int would
+      # otherwise go unnoticed. Vet compiles the test files too, without
+      # running them. The module list includes the root (".").
+      - name: 32-bit compile check
+        env:
+          GOARCH: '386'
+          GOWORK: 'off'
+        run: |
+          set -euo pipefail
+          modules="$(bash scripts/list-go-modules.sh)"
+          for module in $modules; do
+            echo "== $module"
+            (
+              cd "$module"
+              go vet ./...
+              go vet -tags=integration ./...
+            )
+          done
+
       - name: Test with coverage
         run: bash scripts/test-coverage.sh
 

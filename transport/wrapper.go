@@ -53,8 +53,10 @@ type Request struct {
 	// that path is sent as "/". Write such a URL fully escaped.
 	URL string
 
-	// Headers are additional outbound headers. Only an allowlisted subset
-	// is actually sent — see sanitizeOutboundHeaders.
+	// Headers are additional outbound headers. Only Content-Type, User-Agent,
+	// Accept, X-Request-ID, X-Gotify-Key, Authorization, Content-Encoding,
+	// TTL, Urgency and Topic are sent. Names match ignoring case; others are
+	// dropped.
 	Headers map[string]string
 
 	// Body is the raw request payload (typically JSON).
@@ -598,6 +600,7 @@ func sanitizeOutboundHeaders(headers map[string]string) map[string]string {
 	allowed := map[string]struct{}{
 		"content-type":     {},
 		"user-agent":       {},
+		"accept":           {},
 		"x-request-id":     {},
 		"x-gotify-key":     {},
 		"authorization":    {},

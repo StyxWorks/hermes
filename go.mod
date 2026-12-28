@@ -7,7 +7,7 @@ tool github.com/evilmartians/lefthook/v2
 require (
 	al.essio.dev/pkg/shellescape v1.6.1 // indirect
 	charm.land/lipgloss/v2 v2.1.1 // indirect
-	github.com/bmatcuk/doublestar/v4 v4.10.7 // indirect
+	github.com/bmatcuk/doublestar/v4 v4.10.9 // indirect
 	github.com/briandowns/spinner v1.23.2 // indirect
 	github.com/charmbracelet/colorprofile v0.4.3 // indirect
 	github.com/charmbracelet/ultraviolet v0.0.0-20261204153200-39a299002c94 // indirect
@@ -47,8 +47,8 @@ require (
 	github.com/schollz/progressbar/v3 v3.19.1 // indirect
 	github.com/spf13/afero v1.16.1 // indirect
 	github.com/tidwall/jsonc v0.3.4 // indirect
-	github.com/urfave/cli/v3 v3.16.3 // indirect
-	github.com/xo/terminfo v1.3.1 // indirect
+	github.com/urfave/cli/v3 v3.17.1 // indirect
+	github.com/xo/terminfo v1.4.0 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/mod v0.44.0 // indirect

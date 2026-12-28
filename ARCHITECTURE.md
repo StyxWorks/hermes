@@ -19,9 +19,9 @@ It has four layers:
    re-validation, and request/response size caps. `Wrapper.HTTPClient` gives code that speaks a
    provider's API itself a guarded `*http.Client` under the same validator and client factory.
 3. **`providers/*`** — one package per notification service (`apprise`, `discord`, `slack`,
-   `gotify`, `notifiarr`, `pushover`, `ntfy`, `telegram`, `pinglet`, `matrix`, `webhook`, `email`,
-   `webpush`), each exposing a typed `Config` struct, a `New(...)` constructor, and a `Client`
-   implementing `notify.Sender`.
+   `gotify`, `notifiarr`, `pushover`, `ntfy`, `telegram`, `pinglet`, `trigv`, `matrix`, `webhook`,
+   `email`, `webpush`), each exposing a typed `Config` struct, a `New(...)` constructor, and a
+   `Client` implementing `notify.Sender`.
 4. **`providers/all`** — a blank-import bundle that registers every built-in provider package with
    the root registry in one line, for consumers who want zero-touch discovery.
 

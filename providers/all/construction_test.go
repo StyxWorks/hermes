@@ -47,6 +47,7 @@ func usableConfigs(t *testing.T) map[string]map[string]any {
 		"pushover":  {"user_key": "FAKE", "api_token": "FAKE"},
 		"slack":     {"webhook_url": "https://hooks.slack.com/services/T00/B00/FAKE"},
 		"telegram":  {"bot_token": "0000:FAKE", "chat_id": "42"},
+		"trigv":     {"channel": "general", "api_key": "FAKE"},
 		"webhook":   {"url": "https://hook.example.test/in"},
 		"webpush":   webpushValues,
 	}
@@ -209,6 +210,13 @@ func constructionCases(t *testing.T) map[string][]constructionCase {
 			one("bot_token", "0000:Mk1é", tokenCharacter),
 			one("chat_id", " ", "telegram chat ID is not configured"),
 		}, apiBaseCases("telegram")...),
+		"trigv": append([]constructionCase{
+			one("channel", " ", "trigv channel is not configured"),
+			one("api_key", "", "trigv API key is not configured"),
+			one("channel", strings.Repeat("Mk1x", 30)+"x", "trigv channel must be at most 120 characters"),
+			one("level", "Mk1", "trigv level is not supported"),
+			one("delivery_urgency", "Mk1", "trigv delivery_urgency is not supported"),
+		}, apiBaseCases("trigv")...),
 		"webhook": {
 			one("url", " ", "webhook URL is not configured"),
 			one("url", "://Mk1", "webhook URL is invalid"),

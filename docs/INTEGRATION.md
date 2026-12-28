@@ -179,6 +179,9 @@ worked example in both constructor forms, and provider-specific notes/caveats â€
   self-hosted Notifiarr client does not relay notifications. The API key is part of the request
   URL, and its success response has not been confirmed against a live account: see
   [providers/notifiarr](providers/notifiarr.md) before you wire it in.
+- **Trigv** (`providers/trigv`) is a hosted push service. `Retry-After` is not honoured, `Send` can
+  return an error for a push that was delivered, and calling it again can push twice. It has not been
+  verified against a live account: see [providers/trigv](providers/trigv.md) before you wire it in.
 
 **5. Dispatch a message:**
 
