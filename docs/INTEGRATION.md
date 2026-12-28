@@ -389,7 +389,10 @@ not be read.
   it.
 - `Send` no longer returns `response payload exceeds maximum size`, `read response body: ...` or
   `close response body: ...`. The first still comes from `Wrapper.HTTPClient` bodies.
-- A `101` is now an error; earlier releases could return nil for it.
+- A `101` is now an error; releases before 0.14.0 could return nil for it. There, such a reply could
+  also hold `Send`, or a request from a `Wrapper.HTTPClient` client, past `ctx` and the client
+  timeout. Such a client now returns an empty body for a `101`. See the
+  [security advisory](https://github.com/StyxWorks/hermes/security/advisories/GHSA-6j29-wwg4-mx4h).
 - A client timeout while the body is read no longer matches `context.DeadlineExceeded`.
 - `transport.Result` has a new field, `ResponseBodyIncomplete`. An unkeyed `transport.Result{...}`
   literal no longer compiles: use field names.
