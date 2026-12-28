@@ -1,13 +1,12 @@
 name: Promote development to main
 
-# Weekly PR development -> main, human-reviewed (unlike sync-development.yml's
-# direct development -> development push). Gated on CI having actually passed
+# Weekly PR development -> main, human-reviewed. Gated on CI having actually passed
 # for development's current HEAD, so a broken development doesn't get promoted just
 # because a week went by.
 
 on:
   schedule:
-    - cron: '45 09 * * 1' # Mondays ~12:45 UTC, off the top of the hour
+    - cron: '45 09 * * 1' # Mondays ~09:45 UTC, off the top of the hour
   workflow_dispatch:
     inputs:
       reason:
@@ -62,11 +61,10 @@ jobs:
             const headSha = branch.commit.sha;
             core.info(`development HEAD: ${headSha}`);
 
-            // ci.yml only triggers on push/PR to main, so a plain push to development
-            // (including sync-development.yml's fast-forward/reset) never produces a
-            // CI run on its own. Rather than blocking promotion on a run that will
-            // never show up, dispatch one against development explicitly and wait
-            // for it to finish.
+            // ci.yml runs on pushes to main and on PRs to main or development, so a push
+            // to development (including a PR merge) produces no CI run of its own. Rather
+            // than blocking promotion on a run that may never show up, dispatch one
+            // against development explicitly and wait for it to finish.
             async function findCompletedRun(since) {
               const { data } = await github.rest.actions.listWorkflowRuns({
                 owner: context.repo.owner,
@@ -188,11 +186,17 @@ jobs:
             `;
 
             if (existing.length > 0) {
+              await github.rest.pulls.update({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: existing[0].number,
+                body,
+              });
               await github.rest.issues.createComment({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 issue_number: existing[0].number,
-                body: `Nightly has moved on since this PR opened. New commits may be included.\n\n_Triggered by [this run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})._`,
+                body: `Development has moved on since this PR opened. New commits may be included.\n\n_Triggered by [this run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})._`,
               });
               core.info(`Updated existing PR #${existing[0].number}`);
               return;
