@@ -646,6 +646,66 @@ func TestWrapperSendIgnoresCloseError(t *testing.T) {
 	}
 }
 
+// closeRecorder is a response body that records how it is used.
+type closeRecorder struct {
+	io.Reader
+	reads, closes  int
+	readAfterClose bool
+}
+
+func (b *closeRecorder) Read(p []byte) (int, error) {
+	b.reads++
+	b.readAfterClose = b.readAfterClose || b.closes > 0
+	return b.Reader.Read(p)
+}
+
+func (b *closeRecorder) Close() error {
+	b.closes++
+	return nil
+}
+
+func TestWrapperSendClosesEveryBody(t *testing.T) {
+	readers := map[string]func() io.Reader{
+		"complete":  func() io.Reader { return strings.NewReader(replyBody) },
+		"oversized": func() io.Reader { return strings.NewReader(strings.Repeat(" ", MaxResponseBodyBytes+1)) },
+		"failing":   func() io.Reader { return iotest.ErrReader(errors.New("read failed")) },
+	}
+	statuses := map[string][]int{ // one per expected attempt; the last one repeats
+		"success":       {http.StatusOK},
+		"not retryable": {http.StatusBadRequest},
+		"retried":       {http.StatusServiceUnavailable, http.StatusOK},
+	}
+	for kind, newReader := range readers {
+		for name, sequence := range statuses {
+			t.Run(kind+"/"+name, func(t *testing.T) {
+				var bodies []*closeRecorder
+				rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					body := &closeRecorder{Reader: newReader()}
+					bodies = append(bodies, body)
+					resp := statusResponse(req, sequence[min(len(bodies), len(sequence))-1], "")
+					resp.Body = body
+					return resp, nil
+				})
+
+				// Only the use of the bodies matters here, not the outcome.
+				_, _, _ = sendCounted(context.Background(), rt, "http://example.com/", false)
+
+				if len(bodies) != len(sequence) {
+					t.Errorf("attempts = %d, want %d", len(bodies), len(sequence))
+				}
+				for i, body := range bodies {
+					if body.closes != 1 {
+						t.Errorf("attempt %d: body closed %d times, want once", i+1, body.closes)
+					}
+					if body.reads == 0 || body.readAfterClose {
+						t.Errorf("attempt %d: %d reads, read after close = %t, want the close after the read", i+1, body.reads, body.readAfterClose)
+					}
+				}
+			})
+		}
+	}
+}
+
 // An oversized body is not a failed read, so the status decides even if ctx
 // ended in the meantime.
 func TestWrapperSendOversizedBodyAfterContextEnds(t *testing.T) {
