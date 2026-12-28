@@ -99,8 +99,8 @@ where notifications go. Areas of particular interest:
   credentials (`BasicAuthUser`/`BasicAuthPassword`) as an `Authorization: Basic` header when
   configured, never in the URL or body. Treat provider configuration as secret.
 - When a request fails in transit, `transport.Wrapper` returns a generic reason instead of the
-  underlying error, which could contain the destination URL. The underlying error from reading a
-  response body is never returned either: `Send` goes by the status, or, for a status of 300 or
+  underlying error, which could contain the destination URL. `Send` never returns the underlying
+  error from reading a response body either: it goes by the status, or, for a status of 300 or
   more, reports the cancellation if `ctx` ended. Error responses from a provider may include a short
   excerpt of the provider's own error message. It is left out when the whole message holds a value
   of `transport.Request.Secrets`, in which each HTTP provider names its secrets and the secret parts
