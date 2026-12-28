@@ -130,11 +130,12 @@ stored); the response body is discarded.
 | Case | Retried | `Send` returns |
 |---|---|---|
 | Network error or client timeout before the response headers | Yes | `nil` if a retry succeeds, otherwise `outbound request failed: <reason>` |
-| Network error or client timeout while the response body is read, **even after a 202** | **No** | `read response body: <reason>`, although the push may be delivered |
+| Response body over 1 MiB or not readable, status below 300 | No | `nil`, even if the context ended during the read |
+| The same, any other status, context live | `429` and `5xx` only | `provider returned status N`, without `<message>`, if it persists |
 | `429`, `503` and other `5xx` | Yes | `provider returned status N: <message>` if it persists |
 | `409` (another request is delivering the key) | No | `provider returned status 409: <message>` |
 | `401`, `403`, `404` (unknown or inactive channel), `422` | No | `provider returned status N: <message>` |
-| Context ends | No | An error matching `context.Canceled` or `context.DeadlineExceeded` |
+| Context ends, unless a status below 300 has arrived | No | Normally an error matching `context.Canceled` or `context.DeadlineExceeded` |
 
 These errors start with `failed to send trigv notification:`. `<message>` is a short excerpt of
 Trigv's `message` field (the `errors` object of a 422 is not shown). It is left out, leaving the
@@ -149,9 +150,9 @@ changes the attempts and backoff, for every sender sharing the `Wrapper`.
 
 ### Errors after delivery
 
-`Send` can return an error for a push that was delivered: a failure while reading the response body
-is not retried, and a retry after an ambiguous failure can get `409` while the earlier attempt is
-still being delivered. See also
+`Send` can return an error for a push that was delivered. For example, the request can time out, or
+the context can end, before Trigv's response arrives, and a retry after an ambiguous failure can get
+`409` while the earlier attempt is still being delivered. See also
 [Cancellation and deadlines](../INTEGRATION.md#cancellation-and-deadlines).
 
 **Calling `Send` again can push twice.** Each call uses a new idempotency key, which is not exposed

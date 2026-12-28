@@ -310,14 +310,18 @@ if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) 
 - **A context error does not mean the notification was not delivered.** A request may have reached
   the destination before `ctx` ended, so re-sending can duplicate it, notably with
   [Apprise](providers/apprise.md), which may still be fanning it out.
-- **A match does not always mean your `ctx` ended.** A client timeout while the response body is
-  being read matches `context.DeadlineExceeded` too. Check `ctx.Err()` if you need to know.
-- An interrupted backoff or built-in validator lookup, or a failure to get a response or to read its body after `ctx` has ended,
-  reads `outbound request cancelled: ...` (behind the provider's own prefix). It replaces the
-  `429`/`5xx` status or transport reason that was about to be retried.
+- **A nil error does not mean your `ctx` is still live.** Once a status below `300` has arrived,
+  `Send` returns nil even if `ctx` ends while the body is being read. Check `ctx.Err()` if you need
+  to know.
+- A context error from `transport.Wrapper.Send` always means that `ctx` ended; a client timeout does
+  not match. A `Mailer` or an `Encryptor` can return such an error for its own reasons.
+- After `ctx` has ended, an interrupted backoff or built-in validator lookup, a failure to get a
+  response, or a failure to read the body of a response with a status of `300` or more reads
+  `outbound request cancelled: ...` (behind the provider's own prefix). It replaces the status or
+  transport reason.
 - Not every failure after `ctx` ends reads that way. A refused redirect keeps its own error (except
-  as below), and a response that has been read and is not retried keeps its own result: success, or
-  its status error.
+  as below), and so does a status of `300` or more whose body was read to its end or up to the size
+  limit, unless a retry was about to wait.
 - With the built-in validator and an already-ended `ctx`, a host name is not looked up, so one that
   would have been rejected (unresolvable or disallowed), as destination or redirect target, reports
   cancellation instead. It is still not sent to.
@@ -356,6 +360,37 @@ below `300`.
 - A client from your `ClientFactory` with a nil `CheckRedirect` stops after 10 redirects; your own
   `CheckRedirect` sets its own limit. The `Wrapper` guards a copy of the client, so the one your
   factory returns is not modified.
+
+### Response bodies
+
+`transport.Wrapper.Send` reads at most 1 MiB (`transport.MaxResponseBodyBytes`) of a response body.
+If the body is longer or cannot be read to its end, the status still decides the outcome:
+
+- **Below `300`:** a success, even if `ctx` ended during the read. `Result.ResponseBodyIncomplete` is
+  true and `Result.ResponseBody` is nil, never a partial body. If you call `wrapper.Send` yourself and
+  interpret the body, check that field first: the request was accepted, but what the body said is
+  unknown.
+- **`300` or more:** `provider returned status N`, without the provider's message, after the usual
+  retries (`Request.RetryOnlyIfUnsent` still applies). If `ctx` has ended and the body could not be
+  read, it is the [cancellation error](#cancellation-and-deadlines) instead.
+
+The built-in providers ignore the body of a success, except
+[Notifiarr](providers/notifiarr.md#response-check), which can miss a rejection in an incomplete body.
+
+**Upgrading:** earlier releases returned an error for any response body that was too large or could
+not be read.
+
+- Such a response with a status below `300` is now a nil error, from every provider that uses the
+  `Wrapper`, also when `ctx` ended during the read. Code that treats nil as "`ctx` is still live" must
+  check `ctx.Err()`.
+- Such a `429` or `5xx` is now retried under the usual rules. A server that sends the headers and
+  then stalls can hold `Send` for one client timeout per attempt, plus backoff. `ctx` still bounds
+  it.
+- `Send` no longer returns `response payload exceeds maximum size`, `read response body: ...` or
+  `close response body: ...`. The first still comes from `Wrapper.HTTPClient` bodies.
+- A client timeout while the body is read no longer matches `context.DeadlineExceeded`.
+- `transport.Result` has a new field, `ResponseBodyIncomplete`. An unkeyed `transport.Result{...}`
+  literal no longer compiles: use field names.
 
 **Testing your integration:** see the README's ["Testing your own
 integration"](../README.md#testing-your-own-integration) section for how to inject a fake HTTP
