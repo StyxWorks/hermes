@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -325,21 +326,364 @@ func TestWrapperDoesNotRetryOn400(t *testing.T) {
 	}
 }
 
-func TestWrapperResponseBodyCap(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, strings.Repeat("x", MaxResponseBodyBytes+8))
+// replyBody starts every reply in the tests below. It is a complete JSON object,
+// so a hint or a Result built from part of a longer body would show it.
+const replyBody = `{"message":"zq9-hint"}`
+
+// smallReply answers with replyBody alone.
+func smallReply(status int) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, replyBody)
+	}
+}
+
+// oversizedReply answers with a body over the size limit that is still valid JSON.
+func oversizedReply(status int) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, replyBody+strings.Repeat(" ", MaxResponseBodyBytes))
+	}
+}
+
+// cutOffReply drops the connection before the declared end of the body.
+func cutOffReply(status int) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "1000")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, replyBody)
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}
+}
+
+// stalledReply sends the headers and part of the body, then waits for the
+// client to go away.
+func stalledReply(status int) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		// The server notices a closed connection only once the body is read.
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, replyBody)
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	}
+}
+
+// incompleteReplies are the replies whose body cannot be returned.
+var incompleteReplies = map[string]func(status int) http.HandlerFunc{
+	"oversized": oversizedReply,
+	"cut off":   cutOffReply,
+}
+
+// newReplyServer answers with replies in order, repeating the last one. After 10
+// requests it answers 400, which ends any retry loop.
+func newReplyServer(t *testing.T, replies ...http.HandlerFunc) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	requests := &atomic.Int32{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := int(requests.Add(1))
+		if n > 10 {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		replies[min(n, len(replies))-1](w, r)
 	}))
-	defer server.Close()
+	t.Cleanup(srv.Close)
+	return srv, requests
+}
 
-	wrapper := newTestWrapper()
+// assertIncomplete fails unless Send succeeded and marked the body incomplete.
+func assertIncomplete(t *testing.T, res *Result, err error, status int) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.StatusCode != status || res.Attempts != 1 {
+		t.Errorf("status = %d after %d attempts, want %d after 1", res.StatusCode, res.Attempts, status)
+	}
+	if res.ResponseBody != nil || !res.ResponseBodyIncomplete {
+		t.Errorf("body of %d bytes, incomplete = %t, want a nil body marked incomplete", len(res.ResponseBody), res.ResponseBodyIncomplete)
+	}
+}
 
-	_, err := wrapper.Send(context.Background(), Request{
-		URL:  server.URL,
-		Body: []byte(`{"message":"hello"}`),
-	})
-	if err == nil || !strings.Contains(err.Error(), "response payload exceeds") {
-		t.Fatalf("expected capped response body error, got: %v", err)
+// assertComplete fails unless Send succeeded with the whole of replyBody.
+func assertComplete(t *testing.T, res *Result, err error, attempts int) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.StatusCode != http.StatusOK || res.Attempts != attempts {
+		t.Errorf("status = %d after %d attempts, want 200 after %d", res.StatusCode, res.Attempts, attempts)
+	}
+	if string(res.ResponseBody) != replyBody || res.ResponseBodyIncomplete {
+		t.Errorf("body of %d bytes, incomplete = %t, want %q marked complete", len(res.ResponseBody), res.ResponseBodyIncomplete, replyBody)
+	}
+}
+
+func TestWrapperSendStatusDecidesOutcome(t *testing.T) {
+	replies := map[string]func(status int) http.HandlerFunc{"small": smallReply}
+	for kind, reply := range incompleteReplies {
+		replies[kind] = reply
+	}
+	tests := []struct {
+		status       int
+		onlyIfUnsent bool
+		wantRequests int32
+	}{
+		{http.StatusOK, false, 1},
+		{http.StatusOK, true, 1},
+		{http.StatusBadRequest, false, 1},
+		{http.StatusBadRequest, true, 1},
+		{http.StatusTooManyRequests, false, 3},
+		{http.StatusTooManyRequests, true, 3},
+		{http.StatusServiceUnavailable, false, 3},
+		{http.StatusServiceUnavailable, true, 1},
+	}
+	for kind, reply := range replies {
+		for _, tc := range tests {
+			t.Run(fmt.Sprintf("%s/%d/onlyIfUnsent=%t", kind, tc.status, tc.onlyIfUnsent), func(t *testing.T) {
+				srv, requests := newReplyServer(t, reply(tc.status))
+
+				_, res, err := sendCounted(context.Background(), srv.Client().Transport, srv.URL, tc.onlyIfUnsent)
+
+				if got := requests.Load(); got != tc.wantRequests {
+					t.Errorf("requests = %d, want %d", got, tc.wantRequests)
+				}
+				if tc.status == http.StatusOK {
+					if kind == "small" {
+						assertComplete(t, res, err, 1)
+					} else {
+						assertIncomplete(t, res, err, tc.status)
+					}
+					return
+				}
+				want := fmt.Sprintf("provider returned status %d", tc.status)
+				if kind == "small" {
+					want += ": zq9-hint"
+				}
+				if err == nil || err.Error() != want {
+					t.Errorf("err = %v, want %q", err, want)
+				}
+			})
+		}
+	}
+}
+
+func TestWrapperSendRecoversAfterIncompleteBody(t *testing.T) {
+	for kind, reply := range incompleteReplies {
+		for _, tc := range []struct {
+			status       int
+			onlyIfUnsent bool
+		}{
+			{http.StatusServiceUnavailable, false},
+			{http.StatusTooManyRequests, false},
+			{http.StatusTooManyRequests, true},
+		} {
+			t.Run(fmt.Sprintf("%s/%d/onlyIfUnsent=%t", kind, tc.status, tc.onlyIfUnsent), func(t *testing.T) {
+				srv, requests := newReplyServer(t, reply(tc.status), smallReply(http.StatusOK))
+
+				_, res, err := sendCounted(context.Background(), srv.Client().Transport, srv.URL, tc.onlyIfUnsent)
+
+				assertComplete(t, res, err, 2)
+				if got := requests.Load(); got != 2 {
+					t.Errorf("requests = %d, want 2", got)
+				}
+			})
+		}
+	}
+}
+
+func TestRetryOnlyIfUnsentIncompleteBodyAfterRedirect(t *testing.T) {
+	redirect := func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/next", http.StatusTemporaryRedirect)
+	}
+	for kind, reply := range incompleteReplies {
+		t.Run(kind, func(t *testing.T) {
+			srv, requests := newReplyServer(t, redirect, reply(http.StatusTooManyRequests))
+
+			attempts, _, err := sendCounted(context.Background(), srv.Client().Transport, srv.URL, true)
+
+			if err == nil || err.Error() != "provider returned status 429" {
+				t.Errorf("err = %v, want status 429", err)
+			}
+			if got := requests.Load(); got != 2 || attempts != 1 {
+				t.Errorf("requests = %d in %d attempts, want 2 in 1", got, attempts)
+			}
+		})
+	}
+}
+
+func TestWrapperSendStatusOutlivesClientTimeout(t *testing.T) {
+	tests := map[string]struct {
+		status       int
+		wantRequests int32
+	}{
+		"success":       {http.StatusOK, 1},
+		"not retryable": {http.StatusBadRequest, 1},
+		"retryable":     {http.StatusServiceUnavailable, 3},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv, requests := newReplyServer(t, stalledReply(tc.status))
+			// The timeout also covers the wait for the headers, so it is long
+			// compared with a loopback round trip.
+			factory := WithClientFactory(func(bool, int) *http.Client {
+				return &http.Client{Transport: srv.Client().Transport, Timeout: 500 * time.Millisecond}
+			})
+
+			_, res, err := sendCounted(context.Background(), nil, srv.URL, false, factory)
+
+			if got := requests.Load(); got != tc.wantRequests {
+				t.Errorf("requests = %d, want %d", got, tc.wantRequests)
+			}
+			if tc.status == http.StatusOK {
+				assertIncomplete(t, res, err, tc.status)
+				return
+			}
+			if want := fmt.Sprintf("provider returned status %d", tc.status); err == nil || err.Error() != want {
+				t.Fatalf("err = %v, want %q", err, want)
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("err = %v matches context.DeadlineExceeded", err)
+			}
+		})
+	}
+}
+
+func TestWrapperSendSuccessOutlivesContextDuringStalledBody(t *testing.T) {
+	contexts := map[string]func() (ctx context.Context, end, release func()){
+		"cancel": func() (context.Context, func(), func()) {
+			ctx, cancel := context.WithCancel(context.Background())
+			return ctx, cancel, cancel
+		},
+		"deadline": func() (context.Context, func(), func()) {
+			// Long compared with a loopback round trip: the headers must
+			// arrive first.
+			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			return ctx, func() { <-ctx.Done() }, cancel
+		},
+	}
+	for name, newContext := range contexts {
+		for _, onlyIfUnsent := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/onlyIfUnsent=%t", name, onlyIfUnsent), func(t *testing.T) {
+				t.Parallel()
+				srv, requests := newReplyServer(t, stalledReply(http.StatusOK))
+				ctx, end, release := newContext()
+				defer release()
+				// End ctx on the client's first read of the body: only then is
+				// it certain that the client has the status.
+				rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					resp, err := srv.Client().Transport.RoundTrip(req)
+					if err != nil {
+						return nil, err
+					}
+					body := resp.Body
+					resp.Body = struct {
+						io.Reader
+						io.Closer
+					}{readFunc(func(p []byte) (int, error) {
+						end()
+						return body.Read(p)
+					}), body}
+					return resp, nil
+				})
+
+				_, res, err := sendCounted(ctx, rt, srv.URL, onlyIfUnsent)
+
+				assertIncomplete(t, res, err, http.StatusOK)
+				if ctx.Err() == nil {
+					t.Error("ctx did not end")
+				}
+				if got := requests.Load(); got != 1 {
+					t.Errorf("requests = %d, want 1", got)
+				}
+			})
+		}
+	}
+}
+
+func TestWrapperSendIgnoresCloseError(t *testing.T) {
+	tests := map[string]struct {
+		statuses     []int // consumed in order; the last one repeats
+		wantRequests int
+		wantErr      string
+	}{
+		"success":         {[]int{200}, 1, ""},
+		"hint kept":       {[]int{400}, 1, "provider returned status 400: zq9-hint"},
+		"retried":         {[]int{503, 200}, 2, ""},
+		"retries used up": {[]int{503}, 3, "provider returned status 503: zq9-hint"},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			requests := 0
+			rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				requests++
+				resp := statusResponse(req, tc.statuses[min(requests, len(tc.statuses))-1], "")
+				resp.Body = closeErrorBody{strings.NewReader(replyBody), errors.New("close failed")}
+				return resp, nil
+			})
+
+			_, res, err := sendCounted(context.Background(), rt, "http://example.com/", false)
+
+			if requests != tc.wantRequests {
+				t.Errorf("requests = %d, want %d", requests, tc.wantRequests)
+			}
+			if tc.wantErr == "" {
+				assertComplete(t, res, err, tc.wantRequests)
+				return
+			}
+			if err == nil || err.Error() != tc.wantErr {
+				t.Errorf("err = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// An oversized body is not a failed read, so the status decides even if ctx
+// ended in the meantime.
+func TestWrapperSendOversizedBodyAfterContextEnds(t *testing.T) {
+	tests := map[string]struct {
+		status, maxAttempts int
+		wantErr             string
+	}{
+		"success":                  {http.StatusOK, 3, ""},
+		"not retryable":            {http.StatusBadRequest, 3, "provider returned status 400"},
+		"retryable, last attempt":  {http.StatusServiceUnavailable, 1, "provider returned status 503"},
+		"retryable, attempts left": {http.StatusServiceUnavailable, 3, "outbound request cancelled: context canceled"},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			body := strings.NewReader(replyBody + strings.Repeat(" ", MaxResponseBodyBytes))
+			requests := 0
+			stub := bodyStub(tc.status, func(p []byte) (int, error) {
+				cancel()
+				return body.Read(p)
+			})
+			w := newBackoffWrapper(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				requests++
+				return stub(req)
+			}), tc.maxAttempts)
+
+			res, err := sendGuarded(ctx, t, w, false)
+
+			if requests != 1 {
+				t.Errorf("requests = %d, want 1", requests)
+			}
+			if tc.wantErr == "" {
+				assertIncomplete(t, res, err, tc.status)
+				return
+			}
+			if err == nil || err.Error() != tc.wantErr {
+				t.Errorf("err = %v, want %q", err, tc.wantErr)
+			}
+		})
 	}
 }
 
@@ -648,17 +992,19 @@ func TestShouldRetryNetError(t *testing.T) {
 }
 
 func TestReadCappedResponseBodyReadError(t *testing.T) {
-	_, err := readCappedResponseBody(errReader{})
-	if err == nil || !strings.Contains(err.Error(), "read response body") {
-		t.Fatalf("expected read body error, got: %v", err)
+	want := errors.New("simulated read error")
+	body := io.MultiReader(strings.NewReader("partial"), iotest.ErrReader(want))
+	content, err := readCappedResponseBody(body)
+	if err != want || content != nil {
+		t.Fatalf("got %q, %v, want a nil body and the reader's own error", content, err)
 	}
 }
 
 func TestReadCappedResponseBodyOversize(t *testing.T) {
 	oversized := strings.NewReader(strings.Repeat("x", MaxResponseBodyBytes+10))
-	_, err := readCappedResponseBody(oversized)
-	if err == nil || !strings.Contains(err.Error(), "response payload exceeds") {
-		t.Fatalf("expected oversize error, got: %v", err)
+	content, err := readCappedResponseBody(oversized)
+	if !errors.Is(err, errResponseTooLarge) || content != nil {
+		t.Fatalf("got %d bytes, %v, want a nil body and errResponseTooLarge", len(content), err)
 	}
 }
 
@@ -2002,7 +2348,7 @@ func bodyStub(status int, read readFunc) roundTripFunc {
 	}
 }
 
-func TestWrapperSendReportsCancellationDuringBodyRead(t *testing.T) {
+func TestWrapperSendSuccessStatusOutlivesContext(t *testing.T) {
 	cause := errors.New("secret-cause")
 	tests := map[string]struct {
 		newContext func() (context.Context, func())
@@ -2032,11 +2378,11 @@ func TestWrapperSendReportsCancellationDuringBodyRead(t *testing.T) {
 				return 0, context.Cause(ctx)
 			}), 3)
 
-			_, err := sendGuarded(ctx, t, w, false)
+			res, err := sendGuarded(ctx, t, w, false)
 
-			assertCancelled(t, err, tc.want)
-			if strings.Contains(err.Error(), cause.Error()) || errors.Is(err, cause) {
-				t.Errorf("err = %q leaks the context cause", err)
+			assertIncomplete(t, res, err, http.StatusOK)
+			if !errors.Is(ctx.Err(), tc.want) {
+				t.Errorf("ctx.Err() = %v, want %v", ctx.Err(), tc.want)
 			}
 		})
 	}
@@ -2104,16 +2450,36 @@ func TestWrapperSendReportsCancellationDuringFailedStatusBodyRead(t *testing.T) 
 	}
 }
 
-func TestWrapperSendKeepsBodyReadErrorWithLiveContext(t *testing.T) {
+func TestWrapperSendStatusDecidesAfterBodyReadError(t *testing.T) {
 	// A client timeout ends the body read while the caller's context is live.
 	w := newBackoffWrapper(bodyStub(http.StatusOK, func([]byte) (int, error) {
 		return 0, context.DeadlineExceeded
 	}), 3)
 
-	_, err := sendGuarded(context.Background(), t, w, false)
+	res, err := sendGuarded(context.Background(), t, w, false)
 
-	if !errors.Is(err, context.DeadlineExceeded) || err.Error() != "read response body: request timed out" {
-		t.Fatalf("err = %v, want the body read error", err)
+	assertIncomplete(t, res, err, http.StatusOK)
+}
+
+// 300 is the first status whose unread body is reported as a cancellation.
+func TestWrapperSendCancellationDuringBodyReadBoundary(t *testing.T) {
+	for _, status := range []int{299, 300} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			w := newBackoffWrapper(bodyStub(status, func([]byte) (int, error) {
+				cancel()
+				return 0, ctx.Err()
+			}), 1)
+
+			res, err := sendGuarded(ctx, t, w, false)
+
+			if status < http.StatusMultipleChoices {
+				assertIncomplete(t, res, err, status)
+				return
+			}
+			assertCancelled(t, err, context.Canceled)
+		})
 	}
 }
 
