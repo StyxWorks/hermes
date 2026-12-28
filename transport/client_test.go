@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -1084,5 +1085,65 @@ func TestHTTPClientUsesJarForItsOrigin(t *testing.T) {
 	}
 	if got := hits[2].header.Get("Cookie"); got != "" {
 		t.Errorf("Cookie with a Host override = %q", got)
+	}
+}
+
+func TestHTTPClientDoesNotWaitAfterSwitchingProtocols(t *testing.T) {
+	tests := map[string]struct{ ctxTimeout, clientTimeout time.Duration }{
+		"no time limit":  {},
+		"ctx deadline":   {ctxTimeout: 200 * time.Millisecond},
+		"client timeout": {clientTimeout: 200 * time.Millisecond},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			// The bubble's clock moves only while every goroutine waits, so any
+			// wait shows in the elapsed time.
+			synctest.Test(t, func(t *testing.T) {
+				srv, requests := newSwitchingServer(t)
+				factoryClient := srv.Client()
+				factoryClient.Timeout = tt.clientTimeout
+				w := newTestWrapper(WithClientFactory(func(bool, int) *http.Client { return factoryClient }))
+				client := mustClient(t, w, "http://example.com", HTTPClientLimits{})
+				req := mustRequest(t, http.MethodGet, "http://example.com/", nil)
+				if tt.ctxTimeout > 0 {
+					ctx, cancel := context.WithTimeout(req.Context(), tt.ctxTimeout)
+					defer cancel()
+					req = req.WithContext(ctx)
+				}
+				start := time.Now()
+
+				status, body, err := do(client, req)
+
+				if elapsed := time.Since(start); elapsed != 0 {
+					t.Errorf("waited %v", elapsed)
+				}
+				if status != http.StatusSwitchingProtocols || body != "" || err != nil {
+					t.Errorf("got %d, %q, %v, want 101 with an empty body", status, body, err)
+				}
+				if got := requests.Load(); got != 1 {
+					t.Errorf("requests = %d, want 1", got)
+				}
+			})
+		})
+	}
+}
+
+func TestHTTPClientClosesSwitchingProtocolsBodyUnread(t *testing.T) {
+	original := &closeRecorder{Reader: strings.NewReader(replyBody)}
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		resp := statusResponse(req, http.StatusSwitchingProtocols, "")
+		resp.Body = original
+		return resp, nil
+	})
+	w := newTestWrapper(WithClientFactory(func(bool, int) *http.Client { return &http.Client{Transport: rt} }))
+	client := mustClient(t, w, "http://example.com", HTTPClientLimits{})
+
+	status, body, err := do(client, mustRequest(t, http.MethodGet, "http://example.com/", nil))
+
+	if status != http.StatusSwitchingProtocols || body != "" || err != nil {
+		t.Errorf("got %d, %q, %v, want 101 with an empty body", status, body, err)
+	}
+	if original.reads != 0 || original.closes != 1 {
+		t.Errorf("reads = %d, closes = %d, want 0 and 1", original.reads, original.closes)
 	}
 }

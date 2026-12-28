@@ -706,8 +706,28 @@ func TestWrapperSendClosesEveryBody(t *testing.T) {
 	}
 }
 
+// newSwitchingServer answers every request with a 101 and holds the connection
+// until the client closes it, but at most 5 seconds.
+func newSwitchingServer(t *testing.T) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	requests := &atomic.Int32{}
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		defer conn.Close()
+		timer := time.AfterFunc(5*time.Second, func() { _ = conn.Close() })
+		defer timer.Stop()
+		_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+		_, _ = io.Copy(io.Discard, conn)
+	}))
+	return srv, requests
+}
+
 func TestWrapperSendDoesNotWaitAfterSwitchingProtocols(t *testing.T) {
-	const hold = 5 * time.Second
 	tests := map[string]struct{ ctxTimeout, clientTimeout time.Duration }{
 		"no time limit":  {},
 		"ctx deadline":   {ctxTimeout: 200 * time.Millisecond},
@@ -719,22 +739,7 @@ func TestWrapperSendDoesNotWaitAfterSwitchingProtocols(t *testing.T) {
 				// The bubble's clock moves only while every goroutine waits, so
 				// any wait in Send shows in the elapsed time.
 				synctest.Test(t, func(t *testing.T) {
-					var requests atomic.Int32
-					srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-						requests.Add(1)
-						conn, _, err := w.(http.Hijacker).Hijack()
-						if err != nil {
-							t.Errorf("hijack: %v", err)
-							return
-						}
-						defer conn.Close()
-						// Hold the connection until the client closes it, but not
-						// longer than this.
-						timer := time.AfterFunc(hold, func() { _ = conn.Close() })
-						defer timer.Stop()
-						_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
-						_, _ = io.Copy(io.Discard, conn)
-					}))
+					srv, requests := newSwitchingServer(t)
 					client := srv.Client()
 					client.Timeout = tc.clientTimeout
 					ctx := context.Background()
