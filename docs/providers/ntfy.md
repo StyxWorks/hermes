@@ -96,7 +96,10 @@ they take precedence.
   client built by your `ClientFactory`, and may appear in server or proxy access logs. A proxy may
   also reject a very long URL.
 - These thresholds are fixed. On a server with a `message-size-limit` below 4096, a message between
-  that limit and 4096 bytes is still sent as JSON, and fails.
+  that limit and 4096 bytes is still sent as JSON. Before ntfy v2.40.0 it fails. From v2.40.0
+  ([fix](https://github.com/binwiederhier/ntfy/pull/2348)) ntfy delivers it as an attachment, if
+  attachments are enabled and the JSON body is at most twice the server's limit; otherwise it still
+  fails.
 
 ## Build-time errors
 

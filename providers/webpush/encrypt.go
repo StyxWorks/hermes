@@ -12,17 +12,14 @@ import (
 	"fmt"
 )
 
-// MaxPlaintextSize is the largest plaintext payload encryptAES128GCM will
-// accept, in bytes. RFC 8188 §2 single-record framing adds a fixed 86-byte
-// record header (salt(16) + rs(4) + idlen(1) + keyid(65)) plus a 1-byte
-// delimiter and a 16-byte AES-GCM tag around the plaintext (103 bytes of
-// fixed overhead total), and real push services independently cap the
-// resulting request body at roughly 4096 bytes (FCM and Mozilla autopush
-// both document limits in this neighborhood). MaxPlaintextSize is set well
-// inside that ceiling (86 + 3800 + 17 = 3903 bytes total, vs. a ~4096-byte
-// external cap) rather than exactly at the boundary, so a plaintext this
-// module accepts is not immediately at risk of a push-service-side
-// rejection this module can't see coming.
+// MaxPlaintextSize is the largest plaintext payload, in bytes, that is
+// accepted. The request body is 103 bytes longer: the RFC 8188 §2 record header
+// (86 bytes), a delimiter (1) and the AES-GCM tag (16).
+//
+// A push service can have a lower limit and reject an accepted payload. According
+// to ntfy's fix (https://github.com/binwiederhier/ntfy/pull/2308), Mozilla's push
+// service answers 413 to a body over 2744 bytes for Firefox for Android, which is
+// a payload over 2641 bytes.
 const MaxPlaintextSize = 3800
 
 // recordSize is the RFC 8188 §2 "rs" field value this module always emits.

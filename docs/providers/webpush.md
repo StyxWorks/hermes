@@ -103,6 +103,14 @@ The messages for `endpoint`, `p256dh` and `auth` read like the send-time ones
   credential like any other; don't log it yourself either.
 - `Send` encrypts the rendered payload with the `aes128gcm` content encoding (RFC 8291). It must be
   valid JSON, but no particular fields are required: the shape is up to your service worker.
+- **Payload size:** the rendered payload can be at most `webpush.MaxPlaintextSize` (3800) bytes;
+  over that, `Send` fails without a request. It is not padded, and encryption adds 103 bytes.
+  **If subscribers may use Firefox for Android, keep it to 2641 bytes or less.** According to
+  [ntfy's fix](https://github.com/binwiederhier/ntfy/pull/2308), Mozilla's push service limits the
+  request body to 2744 bytes there and answers `413` above that. Hermes has not tested this on a
+  device.
+- **A `413` does not mean that the subscription is gone**, so do not delete it for that status. An
+  expired or removed subscription is normally reported as `404` or `410`.
 - `notify.New` and `Send` verify that `VAPIDPublicKey`/`VAPIDPrivateKey` are a matching pair before dispatching
   anything, catching a copy-pasted mismatched keypair locally instead of deferring it to an opaque
   remote 401/403 from the push service.

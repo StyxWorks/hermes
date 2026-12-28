@@ -3,14 +3,20 @@ package e2ee
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/crypto"
 	"maunium.net/go/mautrix/id"
+
+	"github.com/styxworks/hermes/transport"
 )
 
 const serverText = "text supplied by the server"
@@ -225,6 +231,65 @@ func TestFailureDropsTheRoomSession(t *testing.T) {
 		t.Error("the session was kept")
 	}
 	e.reads(t, alicePhone, second)
+}
+
+// A 101 hands over the raw connection, which neither ctx nor a client timeout
+// interrupts. It must not hold Encrypt, nor the lock that every call takes.
+func TestSwitchingProtocolsDoesNotHoldTheLock(t *testing.T) {
+	// The devices are set up over the loopback network, outside the bubble.
+	e := newEnv(t)
+	alicePhone := e.member(t, alice, "ALICE")
+
+	var next message
+	// The bubble's clock moves only while every goroutine waits, so any wait
+	// shows in the elapsed time. That needs a network in memory, in front of the
+	// same homeserver.
+	synctest.Test(t, func(t *testing.T) {
+		srv := httptest.NewTestServer(t, e.hs.server.Config.Handler)
+		client := srv.Client()
+		e.start(t, func(c *Config) {
+			c.Wrapper = transport.NewWrapper(
+				transport.WithAllowHTTP(true),
+				transport.WithURLValidator(func(raw string, _ bool) (string, error) { return raw, nil }),
+				transport.WithClientFactory(func(bool, int) *http.Client { return client }),
+			)
+		})
+		before := e.hs.count("")
+		e.hs.override = func(w http.ResponseWriter, _ *http.Request) bool {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Errorf("hijack: %v", err)
+				return true
+			}
+			defer conn.Close()
+			// Hold the connection until the client closes it, but not longer
+			// than this.
+			timer := time.AfterFunc(5*time.Second, func() { _ = conn.Close() })
+			defer timer.Stop()
+			_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+			_, _ = io.Copy(io.Discard, conn)
+			return true
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		start := time.Now()
+
+		_, err := e.enc.Encrypt(ctx, e.request("x"))
+
+		if elapsed := time.Since(start); elapsed != 0 {
+			t.Errorf("Encrypt waited %v", elapsed)
+		}
+		if err == nil || err.Error() != "e2ee: whoami failed: status 101" {
+			t.Errorf("error = %v, want status 101", err)
+		}
+		if n := e.hs.count("") - before; n != 1 {
+			t.Errorf("requests = %d, want 1", n)
+		}
+
+		e.fail("", 0, nil)
+		next = e.send(t)
+	})
+	e.reads(t, alicePhone, next)
 }
 
 func TestContext(t *testing.T) {
