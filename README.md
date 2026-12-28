@@ -194,7 +194,8 @@ through:
   [Redirects](./docs/INTEGRATION.md#redirects).
 - Caps request bodies at 256 KiB and response bodies at 1 MiB. The response status decides the
   outcome: a success status whose body is larger or cannot be read is a success with
-  `Result.ResponseBodyIncomplete` set. See [Response bodies](./docs/INTEGRATION.md#response-bodies).
+  `Result.ResponseBodyIncomplete` set. A `101` is an error. See
+  [Response bodies](./docs/INTEGRATION.md#response-bodies).
 - Allowlists outbound headers (`Content-Type`, `User-Agent`, `Accept`, `X-Request-ID`,
   `X-Gotify-Key`, `Authorization`, `Content-Encoding`, `TTL`, `Urgency`, `Topic`), matching names
   ignoring case — anything else you pass in `Request.Headers` is silently dropped.

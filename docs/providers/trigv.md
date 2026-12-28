@@ -124,13 +124,13 @@ err := sender.Send(ctx, notify.Message{
 ## Retries and errors
 
 Under the default retry policy `Send` makes at most 3 requests, all with the same idempotency key.
-A status below 300 is success (Trigv documents `202` for a new event and `200` for one already
-stored); the response body is discarded.
+A status below 300, except 101, is success (Trigv documents `202` for a new event and `200`
+for one already stored); the response body is discarded.
 
 | Case | Retried | `Send` returns |
 |---|---|---|
 | Network error or client timeout before the response headers | Yes | `nil` if a retry succeeds, otherwise `outbound request failed: <reason>` |
-| Response body over 1 MiB or not readable, status below 300 | No | `nil`, even if the context ended during the read |
+| Response body over 1 MiB or not readable, status below 300 except 101 | No | `nil`, even if the context ended during the read |
 | The same, any other status, context live | `429` and `5xx` only | `provider returned status N`, without `<message>`, if it persists |
 | `429`, `503` and other `5xx` | Yes | `provider returned status N: <message>` if it persists |
 | `409` (another request is delivering the key) | No | `provider returned status 409: <message>` |
