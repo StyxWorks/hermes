@@ -310,9 +310,9 @@ if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) 
 - **A context error does not mean the notification was not delivered.** A request may have reached
   the destination before `ctx` ended, so re-sending can duplicate it, notably with
   [Apprise](providers/apprise.md), which may still be fanning it out.
-- **A nil error does not mean your `ctx` is still live.** Once a status below `300` has arrived,
-  `Send` returns nil even if `ctx` ends while the body is being read. Check `ctx.Err()` if you need
-  to know.
+- **A nil error does not mean your `ctx` is still live.** Once a status below `300`, except `101`,
+  has arrived, `Send` returns nil even if `ctx` ends while the body is being read. Check `ctx.Err()`
+  if you need to know.
 - A context error from `transport.Wrapper.Send` always means that `ctx` ended; a client timeout does
   not match. A `Mailer` or an `Encryptor` can return such an error for its own reasons.
 - After `ctx` has ended, an interrupted backoff or built-in validator lookup, a failure to get a
@@ -320,8 +320,8 @@ if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) 
   `outbound request cancelled: ...` (behind the provider's own prefix). It replaces the status or
   transport reason.
 - Not every failure after `ctx` ends reads that way. A refused redirect keeps its own error (except
-  as below), and so does a status of `300` or more whose body was read to its end or up to the size
-  limit, unless a retry was about to wait.
+  as below), and so does a `101`, or a status of `300` or more whose body was read to its end or up to
+  the size limit, unless a retry was about to wait.
 - With the built-in validator and an already-ended `ctx`, a host name is not looked up, so one that
   would have been rejected (unresolvable or disallowed), as destination or redirect target, reports
   cancellation instead. It is still not sent to.
@@ -343,7 +343,7 @@ change it to match the URL as configured. If a server now rejects a literal `[` 
 
 `transport.Wrapper`, and so every provider except email, follows only `307` and `308` redirects,
 which keep the method (`POST` or `PUT`) and body. A nil error means the final response status was
-below `300`.
+below `300` and not `101`.
 
 - A redirect is followed only within the origin of the original URL: the same host name, with the
   same scheme and port, or an upgrade from `http` to `https` on the default ports. Another host name
@@ -366,10 +366,11 @@ below `300`.
 `transport.Wrapper.Send` reads at most 1 MiB (`transport.MaxResponseBodyBytes`) of a response body.
 If the body is longer or cannot be read to its end, the status still decides the outcome:
 
-- **Below `300`:** a success, even if `ctx` ended during the read. `Result.ResponseBodyIncomplete` is
-  true and `Result.ResponseBody` is nil, never a partial body. If you call `wrapper.Send` yourself and
-  interpret the body, check that field first: the request was accepted, but what the body said is
-  unknown.
+- **Below `300`, except `101`:** a success, even if `ctx` ended during the read.
+  `Result.ResponseBodyIncomplete` is true and `Result.ResponseBody` is nil, never a partial body. If
+  you call `wrapper.Send` yourself and interpret the body, check that field first: the request was
+  accepted, but what the body said is unknown.
+- **`101`:** `provider returned status 101`, without a retry. The body is not read.
 - **`300` or more:** `provider returned status N`, without the provider's message, after the usual
   retries (`Request.RetryOnlyIfUnsent` still applies). If `ctx` has ended and the body could not be
   read, it is the [cancellation error](#cancellation-and-deadlines) instead.
@@ -380,14 +381,15 @@ The built-in providers ignore the body of a success, except
 **Upgrading:** earlier releases returned an error for any response body that was too large or could
 not be read.
 
-- Such a response with a status below `300` is now a nil error, from every provider that uses the
-  `Wrapper`, also when `ctx` ended during the read. Code that treats nil as "`ctx` is still live" must
-  check `ctx.Err()`.
+- Such a response with a status below `300`, except `101`, is now a nil error, from every provider that
+  uses the `Wrapper`, also when `ctx` ended during the read. Code that treats nil as "`ctx` is still
+  live" must check `ctx.Err()`.
 - Such a `429` or `5xx` is now retried under the usual rules. A server that sends the headers and
   then stalls can hold `Send` for one client timeout per attempt, plus backoff. `ctx` still bounds
   it.
 - `Send` no longer returns `response payload exceeds maximum size`, `read response body: ...` or
   `close response body: ...`. The first still comes from `Wrapper.HTTPClient` bodies.
+- A `101` is now an error; earlier releases could return nil for it.
 - A client timeout while the body is read no longer matches `context.DeadlineExceeded`.
 - `transport.Result` has a new field, `ResponseBodyIncomplete`. An unkeyed `transport.Result{...}`
   literal no longer compiles: use field names.

@@ -706,6 +706,92 @@ func TestWrapperSendClosesEveryBody(t *testing.T) {
 	}
 }
 
+// newSwitchingServer answers every request with a 101 and holds the connection
+// until the client closes it, but at most 5 seconds.
+func newSwitchingServer(t *testing.T) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	requests := &atomic.Int32{}
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		defer conn.Close()
+		timer := time.AfterFunc(5*time.Second, func() { _ = conn.Close() })
+		defer timer.Stop()
+		_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+		_, _ = io.Copy(io.Discard, conn)
+	}))
+	return srv, requests
+}
+
+func TestWrapperSendDoesNotWaitAfterSwitchingProtocols(t *testing.T) {
+	tests := map[string]struct{ ctxTimeout, clientTimeout time.Duration }{
+		"no time limit":  {},
+		"ctx deadline":   {ctxTimeout: 200 * time.Millisecond},
+		"client timeout": {clientTimeout: 200 * time.Millisecond},
+	}
+	for name, tc := range tests {
+		for _, onlyIfUnsent := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/onlyIfUnsent=%t", name, onlyIfUnsent), func(t *testing.T) {
+				// The bubble's clock moves only while every goroutine waits, so
+				// any wait in Send shows in the elapsed time.
+				synctest.Test(t, func(t *testing.T) {
+					srv, requests := newSwitchingServer(t)
+					client := srv.Client()
+					client.Timeout = tc.clientTimeout
+					ctx := context.Background()
+					if tc.ctxTimeout > 0 {
+						var cancel context.CancelFunc
+						ctx, cancel = context.WithTimeout(ctx, tc.ctxTimeout)
+						defer cancel()
+					}
+					start := time.Now()
+
+					_, _, err := sendCounted(ctx, nil, "http://example.com/", onlyIfUnsent,
+						WithClientFactory(func(bool, int) *http.Client { return client }))
+
+					if elapsed := time.Since(start); elapsed != 0 {
+						t.Errorf("Send waited %v", elapsed)
+					}
+					if err == nil || err.Error() != "provider returned status 101" {
+						t.Errorf("err = %v, want status 101", err)
+					}
+					if got := requests.Load(); got != 1 {
+						t.Errorf("requests = %d, want 1", got)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestWrapperSendClosesSwitchingProtocolsBodyUnread(t *testing.T) {
+	for _, onlyIfUnsent := range []bool{false, true} {
+		t.Run(fmt.Sprintf("onlyIfUnsent=%t", onlyIfUnsent), func(t *testing.T) {
+			requests := 0
+			body := &closeRecorder{Reader: strings.NewReader(replyBody)}
+			rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				requests++
+				resp := statusResponse(req, http.StatusSwitchingProtocols, "")
+				resp.Body = body
+				return resp, nil
+			})
+
+			_, _, err := sendCounted(context.Background(), rt, "http://example.com/", onlyIfUnsent)
+
+			if err == nil || err.Error() != "provider returned status 101" {
+				t.Errorf("err = %v, want status 101", err)
+			}
+			if requests != 1 || body.reads != 0 || body.closes != 1 {
+				t.Errorf("requests = %d, reads = %d, closes = %d, want 1, 0 and 1", requests, body.reads, body.closes)
+			}
+		})
+	}
+}
+
 // An oversized body is not a failed read, so the status decides even if ctx
 // ended in the meantime.
 func TestWrapperSendOversizedBodyAfterContextEnds(t *testing.T) {

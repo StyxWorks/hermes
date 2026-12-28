@@ -70,7 +70,8 @@ var (
 // A request body, of known or unknown length, is read into memory, up to the
 // limit, before anything is sent. A longer one fails and nothing is sent. The
 // body of a refused request is closed. Reading a response body past its limit
-// returns an error.
+// returns an error. A response with status 101 (Switching Protocols) has an
+// empty body, and its connection is closed.
 //
 // There are no retries, no header allowlist and no error sanitising: errors
 // from the client can quote URLs, so do not show or log them if a URL holds a
@@ -183,6 +184,12 @@ func (t *guardedTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		return nil, errors.New("transport returned no response")
 	}
 	if resp.Body == nil {
+		resp.Body = http.NoBody
+	}
+	// The body of a 101 is the raw connection: neither the context nor the
+	// client's timeout would interrupt reading it.
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		_ = resp.Body.Close()
 		resp.Body = http.NoBody
 	}
 	for _, encoding := range resp.Header.Values("Content-Encoding") {
