@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 )
 
@@ -520,7 +521,7 @@ func TestRetryOnlyIfUnsentIncompleteBodyAfterRedirect(t *testing.T) {
 func TestWrapperSendStatusOutlivesClientTimeout(t *testing.T) {
 	tests := map[string]struct {
 		status       int
-		wantRequests int32
+		wantRequests int
 	}{
 		"success":       {http.StatusOK, 1},
 		"not retryable": {http.StatusBadRequest, 1},
@@ -528,82 +529,83 @@ func TestWrapperSendStatusOutlivesClientTimeout(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			srv, requests := newReplyServer(t, stalledReply(tc.status))
-			// The timeout also covers the wait for the headers, so it is long
-			// compared with a loopback round trip.
-			factory := WithClientFactory(func(bool, int) *http.Client {
-				return &http.Client{Transport: srv.Client().Transport, Timeout: 500 * time.Millisecond}
+			// The bubble's clock moves only while every goroutine waits, so the
+			// timeout cannot fire before the client has the status.
+			synctest.Test(t, func(t *testing.T) {
+				requests := 0
+				rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					requests++
+					if requests > 10 {
+						return statusResponse(req, http.StatusBadRequest, ""), nil // ends any retry loop
+					}
+					return bodyStub(tc.status, func([]byte) (int, error) {
+						select {
+						case <-req.Context().Done():
+							return 0, req.Context().Err()
+						case <-time.After(5 * time.Second):
+							t.Error("the client timeout did not end the body read")
+							return 0, io.EOF
+						}
+					})(req)
+				})
+				factory := WithClientFactory(func(bool, int) *http.Client {
+					return &http.Client{Transport: rt, Timeout: 20 * time.Millisecond}
+				})
+
+				_, res, err := sendCounted(context.Background(), nil, "http://example.com/", false, factory)
+
+				if requests != tc.wantRequests {
+					t.Errorf("requests = %d, want %d", requests, tc.wantRequests)
+				}
+				if tc.status == http.StatusOK {
+					assertIncomplete(t, res, err, tc.status)
+					return
+				}
+				if want := fmt.Sprintf("provider returned status %d", tc.status); err == nil || err.Error() != want {
+					t.Fatalf("err = %v, want %q", err, want)
+				}
+				if errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("err = %v matches context.DeadlineExceeded", err)
+				}
 			})
-
-			_, res, err := sendCounted(context.Background(), nil, srv.URL, false, factory)
-
-			if got := requests.Load(); got != tc.wantRequests {
-				t.Errorf("requests = %d, want %d", got, tc.wantRequests)
-			}
-			if tc.status == http.StatusOK {
-				assertIncomplete(t, res, err, tc.status)
-				return
-			}
-			if want := fmt.Sprintf("provider returned status %d", tc.status); err == nil || err.Error() != want {
-				t.Fatalf("err = %v, want %q", err, want)
-			}
-			if errors.Is(err, context.DeadlineExceeded) {
-				t.Errorf("err = %v matches context.DeadlineExceeded", err)
-			}
 		})
 	}
 }
 
-func TestWrapperSendSuccessOutlivesContextDuringStalledBody(t *testing.T) {
-	contexts := map[string]func() (ctx context.Context, end, release func()){
-		"cancel": func() (context.Context, func(), func()) {
+func TestWrapperSendSuccessOutlivesCancelDuringStalledBody(t *testing.T) {
+	for _, onlyIfUnsent := range []bool{false, true} {
+		t.Run(fmt.Sprintf("onlyIfUnsent=%t", onlyIfUnsent), func(t *testing.T) {
+			srv, requests := newReplyServer(t, stalledReply(http.StatusOK))
 			ctx, cancel := context.WithCancel(context.Background())
-			return ctx, cancel, cancel
-		},
-		"deadline": func() (context.Context, func(), func()) {
-			// Long compared with a loopback round trip: the headers must
-			// arrive first.
-			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-			return ctx, func() { <-ctx.Done() }, cancel
-		},
-	}
-	for name, newContext := range contexts {
-		for _, onlyIfUnsent := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/onlyIfUnsent=%t", name, onlyIfUnsent), func(t *testing.T) {
-				t.Parallel()
-				srv, requests := newReplyServer(t, stalledReply(http.StatusOK))
-				ctx, end, release := newContext()
-				defer release()
-				// End ctx on the client's first read of the body: only then is
-				// it certain that the client has the status.
-				rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
-					resp, err := srv.Client().Transport.RoundTrip(req)
-					if err != nil {
-						return nil, err
-					}
-					body := resp.Body
-					resp.Body = struct {
-						io.Reader
-						io.Closer
-					}{readFunc(func(p []byte) (int, error) {
-						end()
-						return body.Read(p)
-					}), body}
-					return resp, nil
-				})
-
-				_, res, err := sendCounted(ctx, rt, srv.URL, onlyIfUnsent)
-
-				assertIncomplete(t, res, err, http.StatusOK)
-				if ctx.Err() == nil {
-					t.Error("ctx did not end")
+			defer cancel()
+			// Cancel on the client's first read of the body: only then is it
+			// certain that the client has the status.
+			rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				resp, err := srv.Client().Transport.RoundTrip(req)
+				if err != nil {
+					return nil, err
 				}
-				if got := requests.Load(); got != 1 {
-					t.Errorf("requests = %d, want 1", got)
-				}
+				body := resp.Body
+				resp.Body = struct {
+					io.Reader
+					io.Closer
+				}{readFunc(func(p []byte) (int, error) {
+					cancel()
+					return body.Read(p)
+				}), body}
+				return resp, nil
 			})
-		}
+
+			_, res, err := sendCounted(ctx, rt, srv.URL, onlyIfUnsent)
+
+			assertIncomplete(t, res, err, http.StatusOK)
+			if ctx.Err() == nil {
+				t.Error("ctx did not end")
+			}
+			if got := requests.Load(); got != 1 {
+				t.Errorf("requests = %d, want 1", got)
+			}
+		})
 	}
 }
 
@@ -2351,19 +2353,20 @@ func bodyStub(status int, read readFunc) roundTripFunc {
 func TestWrapperSendSuccessStatusOutlivesContext(t *testing.T) {
 	cause := errors.New("secret-cause")
 	tests := map[string]struct {
-		newContext func() (context.Context, func())
+		newContext func(t *testing.T) (context.Context, func())
 		want       error
 	}{
 		"cancel with cause": {
-			newContext: func() (context.Context, func()) {
+			newContext: func(t *testing.T) (context.Context, func()) {
 				ctx, cancel := context.WithCancelCause(context.Background())
+				t.Cleanup(func() { cancel(nil) })
 				return ctx, func() { cancel(cause) }
 			},
 			want: context.Canceled,
 		},
 		"deadline with cause": {
-			newContext: func() (context.Context, func()) {
-				ctx, cancel := context.WithTimeoutCause(context.Background(), 200*time.Millisecond, cause)
+			newContext: func(t *testing.T) (context.Context, func()) {
+				ctx, cancel := context.WithTimeoutCause(context.Background(), 20*time.Millisecond, cause)
 				t.Cleanup(cancel)
 				return ctx, func() { <-ctx.Done() }
 			},
@@ -2371,20 +2374,37 @@ func TestWrapperSendSuccessStatusOutlivesContext(t *testing.T) {
 		},
 	}
 	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			ctx, end := tc.newContext()
-			w := newBackoffWrapper(bodyStub(http.StatusOK, func([]byte) (int, error) {
-				end()
-				return 0, context.Cause(ctx)
-			}), 3)
+		for _, onlyIfUnsent := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/onlyIfUnsent=%t", name, onlyIfUnsent), func(t *testing.T) {
+				// The bubble's clock moves only while every goroutine waits, so
+				// the deadline cannot pass before the body is read.
+				synctest.Test(t, func(t *testing.T) {
+					ctx, end := tc.newContext(t)
+					requests := 0
+					stub := bodyStub(http.StatusOK, func([]byte) (int, error) {
+						if ctx.Err() != nil {
+							t.Error("ctx ended before the body was read")
+						}
+						end()
+						return 0, context.Cause(ctx)
+					})
+					w := newBackoffWrapper(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+						requests++
+						return stub(req)
+					}), 3)
 
-			res, err := sendGuarded(ctx, t, w, false)
+					res, err := sendGuarded(ctx, t, w, onlyIfUnsent)
 
-			assertIncomplete(t, res, err, http.StatusOK)
-			if !errors.Is(ctx.Err(), tc.want) {
-				t.Errorf("ctx.Err() = %v, want %v", ctx.Err(), tc.want)
-			}
-		})
+					assertIncomplete(t, res, err, http.StatusOK)
+					if !errors.Is(ctx.Err(), tc.want) {
+						t.Errorf("ctx.Err() = %v, want %v", ctx.Err(), tc.want)
+					}
+					if requests != 1 {
+						t.Errorf("requests = %d, want 1", requests)
+					}
+				})
+			})
+		}
 	}
 }
 
@@ -2408,7 +2428,7 @@ func TestWrapperSendReportsCancellationDuringFailedStatusBodyRead(t *testing.T) 
 		{
 			name: "deadline",
 			newContext: func(t *testing.T) (context.Context, func()) {
-				ctx, cancel := context.WithTimeoutCause(context.Background(), 200*time.Millisecond, cause)
+				ctx, cancel := context.WithTimeoutCause(context.Background(), 20*time.Millisecond, cause)
 				t.Cleanup(cancel)
 				return ctx, func() { <-ctx.Done() }
 			},
@@ -2423,26 +2443,33 @@ func TestWrapperSendReportsCancellationDuringFailedStatusBodyRead(t *testing.T) 
 				for _, maxAttempts := range []int{1, 3} {
 					name := fmt.Sprintf("%d/%s/onlyIfUnsent=%t/attempts=%d", status, tc.name, onlyIfUnsent, maxAttempts)
 					t.Run(name, func(t *testing.T) {
-						ctx, end := tc.newContext(t)
-						requests := 0
-						stub := bodyStub(status, func([]byte) (int, error) {
-							end()
-							return 0, context.Cause(ctx)
+						// The bubble's clock moves only while every goroutine waits,
+						// so the deadline cannot pass before the body is read.
+						synctest.Test(t, func(t *testing.T) {
+							ctx, end := tc.newContext(t)
+							requests := 0
+							stub := bodyStub(status, func([]byte) (int, error) {
+								if ctx.Err() != nil {
+									t.Error("ctx ended before the body was read")
+								}
+								end()
+								return 0, context.Cause(ctx)
+							})
+							w := newBackoffWrapper(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+								requests++
+								return stub(req)
+							}), maxAttempts)
+
+							_, err := sendGuarded(ctx, t, w, onlyIfUnsent)
+
+							assertCancelled(t, err, tc.want)
+							if strings.Contains(err.Error(), cause.Error()) || errors.Is(err, cause) {
+								t.Errorf("err = %q leaks the context cause", err)
+							}
+							if requests != 1 {
+								t.Errorf("requests = %d, want 1", requests)
+							}
 						})
-						w := newBackoffWrapper(roundTripFunc(func(req *http.Request) (*http.Response, error) {
-							requests++
-							return stub(req)
-						}), maxAttempts)
-
-						_, err := sendGuarded(ctx, t, w, onlyIfUnsent)
-
-						assertCancelled(t, err, tc.want)
-						if strings.Contains(err.Error(), cause.Error()) || errors.Is(err, cause) {
-							t.Errorf("err = %q leaks the context cause", err)
-						}
-						if requests != 1 {
-							t.Errorf("requests = %d, want 1", requests)
-						}
 					})
 				}
 			}
