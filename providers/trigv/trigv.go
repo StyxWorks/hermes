@@ -132,9 +132,10 @@ func (c Config) validate() error {
 // Each call uses a new random idempotency key, repeated on every retry of that
 // call, which a template cannot set. The response body is discarded.
 //
-// An error does not prove that nothing was delivered. In particular, a network
-// error or client timeout while the response body is read is not retried, even
-// after a 202, so calling Send again can push twice.
+// An error does not prove that nothing was delivered. For example, the request
+// can time out, or ctx can end, before Trigv's response arrives, and a retry
+// after an ambiguous failure can get a 409. Calling Send again can then push
+// twice.
 func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 	if err := c.cfg.validate(); err != nil {
 		return err
