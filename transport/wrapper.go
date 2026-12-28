@@ -230,7 +230,7 @@ func NewWrapper(opts ...Option) *Wrapper {
 // the origin, fails destination validation, is rejected by the client's
 // CheckRedirect or has a Location that cannot be parsed, is not retried. Redirect
 // errors never include the target.
-// A nil error means the final response status was below 300.
+// A nil error means the final response status was below 300 and not 101.
 // It does not mean that the response body was read: see
 // Result.ResponseBodyIncomplete. Send can return it although ctx has ended.
 //
@@ -261,10 +261,14 @@ func NewWrapper(opts ...Option) *Wrapper {
 // transforms a secret before echoing it, such as with HTML entities, "+" for a
 // space or a split value.
 //
+// A status of 101 (Switching Protocols) is reported as "provider returned status
+// 101" and is not retried. Its body is the raw connection, and neither ctx nor
+// the client's timeout interrupts reading it, so Send closes it unread.
+//
 // The status decides the outcome even if the response body is longer than
 // MaxResponseBodyBytes or reading it fails, for example because of a client
 // timeout. A retryable status is retried as usual, a final status of 300 or
-// more is reported without an excerpt, and a status below 300 is a success with
+// more is reported without an excerpt, and any other status is a success with
 // Result.ResponseBodyIncomplete set, even if ctx ended during the read. The
 // exception is a status of 300 or more whose body cannot be read after ctx has
 // ended, described next. The underlying read error is never returned, and an
@@ -276,7 +280,8 @@ func NewWrapper(opts ...Option) *Wrapper {
 // matches to context.Canceled or context.DeadlineExceeded. A refused redirect
 // keeps its own error, except that when ctx has ended before the built-in
 // validator can resolve the target's host name, Send reports the cancellation
-// instead. A response with a status below 300 is a success. Any other response
+// instead. A response with status 101 keeps its status error, and one with any
+// other status below 300 is a success. A response with a status of 300 or more
 // whose body was read to its end, or up to the size limit, keeps its status error
 // unless a retry was about to wait.
 //
@@ -376,6 +381,13 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 				continue
 			}
 			return nil, fmt.Errorf("outbound request failed: %s", sanitizeTransportErrorReason(doErr))
+		}
+
+		// The body of a 101 is the raw connection: neither ctx nor the client's
+		// timeout would interrupt reading it.
+		if resp.StatusCode == http.StatusSwitchingProtocols {
+			_ = resp.Body.Close()
+			return nil, fmt.Errorf("provider returned status %d", resp.StatusCode)
 		}
 
 		body, bodyErr := readCappedResponseBody(resp.Body)
