@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.5](https://github.com/StyxWorks/hermes/compare/providers/matrix/e2ee/v0.1.4...providers/matrix/e2ee/v0.1.5) (2026-12-28)
+
+
+### Bug Fixes
+
+* **deps:** update module github.com/tidwall/gjson to v1.22.2 ([c9a4007](https://github.com/StyxWorks/hermes/commit/c9a40072795a7d82fde6699897929eeb981cc021))
+* **deps:** update module github.com/tidwall/gjson to v1.22.2 ([#289](https://github.com/StyxWorks/hermes/issues/289)) ([7a2b776](https://github.com/StyxWorks/hermes/commit/7a2b776d15c2057008b16d9481dbfe4efdd0ba32))
+* **deps:** update module github.com/xo/terminfo to v1.4.0 ([#301](https://github.com/StyxWorks/hermes/issues/301)) ([c6ceca8](https://github.com/StyxWorks/hermes/commit/c6ceca86a27e6cc63469d097b0b5ab03bfa1a1cd))
+
 ## [0.1.4](https://github.com/StyxWorks/hermes/compare/providers/matrix/e2ee/v0.1.3...providers/matrix/e2ee/v0.1.4) (2026-12-25)
 
 
