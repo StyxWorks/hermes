@@ -105,6 +105,11 @@ func New(cfg Config, w *transport.Wrapper) *Client {
 // Send renders msg and posts it to Notifiarr. It retries only a failed
 // connection or HTTP 429, because a repeat can post a duplicate message. An
 // error from a timeout or a 5xx does not mean the message was not posted.
+//
+// A 2xx response whose body is too large or cannot be read to its end, even
+// because ctx ended, counts as sent, so that a caller does not post a duplicate
+// by sending again. If that body reported a rejection, Send does not notice it
+// and returns nil.
 func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 	if err := c.cfg.validate(); err != nil {
 		return err
@@ -135,7 +140,8 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 	if err != nil {
 		return fmt.Errorf("failed to send notifiarr notification: %w", err)
 	}
-	if isRejection(result.ResponseBody) {
+	// An incomplete body counts as sent: an error would invite a duplicate post.
+	if !result.ResponseBodyIncomplete && isRejection(result.ResponseBody) {
 		return errors.New(`notifiarr rejected the notification (result was not "success")`)
 	}
 	return nil

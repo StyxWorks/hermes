@@ -1,114 +1,92 @@
-# QA / Security Report: Trigv provider
+# QA / Security Report: status 101 is handled without reading the body
 
-- **Date**: 2026-12-26
-- **Scope**: `f14af5e..3580984` on `feat/trigv-provider` (3 commits): `transport` allows `Accept`
-  (`5678a8a`), the `providers/trigv` sender (`92d9217`), registration, description and
-  `providers/all` (`3580984`). Plan: `docs/plans/current_spec.md`.
-- **Verdict: PASS. Nothing blocking.** No CRITICAL, HIGH or MEDIUM finding. Two LOW items, both
-  already recorded in the plan as known limitations, and some informational ones. Only this report
-  was changed.
-- Documentation (commit 4) is written after this review and is not covered.
-- Not run: Trivy (not installed), GitHub Actions on this branch (so no SARIF or Codecov upload) and
-  anything against the real Trigv service (section 5).
+- **Date**: 2026-12-28
+- **Scope**: `2c3cf65..9418528` on `fix/response-handling` (3 commits):
+  - `2020560`: `transport.Wrapper.Send` reports status 101 without reading the body.
+  - `12d3090`: the client from `Wrapper.HTTPClient` returns an empty body for status 101.
+  - `9418528`: documentation.
+- **Verdict: PASS. Nothing blocking.** Two informational items. Only this report was changed by QA.
+- Not run: CodeQL, Trivy, GitHub Actions on this branch, cloud scanners and live providers (section 6).
 
-## 1. Blocking findings
+## 1. The change
 
-None.
+The body of a `101 Switching Protocols` reply is the raw connection, and neither the context nor the
+client timeout interrupts reading it. `Send` used to wait for the server and report success. It now
+closes the body unread and returns `provider returned status 101`, without a retry. The client from
+`Wrapper.HTTPClient` now closes it and returns the status with an empty body.
 
-## 2. Non-blocking findings
+**Affected module:** `providers/matrix/e2ee` pins hermes v0.13.0, which does not have this fix. It
+gets the fix only with a version bump of hermes: in its own `go.mod`, or in the host's, because a Go
+build uses the highest version required.
+
+## 2. Findings
+
+None blocking.
 
 | # | Severity | Finding | Remediation |
 |---|---|---|---|
-| LOW-1 | LOW | `Retry-After` is ignored. Against a fake 429 or 503 asking for 60 s, `Send` made 3 requests in under 1 s and failed. Bounded, but the retries are wasted and may count towards Trigv's 60 per minute (not documented either way) | Accepted by the plan (section 3.7). State it in the commit 4 docs. Honouring `Retry-After` would be a separate transport change |
-| LOW-2 | LOW | `Send` can fail for a delivered push, and calling it again uses a new idempotency key, so it pushes twice. Reproduced: a client timeout after the 202 headers gives `read response body: request timed out` after one attempt. A 409 (not retried) after an ambiguous attempt has the same effect | Accepted by the plan; the `Send` doc comment says so. State it in the commit 4 docs |
-| INFO-1 | INFO | An API key with CR, LF or NUL inside it passes `validate` and `Send` fails with `outbound request failed: connection failed`. Nothing reaches the server and the key is not shown, but the message does not point at the key | Optional: reject such characters in `validate` with a `SettingError`, as some providers do. The plan chose not to check the key format |
-| INFO-2 | INFO | No repository test shows that a followed same-origin 307/308 keeps `Accept`. It does (section 3) | Optional: add one case to `transport/wrapper_test.go` |
-| INFO-3 | INFO (outside this branch) | CI CodeQL now extracts the Go code: run `51941125227` on `development` used CodeQL 2.27.7, scanned 77 of 196 Go files and logged no `requires newer Go version`. The "known gap" text in `CLAUDE.md` and `codeql.yml` looks outdated. This branch has not been scanned by CI yet | Maintainer: check the run for the PR, then update the note |
-| INFO-4 | INFO (local machine) | `.claude/worktrees/test-memory-guard` is a leftover worktree that local path-based scanners also read. The system Go is 1.26.8, and `govulncheck` fails to load packages unless the 1.27.5 toolchain is first on `PATH` | Maintainer: remove the worktree when it is no longer needed |
+| INFO-1 | INFO | `providers/matrix/e2ee/go.mod` still requires hermes v0.13.0 (see section 1) | Bump it once a release with the fix is out |
+| INFO-2 | INFO (docs) | The "Upgrading" list in `docs/INTEGRATION.md` gives the change for `Send`, but not that a client from `Wrapper.HTTPClient` now returns an empty body for a 101. The `HTTPClient` doc comment does say so | Optional: add it to the list |
 
-## 3. Security review
+## 3. Verification
 
-Probes ran on a scratch copy, memory-capped, against fake or loopback servers only.
+Checked on a scratch copy, over loopback connections with a server that ends by itself, before and
+after the change:
 
-### SSRF and URL validation
+- `Send` returns the status error without waiting, with a `ctx` deadline and with a client timeout.
+  It makes one request, or two when the 101 follows a redirect or a retried 503.
+- The client from `HTTPClient` returns without waiting, with status 101 and an empty body. A 101
+  marked with an unsupported `Content-Encoding` still fails, as documented.
+- Other replies behave as before: a 200 after an informational response, a 200 whose body stalls, and
+  a server that sends no final status.
+- The check comes before the body is read, so no part of the body reaches a result or an error.
+- URL validation, redirect rules, the retry policy and the 1 MiB read cap are unchanged.
 
-- With the default validator, `base_url` set to loopback, private, link-local, unique local,
-  IPv4-mapped, `0.0.0.0`, the `100.100.100.200` metadata address, `localhost` or any `http` URL:
-  rejected, no request made (15 forms).
-- `base_url` with userinfo, query, fragment (empty ones too), no host or another scheme is rejected
-  offline, and the error holds no value.
+**Each commit on its own:** all three build, pass vet (also `-tags=integration`) and staticcheck, and
+pass `go test ./...`.
 
-### Redirects and the `Accept` header
+**Test strength:** 7 mutations on a scratch copy (check removed, body not closed, success returned,
+retry added, body not replaced), all caught. The new tests also passed 20 times shuffled.
 
-- 301, 302 and 303: one request, refused. This covers the HTML redirect Trigv can answer with when
-  `Accept` is missing.
-- Same-origin 307 and 308: followed with the same method, body (so the same idempotency key),
-  `Accept` and `Authorization`. An endless loop stopped at 10 requests and was not retried.
-- Cross-origin 302, 307 and 308: not followed, `Authorization` not sent (repository test).
-- The only transport change is `accept` in the allowlist, plus its doc comment. No default is added.
-  A direct `Wrapper.Send` caller's `Accept` is now sent; the commit message says so. All ten names
-  in the `README.md` list match the code.
+## 4. Documentation and doc comments
 
-### Secrets
+The changed text in `README.md`, `docs/INTEGRATION.md`, `docs/providers/trigv.md` and the doc comments
+of `Send` and `HTTPClient` matches the code.
 
-- The key goes only in `Authorization: Bearer` and in `Request.Secrets`. It is in no URL, and the
-  provider logs nothing.
-- Not found in errors for: 4xx bodies echoing the whole key or parts of it, transport errors,
-  validator rejection, a failed body read, or unusable keys.
-- Trigv's expected messages ("Channel not found.", length limits) still reach the caller. The limits
-  of redaction in `SECURITY.md` apply.
-- Examples and tests use fake keys. `gitleaks` on the three commits: no leaks.
+## 5. API and imports
 
-### Retry, timeout and duplicate pushes
+- No exported identifier or signature changed. The `go doc` difference is comments only.
+- **No `github.com/Wikid82/charon` import**: zero hits in Go files, `go.mod` and `go.sum`. `go.mod`
+  and `go.sum` are unchanged.
 
-- At most 3 requests per `Send` by default for 429 and 5xx; 409 and other 4xx get one.
-- A timeout before the response headers was retried 3 times with the same key. After the headers it
-  was not retried (LOW-2).
-- A template cannot set the idempotency key or the channel.
+## 6. Gates
 
-### Template handling
-
-- Built-ins encode every value with `toJSON`. Rendering keeps the shared size, step and time limits.
-- A bounded 45 s fuzz (about 155,000 executions) of template, title and body found no payload
-  without the configured channel, a fresh 26-character key and a non-blank string title, or with
-  `message` left in it. No panic.
-
-### Other
-
-- **No `github.com/Wikid82/charon` import**: zero hits in Go files, `go.mod` and `go.sum`.
-- No change to `go.mod` or `go.sum`, and no existing exported signature changed.
-
-## 4. Test strength
-
-17 mutations of `trigv.go` and the allowlist on a scratch copy, memory-capped: all caught. None
-removed a redirect, retry, size or time limit. Trigv tests also passed 20 times shuffled.
-
-## 5. Gates
-
-Test runs were memory-capped (8 GB, no swap) with a test timeout. Go 1.27.5.
+All run at `9418528`. Test runs were memory-capped (8 GB, no swap) with a test timeout. Go 1.27.5.
 
 | Gate | Result |
 |---|---|
-| `go build`, `go vet` (also `-tags=integration`), `staticcheck` 2026.2.2, `gofmt` | clean |
-| Nested `e2ee` module: build (`CGO_ENABLED=0`), vet (also integration), staticcheck, `GOWORK=off` | clean |
-| `GOARCH=386 go vet`, both modules, with and without `-tags=integration` | clean |
-| `scripts/test-coverage.sh` (uncached) | pass. `providers/trigv` 96.4%, `transport` 98.5%, root total 94.9%, `e2ee` 95.7%, lowest `webpush` 85.5% |
+| `gofmt`, `go build`, `go vet` (also `-tags=integration`), `staticcheck` 2026.2.2 | clean |
+| `go test ./...` | pass |
+| `go test -race` on `transport` | pass |
 | `go test -tags=integration ./...` | pass |
+| `scripts/test-coverage.sh` (uncached) | pass. `transport` 98.4%, root total 94.9%, `e2ee` 95.7%, lowest `webpush` 85.5% |
+| `e2ee` with `GOWORK=off`: build (`CGO_ENABLED=0`), vet (also integration), staticcheck, tests | pass |
 | `e2ee` tests against this root (temporary `go.work`) | pass |
-| `go test -race` on `transport`, `providers/trigv`, `providers/all` (extra) | pass |
-| `check-suppressions.sh` | 0 entries |
-| `govulncheck` v1.11.0, root and `e2ee` | no vulnerabilities (with the 1.27.5 toolchain on `PATH`, INFO-4) |
-| Semgrep 1.190.0, `p/golang` and `p/secrets`, and its gate | 0 findings, 157 files |
-| Grype 0.124.0 and its gate | pass. 6 Medium/Low, all `pip` in the untracked `docs-site/.venv` |
-| CodeQL 2.27.6 local, `go`, security-and-quality, and its gate | 0 results, `trigv` sources included |
-| `actionlint` (extra) | clean |
-| Docs site `sync-docs.sh`, `zensical build --strict` (scratch copy) | pass |
+| `GOARCH=386 go vet`, both modules, with and without `-tags=integration` | clean |
+| `check-suppressions.sh` | pass |
+| `govulncheck` v1.11.0, root and `e2ee` | no vulnerabilities |
+| Semgrep 1.190.0, `p/golang` and `p/secrets`, and its gate | 0 findings, 159 files |
+| Grype 0.124.0 and its gate | 0 matches |
+| `gitleaks` on the three commits | no leaks |
+| `sync-docs.sh`, `zensical build --strict` | pass |
+
+The scanners ran on a clean clone of the branch.
 
 **Not run or not verified**
 
+- **CodeQL**: not run for this change.
 - **Trivy**: not installed locally.
-- CI itself on this branch. Semgrep ran from the local binary, not the pinned image.
+- CI on this branch, so no SARIF or Codecov upload. Semgrep ran from the local binary, not the pinned
+  image.
 - Cloud scanners (Aikido, Semgrep platform): they would upload repository code.
-- Live Trigv behaviour: the success path, JSON errors with `Accept`, how the 120, 255 and 1000
-  limits are counted, and idempotency handling. The plan's section 7 recommends a live test before
-  release.
+- Live providers.

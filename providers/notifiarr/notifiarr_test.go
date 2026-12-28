@@ -582,6 +582,51 @@ func TestFailingResult(t *testing.T) {
 	}
 }
 
+// A rejection that arrives in an incomplete body is not noticed: an error would
+// invite a duplicate post.
+func TestIncompleteBodyCountsAsSent(t *testing.T) {
+	const rejection = `{"result":"error"}`
+	tests := map[string]struct {
+		timeout time.Duration
+		// after is what follows the rejection. It can end ctx first.
+		after func(ctx context.Context, cancel func()) io.Reader
+	}{
+		"read fails": {time.Minute, func(context.Context, func()) io.Reader {
+			return iotest.ErrReader(errors.New("connection reset"))
+		}},
+		"read fails after cancel": {time.Minute, func(ctx context.Context, cancel func()) io.Reader {
+			cancel()
+			return iotest.ErrReader(ctx.Err())
+		}},
+		"read fails after deadline": {200 * time.Millisecond, func(ctx context.Context, _ func()) io.Reader {
+			<-ctx.Done()
+			return iotest.ErrReader(ctx.Err())
+		}},
+		"over the size limit": {time.Minute, func(context.Context, func()) io.Reader {
+			return strings.NewReader(strings.Repeat(" ", transport.MaxResponseBodyBytes))
+		}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), tt.timeout)
+			defer cancel()
+			calls := 0
+			rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
+				calls++
+				resp := response(http.StatusOK, "")
+				resp.Body = io.NopCloser(io.MultiReader(strings.NewReader(rejection), tt.after(ctx, cancel)))
+				return resp, nil
+			})
+			if err := New(testCfg(), newTestWrapper(rt, 3)).Send(ctx, notify.Message{Body: "x"}); err != nil {
+				t.Errorf("got %v, want nil", err)
+			}
+			if calls != 1 {
+				t.Errorf("requests = %d, want 1", calls)
+			}
+		})
+	}
+}
+
 func TestNon2xx(t *testing.T) {
 	err := sendWithResponse(t, http.StatusUnauthorized, `{"result":"error"}`)
 	if err == nil || !strings.Contains(err.Error(), "401") {
@@ -609,7 +654,7 @@ func TestErrorsNeverContainKey(t *testing.T) {
 		},
 		"echoing body-read error": {
 			io.NopCloser(iotest.ErrReader(errors.New(echo))),
-			"failed to send notifiarr notification: read response body: connection failed",
+			"failed to send notifiarr notification: provider returned status 404",
 		},
 	} {
 		rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
