@@ -117,6 +117,11 @@ A non-2xx status is an error. A 2xx response is an error only if its body is a J
 an empty or non-JSON body, is success. The error does not include the server's `result`, `reason` or
 `details`.
 
+**A rejection can be missed.** A 2xx response whose body is over 1 MiB or cannot be read to its end,
+even because `ctx` ended, counts as sent: `Send` returns nil. If that body held a rejection, you are
+not told. This is deliberate: the status says the request was accepted, and an error would invite a
+re-send that can post the message twice.
+
 Because `"success"` is unconfirmed, if passthrough answers with another word, delivered messages are
 reported as errors, and re-sending them posts them twice.
 
@@ -139,10 +144,9 @@ values on a client from the typed constructor. Wrong Go types are checked by `no
   ["Bringing your own SSRF policy"](../../README.md#bringing-your-own-ssrf-policy).
 - **Errors and the key:** the `Wrapper` keeps request secrets out of the errors it returns. It
   reports only the status, without the server's error message, when that message repeats 8 or more
-  characters of the key (in any case, plain or percent-encoded), and it gives a fixed reason when a
-  response body cannot be read or closed. A server message can still show up to 7 characters of the
-  key, and a key transformed in some other way is not detected. See `transport.Wrapper.Send` for the
-  limits.
+  characters of the key (in any case, plain or percent-encoded). The underlying error from reading a
+  response body is never shown. A server message can still show up to 7 characters of the key, and a
+  key transformed in some other way is not detected. See `transport.Wrapper.Send` for the limits.
 - **Retries:** to avoid duplicate Discord messages, `Send` sets
   `transport.Request.RetryOnlyIfUnsent`. It retries only if the connection could not be dialled or
   the response was `429`, and never after a followed redirect. After a timeout or a `5xx` the
@@ -150,9 +154,10 @@ values on a client from the typed constructor. Wrong Go types are checked by `no
 - **Rate limits:** Notifiarr rate limits requests, and does not document the limit for passthrough.
   Hermes does not throttle, and the `Wrapper`'s short backoff (by default 3 attempts, starting at
   200 ms) may not outlast a `429`. Pace your sends.
-- **Timeout:** the default client times out after 10 s. A slower response returns an error although
-  the message may be posted. To allow longer (the Shoutrrr library allows Notifiarr 30 s), pass
-  `transport.WithClientFactory`, which also makes you responsible for that client's SSRF hardening.
+- **Timeout:** the default client times out after 10 s. If no response status arrives by then,
+  `Send` returns an error although the message may be posted. To allow longer (the Shoutrrr library
+  allows Notifiarr 30 s), pass `transport.WithClientFactory`, which also makes you responsible for
+  that client's SSRF hardening.
 - **Ping IDs from `Data`:** hold them as `int64` or `uint64` (parse strings first) and render them
   with `toJSON`. A `float64` has already lost digits. Never insert a `Data` string into a template
   without `toJSON`: it can inject arbitrary JSON.

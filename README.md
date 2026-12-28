@@ -181,17 +181,20 @@ through:
 - Sends `POST` by default. `Request.Method` also accepts `PUT`, and nothing else. Retries repeat the
   same method, URL and body, so a repeated `PUT` is idempotent only if the URL identifies the
   operation.
-- Stops waiting and retrying once the `Send` context ends; `errors.Is` then matches
-  `context.Canceled` or `context.DeadlineExceeded`. The built-in validator's DNS lookup stops too; a
-  validator you supply is not interrupted. A context error does **not** mean the
-  notification was not delivered, so re-sending can duplicate it. See
+- Stops waiting and retrying once the `Send` context ends; `errors.Is` then normally matches
+  `context.Canceled` or `context.DeadlineExceeded`, but a success status that has already arrived is
+  still a success. The built-in validator's DNS lookup stops too; a validator you supply is not
+  interrupted. A context error does **not** mean the notification was not delivered, so re-sending
+  can duplicate it. See
   [Cancellation and deadlines](./docs/INTEGRATION.md#cancellation-and-deadlines).
 - Validates the destination URL (and every redirect target) through a pluggable `URLValidator`.
 - Follows only `307` and `308` redirects, which keep the method and body, and only within the
   original origin (or an `http` to `https` upgrade on the default ports, never back). Any final `3xx` is an
   error, and a refused redirect is not retried. See
   [Redirects](./docs/INTEGRATION.md#redirects).
-- Caps request bodies at 256 KiB and response bodies at 1 MiB.
+- Caps request bodies at 256 KiB and response bodies at 1 MiB. The response status decides the
+  outcome: a success status whose body is larger or cannot be read is a success with
+  `Result.ResponseBodyIncomplete` set. See [Response bodies](./docs/INTEGRATION.md#response-bodies).
 - Allowlists outbound headers (`Content-Type`, `User-Agent`, `Accept`, `X-Request-ID`,
   `X-Gotify-Key`, `Authorization`, `Content-Encoding`, `TTL`, `Urgency`, `Topic`), matching names
   ignoring case — anything else you pass in `Request.Headers` is silently dropped.
