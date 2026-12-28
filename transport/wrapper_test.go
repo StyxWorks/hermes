@@ -343,6 +343,44 @@ func TestWrapperResponseBodyCap(t *testing.T) {
 	}
 }
 
+func TestWrapperSendReturnsBodyOfExactlyTheCap(t *testing.T) {
+	want := strings.Repeat("x", MaxResponseBodyBytes-1) + "y"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, want)
+	}))
+	defer server.Close()
+
+	result, err := newTestWrapper().Send(context.Background(), Request{URL: server.URL})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	// Not printed: the body is 1 MiB.
+	if string(result.ResponseBody) != want {
+		t.Fatalf("body of %d bytes differs from the %d bytes sent", len(result.ResponseBody), len(want))
+	}
+}
+
+func TestWrapperSendStopsReadingResponseAtTheCap(t *testing.T) {
+	// The body ends on its own, so a missing cap cannot exhaust memory.
+	const offered = 4 * 1024 * 1024
+	read := 0
+	w := newBackoffWrapper(bodyStub(http.StatusOK, func(p []byte) (int, error) {
+		if read == offered {
+			return 0, io.EOF
+		}
+		n := min(len(p), offered-read)
+		read += n
+		return n, nil
+	}), 1)
+
+	// Only the amount read matters here, not what Send makes of the body.
+	_, _ = sendGuarded(context.Background(), t, w, false)
+
+	if read == 0 || read > MaxResponseBodyBytes+1 {
+		t.Fatalf("read %d bytes of the response body, want 1 to %d", read, MaxResponseBodyBytes+1)
+	}
+}
+
 func TestSanitizeOutboundHeadersAllowlist(t *testing.T) {
 	headers := sanitizeOutboundHeaders(map[string]string{
 		"Content-Type":  "application/json",
@@ -1955,10 +1993,10 @@ type readFunc func([]byte) (int, error)
 
 func (f readFunc) Read(p []byte) (int, error) { return f(p) }
 
-// bodyStub returns a stub that answers 200 with a body read through read.
-func bodyStub(read readFunc) roundTripFunc {
+// bodyStub returns a stub that answers status with a body read through read.
+func bodyStub(status int, read readFunc) roundTripFunc {
 	return func(req *http.Request) (*http.Response, error) {
-		res := statusResponse(req, http.StatusOK, "")
+		res := statusResponse(req, status, "")
 		res.Body = io.NopCloser(read)
 		return res, nil
 	}
@@ -1989,7 +2027,7 @@ func TestWrapperSendReportsCancellationDuringBodyRead(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			ctx, end := tc.newContext()
-			w := newBackoffWrapper(bodyStub(func([]byte) (int, error) {
+			w := newBackoffWrapper(bodyStub(http.StatusOK, func([]byte) (int, error) {
 				end()
 				return 0, context.Cause(ctx)
 			}), 3)
@@ -2004,9 +2042,71 @@ func TestWrapperSendReportsCancellationDuringBodyRead(t *testing.T) {
 	}
 }
 
+func TestWrapperSendReportsCancellationDuringFailedStatusBodyRead(t *testing.T) {
+	cause := errors.New("secret-cause")
+	contexts := []struct {
+		name string
+		// newContext returns a context and a function that ends it.
+		newContext func(t *testing.T) (context.Context, func())
+		want       error
+	}{
+		{
+			name: "cancel",
+			newContext: func(t *testing.T) (context.Context, func()) {
+				ctx, cancel := context.WithCancelCause(context.Background())
+				t.Cleanup(func() { cancel(nil) })
+				return ctx, func() { cancel(cause) }
+			},
+			want: context.Canceled,
+		},
+		{
+			name: "deadline",
+			newContext: func(t *testing.T) (context.Context, func()) {
+				ctx, cancel := context.WithTimeoutCause(context.Background(), 200*time.Millisecond, cause)
+				t.Cleanup(cancel)
+				return ctx, func() { <-ctx.Done() }
+			},
+			want: context.DeadlineExceeded,
+		},
+	}
+	for _, status := range []int{http.StatusBadRequest, http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		for _, tc := range contexts {
+			for _, onlyIfUnsent := range []bool{false, true} {
+				// With attempts left, the interrupted wait before a retry also
+				// reports the cancellation. A single attempt never waits.
+				for _, maxAttempts := range []int{1, 3} {
+					name := fmt.Sprintf("%d/%s/onlyIfUnsent=%t/attempts=%d", status, tc.name, onlyIfUnsent, maxAttempts)
+					t.Run(name, func(t *testing.T) {
+						ctx, end := tc.newContext(t)
+						requests := 0
+						stub := bodyStub(status, func([]byte) (int, error) {
+							end()
+							return 0, context.Cause(ctx)
+						})
+						w := newBackoffWrapper(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+							requests++
+							return stub(req)
+						}), maxAttempts)
+
+						_, err := sendGuarded(ctx, t, w, onlyIfUnsent)
+
+						assertCancelled(t, err, tc.want)
+						if strings.Contains(err.Error(), cause.Error()) || errors.Is(err, cause) {
+							t.Errorf("err = %q leaks the context cause", err)
+						}
+						if requests != 1 {
+							t.Errorf("requests = %d, want 1", requests)
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
 func TestWrapperSendKeepsBodyReadErrorWithLiveContext(t *testing.T) {
 	// A client timeout ends the body read while the caller's context is live.
-	w := newBackoffWrapper(bodyStub(func([]byte) (int, error) {
+	w := newBackoffWrapper(bodyStub(http.StatusOK, func([]byte) (int, error) {
 		return 0, context.DeadlineExceeded
 	}), 3)
 
