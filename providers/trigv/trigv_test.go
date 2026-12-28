@@ -564,14 +564,11 @@ func TestAcceptedResponseWithBodyReadFailure(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusAccepted, Body: io.NopCloser(failingReader{}), Header: make(http.Header)}, nil
 	})
 	err := New(validCfg(), newTestWrapper(rt, 3)).Send(context.Background(), notify.Message{Body: "x"})
-	if err == nil || !strings.Contains(err.Error(), "failed to send trigv notification: read response body:") {
-		t.Fatalf("want a read error, got %v", err)
+	if err != nil {
+		t.Errorf("got %v, want nil", err)
 	}
 	if calls != 1 {
 		t.Errorf("requests = %d, want 1", calls)
-	}
-	if strings.Contains(err.Error(), testKey) {
-		t.Errorf("error leaks the key: %v", err)
 	}
 }
 

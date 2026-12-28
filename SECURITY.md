@@ -98,15 +98,16 @@ where notifications go. Areas of particular interest:
   token, not the private key. Apprise sends its optional HTTP Basic Auth
   credentials (`BasicAuthUser`/`BasicAuthPassword`) as an `Authorization: Basic` header when
   configured, never in the URL or body. Treat provider configuration as secret.
-- When a request fails in transit, or its response body cannot be read or closed,
-  `transport.Wrapper` returns a generic reason instead of the underlying error, which could contain
-  the destination URL. Error responses from a provider may include a short excerpt of the provider's
-  own error message. It is left out when the whole message holds a value of
-  `transport.Request.Secrets`, in which each HTTP provider names its secrets and the secret parts of
-  its URLs, or when the excerpt shares 8 or more consecutive characters with a secret found in the
-  request (a URL path segment, query value or userinfo, an `Authorization` or `X-Gotify-Key` value,
-  or a word of a string in a JSON body). The doc comment of `transport.Wrapper.Send` has the exact
-  rules.
+- When a request fails in transit, `transport.Wrapper` returns a generic reason instead of the
+  underlying error, which could contain the destination URL. `Send` never returns the underlying
+  error from reading a response body either: it goes by the status, or, for a status of 300 or
+  more, reports the cancellation if `ctx` ended. Error responses from a provider may include a short
+  excerpt of the provider's own error message. It is left out when the whole message holds a value
+  of `transport.Request.Secrets`, in which each HTTP provider names its secrets and the secret parts
+  of its URLs, or when the excerpt shares 8 or more consecutive characters with a secret found in
+  the request (a URL path segment, query value or userinfo, an `Authorization` or `X-Gotify-Key`
+  value, or a word of a string in a JSON body). The doc comment of `transport.Wrapper.Send` has the
+  exact rules.
 
 `providers/email` does not use `transport.Wrapper`: SMTP delivery is the host's `Mailer`.
 

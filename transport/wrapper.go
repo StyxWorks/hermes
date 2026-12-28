@@ -27,8 +27,8 @@ import (
 // by Send.
 const MaxRequestBodyBytes = 256 * 1024
 
-// MaxResponseBodyBytes is the maximum response payload size read from a
-// provider before Send gives up and returns an error.
+// MaxResponseBodyBytes is the maximum response payload size Send reads from a
+// provider. A longer body is not returned: see Result.ResponseBodyIncomplete.
 const MaxResponseBodyBytes = 1024 * 1024
 
 // ClientFactory builds the *http.Client used for outbound provider
@@ -95,11 +95,17 @@ type Result struct {
 	// StatusCode is the HTTP status code returned by the provider.
 	StatusCode int
 
-	// ResponseBody is the (size-capped) response body.
+	// ResponseBody is the whole response body, at most MaxResponseBodyBytes
+	// long. It is nil if ResponseBodyIncomplete is true.
 	ResponseBody []byte
 
 	// Attempts is how many HTTP requests were made, including retries.
 	Attempts int
+
+	// ResponseBodyIncomplete is true if the response body was longer than
+	// MaxResponseBodyBytes or could not be read to its end. The status still
+	// reports success, but whatever the body said is unknown.
+	ResponseBodyIncomplete bool
 }
 
 // wrapperConfig accumulates Option values before a Wrapper is constructed.
@@ -225,11 +231,15 @@ func NewWrapper(opts ...Option) *Wrapper {
 // CheckRedirect or has a Location that cannot be parsed, is not retried. Redirect
 // errors never include the target.
 // A nil error means the final response status was below 300.
+// It does not mean that the response body was read: see
+// Result.ResponseBodyIncomplete. Send can return it although ctx has ended.
 //
 // A final status of 300 or more is reported as "provider returned status N",
 // followed by ": " and a short excerpt of the response's error message when
-// there is one. The excerpt is left out in two cases. Both comparisons ignore
-// case and read the text as written and percent-decoded.
+// there is one.
+// The excerpt is left out if the response body is incomplete, and in the two
+// cases below. Both comparisons ignore case and read the text as written and
+// percent-decoded.
 //
 //   - The whole message, not only the excerpt cut from it, contains a value of
 //     req.Secrets. A value shorter than 8 characters counts only where no letter
@@ -251,24 +261,32 @@ func NewWrapper(opts ...Option) *Wrapper {
 // transforms a secret before echoing it, such as with HTML entities, "+" for a
 // space or a split value.
 //
-// A response body that cannot be read or closed is reported with a fixed
-// reason, never the underlying error's text.
+// The status decides the outcome even if the response body is longer than
+// MaxResponseBodyBytes or reading it fails, for example because of a client
+// timeout. A retryable status is retried as usual, a final status of 300 or
+// more is reported without an excerpt, and a status below 300 is a success with
+// Result.ResponseBodyIncomplete set, even if ctx ended during the read. The
+// exception is a status of 300 or more whose body cannot be read after ctx has
+// ended, described next. The underlying read error is never returned, and an
+// error from closing the body is ignored.
 //
-// Send stops waiting and retrying once ctx ends. A wait that is interrupted, or
-// an attempt that fails, including while the response body is being read, after
-// ctx has ended returns an error that errors.Is matches to context.Canceled or
-// context.DeadlineExceeded. A refused redirect keeps its own error, except that
-// when ctx has ended before the built-in validator can resolve the target's
-// host name, Send reports the cancellation instead. A response whose body has
-// been read keeps its own result unless a retry was about to wait.
+// Send stops waiting and retrying once ctx ends. After ctx has ended, a wait that
+// is interrupted, an attempt that gets no response, or a failure to read the body
+// of a response with a status of 300 or more returns an error that errors.Is
+// matches to context.Canceled or context.DeadlineExceeded. A refused redirect
+// keeps its own error, except that when ctx has ended before the built-in
+// validator can resolve the target's host name, Send reports the cancellation
+// instead. A response with a status below 300 is a success. Any other response
+// whose body was read to its end, or up to the size limit, keeps its status error
+// unless a retry was about to wait.
 //
 // The built-in validator's DNS lookup, for the destination or a redirect
 // target, stops when ctx ends. A validator supplied with WithURLValidator is
 // not interrupted, so Send waits for it to return.
 //
-// A context error does not mean the notification was not delivered. Such a match
-// does not always mean ctx ended: a client timeout while the response body is
-// being read matches context.DeadlineExceeded too.
+// A context error means that ctx ended, not that the notification was not
+// delivered: the provider may have accepted a request whose response did not
+// arrive in time. A client timeout is not reported as a context error.
 func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 	method := req.Method
 	switch method {
@@ -361,16 +379,11 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 		}
 
 		body, bodyErr := readCappedResponseBody(resp.Body)
-		closeErr := resp.Body.Close()
-		if bodyErr != nil {
-			// The read error can carry the context cause.
+		_ = resp.Body.Close() // The status decides the outcome.
+		if resp.StatusCode >= http.StatusMultipleChoices && bodyErr != nil && !errors.Is(bodyErr, errResponseTooLarge) {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return nil, cancelledError(ctxErr)
 			}
-			return nil, bodyErr
-		}
-		if closeErr != nil {
-			return nil, newBodyError("close", closeErr)
 		}
 
 		if retryAllowed(ctx, state, resp, nil) && attempt < w.retryPolicy.MaxAttempts {
@@ -389,9 +402,10 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 		}
 
 		return &Result{
-			StatusCode:   resp.StatusCode,
-			ResponseBody: body,
-			Attempts:     attempt,
+			StatusCode:             resp.StatusCode,
+			ResponseBody:           body,
+			Attempts:               attempt,
+			ResponseBodyIncomplete: bodyErr != nil,
 		}, nil
 	}
 
@@ -709,43 +723,22 @@ func extractProviderErrorHint(body []byte, secrets ...string) string {
 	return ""
 }
 
+// readCappedResponseBody returns the whole body, or a nil body with
+// errResponseTooLarge or the raw read error. The raw error can hold any text,
+// so Send must not return it.
 func readCappedResponseBody(body io.Reader) ([]byte, error) {
 	limited := io.LimitReader(body, MaxResponseBodyBytes+1)
 	content, err := io.ReadAll(limited)
 	if err != nil {
-		return nil, newBodyError("read", err)
+		return nil, err
 	}
 
 	if len(content) > MaxResponseBodyBytes {
-		return nil, fmt.Errorf("response payload exceeds maximum size")
+		return nil, errResponseTooLarge
 	}
 
 	return content, nil
 }
-
-// bodyError reports that a response body could not be read or closed. The
-// underlying error can hold any text, so it is not wrapped and only a fixed
-// reason is given.
-type bodyError struct {
-	message string
-	// ctxErr is the context sentinel the underlying error matched, or nil. A
-	// client timeout matches context.DeadlineExceeded.
-	ctxErr error
-}
-
-func newBodyError(operation string, err error) error {
-	e := &bodyError{message: operation + " response body: " + sanitizeTransportErrorReason(err)}
-	for _, sentinel := range []error{context.DeadlineExceeded, context.Canceled} {
-		if errors.Is(err, sentinel) {
-			e.ctxErr = sentinel
-		}
-	}
-	return e
-}
-
-func (e *bodyError) Error() string { return e.message }
-
-func (e *bodyError) Unwrap() error { return e.ctxErr }
 
 // cancelledError reports that the context ended. It wraps only the standard
 // context sentinel: the cause and the transport error may carry secrets.

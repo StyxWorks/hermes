@@ -252,40 +252,31 @@ type closeErrorBody struct {
 
 func (b closeErrorBody) Close() error { return b.err }
 
-func TestResponseBodyErrorsUseFixedReason(t *testing.T) {
-	// Neither the underlying error nor its text is passed on.
+func TestResponseBodyErrorsAreNeverReported(t *testing.T) {
+	// Only the status is reported, and the underlying error is not wrapped.
+	const want = "provider returned status 404"
 	underlying := errors.New("underlying detail /bot" + hintToken)
 	timeout := fmt.Errorf("%w: %w", underlying, context.DeadlineExceeded)
 	cancelled := fmt.Errorf("%w: %w", underlying, context.Canceled)
-	for name, tt := range map[string]struct {
-		body     io.ReadCloser
-		want     string
-		sentinel error
-	}{
-		"read":            {io.NopCloser(iotest.ErrReader(underlying)), "read response body: connection failed", nil},
-		"close":           {closeErrorBody{strings.NewReader("{}"), underlying}, "close response body: connection failed", nil},
-		"read timeout":    {io.NopCloser(iotest.ErrReader(timeout)), "read response body: request timed out", context.DeadlineExceeded},
-		"close cancelled": {closeErrorBody{strings.NewReader("{}"), cancelled}, "close response body: connection failed", context.Canceled},
+	for name, body := range map[string]io.ReadCloser{
+		"read":            io.NopCloser(iotest.ErrReader(underlying)),
+		"close":           closeErrorBody{strings.NewReader("{}"), underlying},
+		"read timeout":    io.NopCloser(iotest.ErrReader(timeout)),
+		"close cancelled": closeErrorBody{strings.NewReader("{}"), cancelled},
 	} {
 		rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			resp := statusResponse(r, http.StatusNotFound, "")
-			resp.Body = tt.body
+			resp.Body = body
 			return resp, nil
 		})
 		w := newTestWrapper(WithClientFactory(func(bool, int) *http.Client { return &http.Client{Transport: rt} }))
 		_, err := w.Send(context.Background(), Request{URL: hintURL})
-		if err == nil || err.Error() != tt.want {
-			t.Errorf("%s: got %v, want %q", name, err, tt.want)
+		if err == nil || err.Error() != want {
+			t.Errorf("%s: got %v, want %q", name, err, want)
 			continue
 		}
-		if errors.Is(err, underlying) {
-			t.Errorf("%s: the underlying error must not be wrapped", name)
-		}
-		if tt.sentinel != nil && !errors.Is(err, tt.sentinel) {
-			t.Errorf("%s: got %v, want a match for %v", name, err, tt.sentinel)
-		}
-		if tt.sentinel == nil && errors.Unwrap(err) != nil {
-			t.Errorf("%s: unexpected wrapped error %v", name, errors.Unwrap(err))
+		if wrapped := errors.Unwrap(err); wrapped != nil {
+			t.Errorf("%s: unexpected wrapped error %v", name, wrapped)
 		}
 	}
 }
