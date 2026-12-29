@@ -7,6 +7,13 @@ via [GoReleaser](https://goreleaser.com/) on every tagged release.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.17.1](https://github.com/StyxWorks/hermes/compare/v0.17.0...v0.17.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **deps:** update module github.com/xo/terminfo to v1.5.0 ([#344](https://github.com/StyxWorks/hermes/issues/344)) ([5ee640c](https://github.com/StyxWorks/hermes/commit/5ee640c189d0082d1d6ee4cfb7c998979f185ba8))
+
 ## [0.17.0](https://github.com/StyxWorks/hermes/compare/v0.16.0...v0.17.0) (2026-12-29)
 
 
