@@ -1,0 +1,105 @@
+name: PR triage
+
+# Assigns Wikid82 to every opened or reopened pull request and requests review
+# from Wikid82 on fork pull requests only.
+#
+# Uses `pull_request_target` so the job has write permissions for fork PRs.
+# This is safe because the workflow never checks out untrusted PR code, never
+# executes code from the PR, and never interpolates untrusted PR metadata into
+# shell commands — it only inspects structured `context.payload.pull_request`
+# fields via `actions/github-script`.
+#
+# Note: Pull requests opened by workflows using `GITHUB_TOKEN` (such as
+# release-please, promote-dev-to-main, and propagate-main-to-development) do
+# not trigger `pull_request_target`, so those in-repo workflows keep their own
+# `addAssignees` calls.
+
+on:
+  pull_request_target:
+    types: [opened, reopened]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  triage:
+    name: Assign PR and request review on forks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Assign PR and request fork review
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            if (!pr?.number) {
+              core.warning('No pull_request payload found; skipping triage.');
+              return;
+            }
+
+            const { owner, repo } = context.repo;
+            const maintainer = 'Wikid82';
+            const maintainerLower = maintainer.toLowerCase();
+
+            const assignees = Array.isArray(pr.assignees) ? pr.assignees : [];
+            const alreadyAssigned = assignees.some(
+              (a) => (a?.login || '').toLowerCase() === maintainerLower,
+            );
+
+            if (alreadyAssigned) {
+              core.info(`PR #${pr.number} is already assigned to ${maintainer}.`);
+            } else {
+              try {
+                await github.rest.issues.addAssignees({
+                  owner,
+                  repo,
+                  issue_number: pr.number,
+                  assignees: [maintainer],
+                });
+                core.info(`Assigned ${maintainer} to PR #${pr.number}.`);
+              } catch (err) {
+                core.warning(`Failed to add assignee to PR #${pr.number}: ${err.message}`);
+              }
+            }
+
+            const baseFullName = (pr.base?.repo?.full_name || `${owner}/${repo}`).toLowerCase();
+            const headFullName = (pr.head?.repo?.full_name || '').toLowerCase();
+            const isFork = !headFullName || headFullName !== baseFullName;
+
+            if (!isFork) {
+              core.info(`PR #${pr.number} is an in-repo PR (${headFullName}); skipping review request.`);
+              return;
+            }
+
+            const authorLogin = (pr.user?.login || '').toLowerCase();
+            if (authorLogin === maintainerLower) {
+              core.info(`PR #${pr.number} is authored by ${maintainer}; skipping self-review request.`);
+              return;
+            }
+
+            const requestedReviewers = Array.isArray(pr.requested_reviewers) ? pr.requested_reviewers : [];
+            const alreadyRequested = requestedReviewers.some(
+              (r) => (r?.login || '').toLowerCase() === maintainerLower,
+            );
+            if (alreadyRequested) {
+              core.info(`Review from ${maintainer} is already requested on PR #${pr.number}.`);
+              return;
+            }
+
+            try {
+              await github.rest.pulls.requestReviewers({
+                owner,
+                repo,
+                pull_number: pr.number,
+                reviewers: [maintainer],
+              });
+              core.info(`Requested review from ${maintainer} on fork PR #${pr.number}.`);
+            } catch (err) {
+              core.warning(`Failed to request reviewer on PR #${pr.number}: ${err.message}`);
+            }
