@@ -279,8 +279,8 @@ func NewWrapper(opts ...Option) *Wrapper {
 // application/x-www-form-urlencoded, in any case and with any parameters. Each
 // value counts as sent and, decoded, by its whitespace-separated words; a pair
 // without "=" counts whole, and field names are not compared. In a value that is
-// a JSON object or array, the words of its strings count, also as JSON escapes
-// them.
+// a JSON object or array, the words of its strings count, also as Go's
+// encoding/json writes them.
 //
 // The values of req.CustomHeaders named Content-Type, Accept and User-Agent are
 // ordinary text and are not compared. From the other values these parts count

@@ -36,7 +36,7 @@ func TestHintPlusIsReadAsSpace(t *testing.T) {
 func TestHintDroppedForFormBodyEchoes(t *testing.T) {
 	const token = "tok+en/1=&x9"
 	req := formRequest("message=disk+is+full&token=" + neturl.QueryEscape(token) +
-		"&data=" + neturl.QueryEscape(`{"key":"nested-secret-value","list":["ab\u0026cd123"]}`))
+		"&data=" + neturl.QueryEscape(`{"key":"nested-secret-value","list":["ab&cd123"]}`))
 
 	wantDropped(t, "raw", req, "bad token "+token)
 	wantDropped(t, "encoded", req, "bad token "+neturl.QueryEscape(token))
@@ -50,6 +50,8 @@ func TestHintFormPairsAndNumbers(t *testing.T) {
 	wantDropped(t, "pair without a value", formRequest("a=1&zyxwvutsrq"), "bad zyxwvutsrq")
 	wantDropped(t, "top-level number", formRequest("account=1234567890"), "no account 1234567890")
 	wantDropped(t, "word of a value", formRequest("note=use+abcdefgh12345678+now"), "bad abcdefgh12345678")
+	// Every word is short, so only the value as sent can match.
+	wantDropped(t, "value as sent", formRequest("note=my+pw+ab12"), "bad my+pw+ab12")
 }
 
 func TestHintKeptForOrdinaryFormText(t *testing.T) {
