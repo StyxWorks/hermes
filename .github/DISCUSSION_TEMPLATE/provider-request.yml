@@ -1,0 +1,71 @@
+title: "[Provider Request]: "
+labels: ["provider-request", "enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for suggesting a new provider! Please search existing discussions first and upvote any matching requests instead of creating a duplicate.
+
+  - type: input
+    id: provider-name
+    attributes:
+      label: Provider / Service Name
+      description: Official name of the service, platform, or provider.
+      placeholder: "e.g., Gotify, ntfy, Matrix, Pushover"
+    validations:
+      required: true
+
+  - type: input
+    id: provider-url
+    attributes:
+      label: Official Website & API / Documentation URL
+      description: Link to the service homepage and developer/API docs.
+      placeholder: "https://example.com"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: auth-method
+    attributes:
+      label: Authentication / Integration Method
+      description: How does the service authenticate or receive payloads?
+      options:
+        - Webhook URL
+        - API Key / Bearer Token
+        - Basic Auth (Username & Password)
+        - OAuth2
+        - SMTP / Email Relay
+        - Other / Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: configuration-details
+    attributes:
+      label: Required Parameters & Payload Format
+      description: List any required fields (e.g., Chat ID, Topic, Channel, Priority) or sample JSON/HTTP payload.
+      placeholder: |
+        Required fields:
+        - API Token
+        - Channel ID
+      render: yaml
+    validations:
+      required: false
+
+  - type: textarea
+    id: use-case
+    attributes:
+      label: Use Case & Additional Context
+      description: Why would this provider be useful, and are there any self-hosted/cloud nuances or rate limits to know about?
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Pre-submission Checklist
+      options:
+        - label: I searched existing Discussions to verify this provider hasn't already been requested.
+          required: true
+
+      
