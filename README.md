@@ -85,7 +85,7 @@ func main() {
 }
 ```
 
-Every provider package follows the same shape: a `Config` struct, `New(cfg, wrapper) *Client`, and
+Every HTTP-based provider package follows the same shape: a `Config` struct, `New(cfg, wrapper) *Client`, and
 `(*Client).Send(ctx, notify.Message) error` — implementing the shared `notify.Sender` interface, so
 a caller that fans a notification out to several configured destinations can treat them uniformly:
 
@@ -165,8 +165,15 @@ settings and returns a `*notify.SettingError` naming the key. **Upgrading:** it 
 settings that it used to accept; see [Describing providers](./docs/INTEGRATION.md#describing-providers).
 
 `providers/all` holds the providers of the root module only. A provider shipped as its own module
-needs its own blank import as well (there is none yet; `providers/matrix/e2ee` is an encryptor, not a
-provider).
+needs its own blank import as well. [`providers/mqtt`](./docs/providers/mqtt.md) (experimental, not
+released yet) is one:
+
+```go
+import _ "github.com/styxworks/hermes/providers/mqtt" // registers "mqtt"
+```
+
+It connects through a dialer that you supply, not through the `transport.Wrapper`, so the Wrapper's
+policy covers the HTTP providers only.
 
 ## Transport: SSRF-safe dispatch with retries
 
@@ -336,4 +343,6 @@ vulnerabilities list, and what the built-in SSRF protection does and does not co
 
 MIT — see [LICENSE](./LICENSE). The optional
 [Matrix encryption module](./providers/matrix/e2ee/README.md#dependencies-and-licences) depends on
-`maunium.net/go/mautrix` and `go.mau.fi/util`, which are MPL-2.0.
+`maunium.net/go/mautrix` and `go.mau.fi/util`, which are MPL-2.0. The
+[MQTT module](./providers/mqtt/README.md#dependencies-and-licences) depends on
+`github.com/coder/websocket`, which is ISC.

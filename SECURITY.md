@@ -69,6 +69,20 @@ where notifications go. Areas of particular interest:
   `http.Transport` with a proxy, only the proxy's address is checked.
 - Replacing or clearing its `ControlContext` removes the check.
 
+**MQTT (`providers/mqtt`, a separate module)**
+
+- It connects only through the host's `Dialer`, which is the whole network policy: the module checks
+  no address, and the `Wrapper`, `URLValidator` and `ClientFactory` do not apply. A custom dialer
+  is not checked at all: it must itself refuse private addresses and stop DNS rebinding.
+  `transport.NewDialer` does both.
+- Plaintext `mqtt` and `ws` are refused unless the host sets `AllowPlaintext`, which sends the
+  password and message in clear text. TLS is 1.2 or later, always verified.
+- Reads from the broker are bounded: fixed four-byte replies, and over WebSocket at most 8 KiB of
+  handshake response, 64 KiB after it, 4 KiB a message and 32 messages. Redirects are not followed.
+- Errors do not quote settings or anything the broker sent, except that template errors can quote a
+  custom template.
+- It has not been tried against a real broker.
+
 **Custom request headers (`transport.Request.CustomHeaders`, webhook `headers`)**
 
 - `Request.Headers` stays limited to an allowlist. `CustomHeaders` is for names that a host's user
@@ -152,7 +166,8 @@ where notifications go. Areas of particular interest:
   [form body](docs/providers/webhook.md#form-bodies). `{{toJSON .Data}}` as the whole template lets
   the data choose the field names.
 
-`providers/email` does not use `transport.Wrapper`: SMTP delivery is the host's `Mailer`.
+`providers/email` does not use `transport.Wrapper`: SMTP delivery is the host's `Mailer`. Neither
+does `providers/mqtt`, which sends the user name and password in its `CONNECT` packet.
 
 **Limits of secret redaction.** Do not treat errors as guaranteed free of secrets:
 
@@ -203,6 +218,8 @@ Limits of that result:
   dependencies) into a host that uses it. The dated result above predates it. On 2026-12-24
   govulncheck 1.11.0 and Grype 0.124.0 reported no vulnerabilities with it included, and Semgrep no
   findings; Trivy was not run.
+- The separate `providers/mqtt` module compiles `github.com/coder/websocket` into a host that uses
+  it. The dated result above predates it.
 - The documentation site's Python requirements pin only the direct dependency, so its transitive
   dependencies are not covered.
 
@@ -244,5 +261,5 @@ scanner runs.
 | govulncheck | Go module at a pinned version | No cosign signature check. Installed with `go install`, which verifies modules against the Go checksum database by default. |
 
 CodeQL runs separately. Its Go extractor can lag behind the Go version in `go.mod`, in which case a
-passing run has not analysed the code. It does not count as covering `providers/matrix/e2ee` until a
-run's log shows that module analysed.
+passing run has not analysed the code. It does not count as covering `providers/matrix/e2ee` or
+`providers/mqtt` until a run's log shows that module analysed.

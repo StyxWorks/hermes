@@ -2,8 +2,40 @@
 // message to a topic on a broker, over TCP or WebSocket, with or without TLS.
 // Each Send opens its own connection and only publishes. No proxy is used.
 //
-// It is a module of its own and is not part of providers/all. The host supplies
-// the Dialer, which alone decides which addresses can be reached.
+// It is experimental: it has not been tried against a real broker.
+//
+// It is a module of its own and is not part of providers/all. To construct it
+// with notify.New, import it for its registration:
+//
+//	import _ "github.com/styxworks/hermes/providers/mqtt"
+//
+// # Network
+//
+// The host supplies the Dialer, which alone decides which addresses can be
+// reached; a transport.Wrapper does not apply. transport.NewDialer allows public
+// addresses only. A broker on a private network needs an allowed prefix, which
+// exposes every port of every address in it.
+//
+// Plaintext mqtt and ws need Config.AllowPlaintext. TLS is 1.2 or later and
+// always verified; Config.CACert replaces the system roots. Client certificates
+// are not supported.
+//
+// # Delivery
+//
+// At QoS 1, the default, success means that the broker acknowledged the
+// message; at QoS 0, only that it was written. Neither shows that anyone
+// receives it. One Send never publishes twice: an error reading "delivery
+// unknown" means that the broker may or may not have the message, and sending
+// again may duplicate it. A broker may close the connection instead of
+// acknowledging a publish it does not authorise, which reads the same.
+//
+// Each Send uses a random client identifier unless Config.ClientID is set. A
+// broker drops a connection when another uses the same one, so concurrent Sends
+// with a fixed one can fail.
+//
+// # Dependencies
+//
+// WebSocket framing is by github.com/coder/websocket (ISC licence).
 package mqtt
 
 import (

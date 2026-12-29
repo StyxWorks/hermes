@@ -82,7 +82,7 @@ lifecycle, your background job scheduler, or your config file format.
 
 The module has zero database/framework/HTTP-server knowledge by design: every environment-specific
 concern is a constructor-injected interface (`transport.ClientFactory`, `transport.URLValidator`,
-`email.Mailer`, `email.TemplateRenderer`, `matrix.Encryptor`). This is what makes it equally usable from a Gin+GORM web
+`email.Mailer`, `email.TemplateRenderer`, `matrix.Encryptor`, `mqtt.Dialer`). This is what makes it equally usable from a Gin+GORM web
 app, a CLI tool, or a serverless function — nothing in the module assumes any of those. It's also
 why the provider registry (`notify.New`) accepts a generic `map[string]any` rather than forcing a
 specific config-file format, struct tag convention, or framework binding: the registry boundary has
@@ -118,6 +118,14 @@ Both are equally supported; neither requires a different `notify.Register`/`New`
 `providers/all` if you want a new provider to become available automatically after a `go get`
 version bump with no code change on your side; hand-pick if you'd rather that be a deliberate,
 reviewed decision.
+
+`providers/all` holds the root module's providers only. `mqtt` is a module of its own
+(experimental, not released yet), so add it and import it separately; see
+[The dialer seam](#the-dialer-seam):
+
+```go
+import _ "github.com/styxworks/hermes/providers/mqtt"
+```
 
 **3. Build a shared `transport.Wrapper` once, at startup:**
 
@@ -252,6 +260,36 @@ implementation ships as a separate Go module,
 no new dependencies; its `Store` and `OnSkipped` are seams that you supply. The contract and examples
 are on [the Matrix page](providers/matrix.md#end-to-end-encryption).
 
+### The dialer seam
+
+A provider described as `notify.ConnectionDirect` speaks its own protocol, over a connection that a
+dialer of yours opens. `mqtt` is the one so far:
+
+```go
+type Dialer interface {
+	DialContext(ctx context.Context, network, address string) (net.Conn, error)
+}
+```
+
+Pass it as `mqtt.Config.Dialer` or `config["dialer"]`. It is required, and it is the whole network
+policy of that provider: your `Wrapper`, `ClientFactory` and `URLValidator` do not apply. Use the
+[guarded dialer](#guarded-dialer), or your own that checks the address it really connects to:
+
+```go
+sender, err := notify.New("mqtt", map[string]any{
+	"dialer":     transport.NewDialer(),
+	"broker_url": "mqtts://broker.example.com",
+	"topic":      "alerts/hermes",
+})
+```
+
+See [the MQTT page](providers/mqtt.md) for private networks, plaintext (`allow_plaintext`, which
+your code decides) and what a successful `Send` means.
+
+**Upgrading:** if you offer every `notify.RegisteredTypes()` entry without filtering on
+`Connection`, `mqtt` appears once you import it, and fails with a `dialer` error until you supply
+one.
+
 ### Calling a provider's API yourself
 
 An encryptor, or other code of yours that must call a provider's API, can get a guarded client from
@@ -347,8 +385,9 @@ a limit returns an error and sends nothing.
 
 ### Cancellation and deadlines
 
-`transport.Wrapper.Send`, and so every provider except email, stops waiting and retrying once `ctx`
-ends, including in the middle of a backoff delay. `providers/email` passes `ctx` to your `Mailer`,
+`transport.Wrapper.Send`, and so every HTTP-based provider, stops waiting and retrying once `ctx`
+ends, including in the middle of a backoff delay. `providers/mqtt` does the same over your dialer's
+connection. `providers/email` passes `ctx` to your `Mailer`,
 and `providers/matrix` passes it to your `Encryptor`; each decides how to honor it.
 
 The destination is validated before anything is sent, and each redirect target again. The built-in
@@ -402,7 +441,7 @@ change it to match the URL as configured. If a server now rejects a literal `[` 
 
 ### Redirects
 
-`transport.Wrapper`, and so every provider except email, follows only `307` and `308` redirects,
+`transport.Wrapper`, and so every HTTP-based provider, follows only `307` and `308` redirects,
 which keep the method (`POST` or `PUT`) and body. A nil error means the final response status was
 below `300` and not `101`.
 
@@ -492,8 +531,8 @@ Rules for your side:
 - Offer a provider only if you support its `Connection` and can meet its `HostCode`. `http` sends
   through your `*transport.Wrapper`; `host` hands the message to your code (email's `Mailer`);
   `direct` means the provider opens its own connection through a dialer you supply, so your
-  `Wrapper` and `URLValidator` do not apply to it (no built-in provider is `direct` yet; see
-  [Guarded dialer](#guarded-dialer)). Treat a provider as a public service unless `SelfHosted`.
+  `Wrapper` and `URLValidator` do not apply to it (`mqtt` is the one so far; see
+  [The dialer seam](#the-dialer-seam)). Treat a provider as a public service unless `SelfHosted`.
 - Treat an unknown `Connection` or `InputType` as unsupported, and list an unknown `Category` under
   "other". The first category decides where a provider is listed.
 - Pass each setting as the Go type of its `Type`. `nil` or an absent key is unset (except `matrix`'s
