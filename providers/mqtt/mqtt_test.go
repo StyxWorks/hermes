@@ -508,8 +508,11 @@ func TestSettings(t *testing.T) {
 		"long ca":          {"ca_cert", func(c *Config) { c.CACert = ca.pem + long }},
 		"no url":           {"broker_url", func(c *Config) { c.BrokerURL = " " }},
 		"unparseable url":  {"broker_url", func(c *Config) { c.BrokerURL = "mqtts://marker host" }},
-		"ws":               {"broker_url", func(c *Config) { c.BrokerURL, c.AllowPlaintext = "ws://marker", true }},
-		"wss":              {"broker_url", func(c *Config) { c.BrokerURL = "wss://marker" }},
+		"ws plaintext":     {"broker_url", func(c *Config) { c.BrokerURL = "ws://marker" }},
+		"ws query":         {"broker_url", func(c *Config) { c.BrokerURL = "wss://marker/a?x=1" }},
+		"ws fragment":      {"broker_url", func(c *Config) { c.BrokerURL = "wss://marker/a#" }},
+		"ws userinfo":      {"broker_url", func(c *Config) { c.BrokerURL = "wss://marker@host/a" }},
+		"ws bad ca":        {"ca_cert", func(c *Config) { c.BrokerURL, c.CACert = "wss://marker", "marker" }},
 		"tcp":              {"broker_url", func(c *Config) { c.BrokerURL = "tcp://marker" }},
 		"no host":          {"broker_url", func(c *Config) { c.BrokerURL = "mqtts://:8883" }},
 		"opaque":           {"broker_url", func(c *Config) { c.BrokerURL = "mqtts:marker" }},
@@ -567,9 +570,13 @@ func TestSettingsAccepted(t *testing.T) {
 		"mqtts://[2001:db8::1]":           "[2001:db8::1]:8883",
 		"mqtts://[2001:db8::1]:1":         "[2001:db8::1]:1",
 		"mqtts://xn--bcher-kva.example":   "xn--bcher-kva.example:8883",
+		"wss://broker.example.com":        "broker.example.com:443",
+		"wss://broker.example.com/mqtt":   "broker.example.com:443",
+		"ws://broker.example.com/a/b":     "broker.example.com:80",
+		"ws://[2001:db8::1]:9001/mqtt":    "[2001:db8::1]:9001",
 	} {
 		cfg := Config{BrokerURL: url, Topic: "$SYS//a", AllowPlaintext: true, ClientID: "any id é"}
-		if strings.HasPrefix(url, "mqtt://") {
+		if strings.HasPrefix(url, "mqtt://") || strings.HasPrefix(url, "ws://") {
 			cfg.CACert = "ignored for plaintext"
 		} else {
 			cfg.CACert = ca.pem

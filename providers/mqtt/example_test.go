@@ -26,12 +26,12 @@ func ExampleNew() {
 	}
 }
 
-// Publish to a broker on a private network. Every port of every address in the
+// Publish over WebSocket to a broker on a private network. Every port of every address in the
 // allowed prefix can then be reached, so keep it as narrow as you can.
 func ExampleNew_privateNetwork() {
 	sender := mqtt.New(mqtt.Config{
 		Dialer:    transport.NewDialer(netip.MustParsePrefix("192.168.1.0/24")),
-		BrokerURL: "mqtts://broker.home.example:8883",
+		BrokerURL: "wss://broker.home.example:8884/mqtt",
 		Topic:     "alerts/hermes",
 		Username:  "not-a-real-user",
 		Password:  "not-a-real-password",

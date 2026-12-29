@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"strconv"
 	"syscall"
 	"time"
@@ -124,6 +125,24 @@ func tlsFailure(err error) *failure {
 	case isTimeout(err):
 		f.reason, f.retry = reasonTimeout, true
 	case isDropped(err):
+		f.reason, f.retry = reasonFailed, true
+	}
+	return f
+}
+
+// handshakeFailure is a failed WebSocket handshake. Only a lost connection and
+// the statuses 429 and 5xx are retried.
+func handshakeFailure(u *upgrader) *failure {
+	f := &failure{stage: stageConnect, reason: "websocket handshake failed"}
+	switch {
+	case u.in.hit:
+	case u.status == http.StatusSwitchingProtocols:
+	case u.status != 0:
+		f.reason += " with status " + strconv.Itoa(u.status)
+		f.retry = u.status == http.StatusTooManyRequests || u.status/100 == 5
+	case isTimeout(u.ioErr):
+		f.reason, f.retry = reasonTimeout, true
+	default:
 		f.reason, f.retry = reasonFailed, true
 	}
 	return f

@@ -43,6 +43,7 @@ type broker struct {
 	mu      sync.Mutex
 	conns   int
 	packets [][][]byte // by connection
+	frames  [][]byte   // WebSocket frames received: first byte, then payload
 }
 
 // session is one accepted connection.
@@ -51,6 +52,7 @@ type session struct {
 	index int
 	conn  net.Conn
 	r     io.Reader
+	ws    bool // send wraps each packet in a binary message
 }
 
 func newBroker(t *testing.T, tlsConfig *tls.Config, handle func(s *session)) *broker {
@@ -144,7 +146,15 @@ func (s *session) read() []byte {
 	return packet
 }
 
-func (s *session) send(p []byte) { _, _ = s.conn.Write(p) }
+func (s *session) send(p []byte) {
+	if s.ws {
+		p = frame(0x82, p)
+	}
+	s.write(p)
+}
+
+// write sends bytes as they are.
+func (s *session) write(p []byte) { _, _ = s.conn.Write(p) }
 
 // hold reads until the client closes or the connection deadline passes.
 func (s *session) hold() { _, _ = io.Copy(io.Discard, s.r) }
@@ -241,6 +251,7 @@ type spyDialer struct {
 	failWrite int
 
 	mu        sync.Mutex
+	read      int // bytes read from every connection
 	dials     int
 	deadlines int // dials whose ctx had a deadline
 	open      int // connections not yet closed
@@ -274,6 +285,20 @@ type spyConn struct {
 	d      *spyDialer
 	writes int
 	once   sync.Once
+}
+
+func (c *spyConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.d.mu.Lock()
+	c.d.read += n
+	c.d.mu.Unlock()
+	return n, err
+}
+
+func (d *spyDialer) consumed() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.read
 }
 
 func (c *spyConn) Write(p []byte) (int, error) {

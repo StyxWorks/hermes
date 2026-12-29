@@ -1,6 +1,6 @@
 // Package mqtt implements notify.Sender for MQTT 3.1.1: it publishes one
-// message to a topic on a broker, over TCP or TLS. Each Send opens its own
-// connection and only publishes.
+// message to a topic on a broker, over TCP or WebSocket, with or without TLS.
+// Each Send opens its own connection and only publishes. No proxy is used.
 //
 // It is a module of its own and is not part of providers/all. The host supplies
 // the Dialer, which alone decides which addresses can be reached.
@@ -13,6 +13,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"io"
 	mathrand "math/rand/v2"
 	"net"
 	"net/url"
@@ -55,8 +56,11 @@ type Config struct {
 	// Dialer opens the connection. Required.
 	Dialer Dialer
 
-	// BrokerURL is "mqtts://host[:port]" (TLS, port 8883) or
-	// "mqtt://host[:port]" (plaintext, port 1883, needs AllowPlaintext).
+	// BrokerURL is one of "mqtts://host[:port]" (TLS, port 8883),
+	// "mqtt://host[:port]" (plaintext, port 1883), "wss://host[:port][/path]"
+	// (WebSocket over TLS, port 443) or "ws://host[:port][/path]" (WebSocket,
+	// port 80). The plaintext mqtt and ws need AllowPlaintext. A WebSocket path
+	// is used as written; many brokers want "/mqtt", which is not added.
 	// Required.
 	BrokerURL string
 
@@ -82,11 +86,11 @@ type Config struct {
 	// so concurrent Sends with a fixed one can fail.
 	ClientID string
 
-	// CACert holds PEM certificates that replace the system roots for mqtts.
-	// Optional; ignored for mqtt.
+	// CACert holds PEM certificates that replace the system roots for mqtts
+	// and wss. Optional; ignored for mqtt and ws.
 	CACert string
 
-	// AllowPlaintext allows mqtt URLs, which send the password in clear text.
+	// AllowPlaintext allows mqtt and ws URLs, which send the password in clear text.
 	// It is the host's choice.
 	AllowPlaintext bool
 
@@ -116,8 +120,9 @@ func New(cfg Config) *Client {
 
 // target is where and how to connect, as validate reads it from a Config.
 type target struct {
-	address string
-	tls     *tls.Config // nil for plaintext
+	address   string
+	tls       *tls.Config // nil for plaintext
+	webSocket string      // URL; empty for plain MQTT
 }
 
 // validate checks the settings, offline.
@@ -150,16 +155,18 @@ func (c Config) validate() (target, error) {
 		return invalid("client_id", "mqtt client ID must be UTF-8 without control characters, at most 65535 bytes")
 	}
 
-	secure := u.Scheme == "mqtts"
+	secure := u.Scheme == "mqtts" || u.Scheme == "wss"
 	port := u.Port()
-	switch {
-	case port != "":
-	case secure:
-		port = "8883"
-	default:
-		port = "1883"
+	if port == "" {
+		port = defaultPorts[u.Scheme]
 	}
 	b := target{address: net.JoinHostPort(u.Hostname(), port)}
+	if isWebSocket(u.Scheme) {
+		b.webSocket = (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}).String()
+		if u.Path == "" {
+			b.webSocket += "/"
+		}
+	}
 	if !secure {
 		if !c.AllowPlaintext {
 			return invalid("broker_url", "mqtt broker URL uses plaintext, which is not allowed")
@@ -176,6 +183,11 @@ func (c Config) validate() (target, error) {
 	}
 	return b, nil
 }
+
+// defaultPorts holds the schemes a broker URL can have.
+var defaultPorts = map[string]string{"mqtt": "1883", "mqtts": "8883", "ws": "80", "wss": "443"}
+
+func isWebSocket(scheme string) bool { return scheme == "ws" || scheme == "wss" }
 
 // isNilDialer reports whether d is nil, or holds a nil pointer or func.
 func isNilDialer(d Dialer) bool {
@@ -202,8 +214,8 @@ func checkURL(raw string) (*url.URL, error) {
 	}
 	host := u.Hostname()
 	switch {
-	case u.Scheme != "mqtt" && u.Scheme != "mqtts":
-		return nil, errors.New("mqtt broker URL must use mqtt or mqtts")
+	case defaultPorts[u.Scheme] == "":
+		return nil, errors.New("mqtt broker URL must use mqtt, mqtts, ws or wss")
 	case host == "":
 		return nil, errors.New("mqtt broker URL has no host name")
 	case u.User != nil:
@@ -211,7 +223,7 @@ func checkURL(raw string) (*url.URL, error) {
 	// url.Parse drops a bare "#".
 	case u.RawQuery != "" || u.ForceQuery || strings.Contains(raw, "#"):
 		return nil, errors.New("mqtt broker URL must not contain a query or fragment")
-	case u.EscapedPath() != "" && u.EscapedPath() != "/":
+	case !isWebSocket(u.Scheme) && u.EscapedPath() != "" && u.EscapedPath() != "/":
 		return nil, errors.New("mqtt broker URL must not contain a path")
 	case strings.Contains(host, "%"):
 		return nil, errors.New("mqtt broker URL must not contain an IPv6 zone")
@@ -346,10 +358,20 @@ func (c *Client) attempt(ctx context.Context, b target, connect, publish []byte,
 		conn = secured
 	}
 
-	if _, err := conn.Write(connect); err != nil {
+	var link io.ReadWriter = conn
+	if b.webSocket != "" {
+		ws, f := openWebSocket(ctx, b.webSocket, conn, raw)
+		if f != nil {
+			return f
+		}
+		defer func() { _ = ws.conn.CloseNow() }()
+		link = ws
+	}
+
+	if _, err := link.Write(connect); err != nil {
 		return connectFailure(err)
 	}
-	code, err := readConnAck(conn)
+	code, err := readConnAck(link)
 	if err != nil {
 		return connectFailure(err)
 	}
@@ -359,15 +381,15 @@ func (c *Client) attempt(ctx context.Context, b target, connect, publish []byte,
 
 	// From here on a retry could publish twice.
 	unknown := &failure{stage: stagePublish, reason: reasonUnknown}
-	if _, err := conn.Write(publish); err != nil {
+	if _, err := link.Write(publish); err != nil {
 		return unknown
 	}
 	if qos > 0 {
-		if err := readPubAck(conn); err != nil {
+		if err := readPubAck(link); err != nil {
 			return unknown
 		}
 	}
 	// The message is delivered; a failure to say goodbye changes nothing.
-	_, _ = conn.Write(disconnectPacket)
+	_, _ = link.Write(disconnectPacket)
 	return nil
 }
