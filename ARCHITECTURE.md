@@ -18,6 +18,8 @@ It has four layers:
    HTTP-based provider dispatches through: destination validation, retry/backoff, redirect
    re-validation, and request/response size caps. `Wrapper.HTTPClient` gives code that speaks a
    provider's API itself a guarded `*http.Client` under the same validator and client factory.
+   `transport.NewDialer` is a `*net.Dialer` that applies the built-in address rules at dial time, for
+   a host's `ClientFactory` or a protocol other than HTTP.
 3. **`providers/*`** — one package per notification service (`apprise`, `discord`, `slack`,
    `gotify`, `notifiarr`, `pushover`, `ntfy`, `telegram`, `pinglet`, `trigv`, `matrix`, `webhook`,
    `email`, `webpush`), each exposing a typed `Config` struct, a `New(...)` constructor, and a
@@ -319,6 +321,12 @@ Compatibility:
   a `FormerKeys` entry, which is never removed; `regconfig.CheckFormerKeys` then rejects the old key
   with an error naming the new one. Removing or renaming a choice value is breaking too.
   `providers/all/testdata/settings.golden` records these names.
+- Every internal identifier that a released nested module uses is **additive-only**, in signature and
+  in the behaviour relied on. A host that updates the root module alone builds the released nested
+  module against the new internals, so a changed signature would break that host's build. To change
+  one, add a new identifier. `providers/all/nested_api_test.go` pins the signatures; a nested module
+  uses no internal identifier that is not listed there, and a new one is listed, in a released root,
+  first.
 
 Setting names for new providers (the config map key is the snake_case form of the `Config` field
 name, §3.5):
@@ -338,14 +346,16 @@ in `providers/all` or in any category list built from it, so a host imports it s
 the construction and conformance checks itself.
 
 **Network connections.** HTTP providers go through `Wrapper.Send` or `Wrapper.HTTPClient`. For any
-provider whose connection is neither `http` nor `host` (there is none yet):
+provider whose connection is neither `http` nor `host`, described as `notify.ConnectionDirect`
+(there is none yet):
 
 - its factory requires a host-supplied `"dialer"` object setting with the shape
   `DialContext(ctx context.Context, network, address string) (net.Conn, error)`, with no default
   `net.Dialer`;
 - every connection it or its libraries open goes through it (a library that cannot take one is not
-  used), and it passes the host name, so that the host checks the address it dials;
-- the seam and a new `Connection` value are added with the first such provider.
+  used), and it passes the host name, so that the host checks the address it dials
+  (`transport.NewDialer` is the ready-made guarded dialer);
+- the provider's dialer interface is added with the provider.
 
 ### 3.11 Describing a provider
 

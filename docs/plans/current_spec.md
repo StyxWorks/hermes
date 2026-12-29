@@ -1,352 +1,605 @@
-# Spec: form-encoded bodies for `providers/webhook` (issue #234, HTTP/Form)
+# Spec: MQTT provider (issue #235)
 
-Branch: `feat/webhook-form`, stacked on `feat/webhook-custom-headers` (PR #328, not yet merged).
-The maintainer asked to start the issue; implementation waits for approval of this plan.
+The maintainer asked to start the issue and has decided: `providers/mqtt` is a **nested module**
+using `github.com/coder/websocket`, with our own MQTT packet code. Implementation waits for
+approval of the rest of this plan.
+
+Two PRs (section 6): root changes on `feat/mqtt-provider` and a release, then the module.
 
 ## 1. Introduction
 
-`providers/webhook` sends only JSON. Legacy and simple endpoints (PHP scripts, older gateways)
-expect `application/x-www-form-urlencoded`. This plan adds one setting that sends the rendered
-template as a form, and makes error redaction understand form-encoded text.
+Add `providers/mqtt`, a Go module of its own (like `providers/matrix/e2ee`) holding a `notify.Sender` that publishes one message to an MQTT topic on a broker.
+Per the maintainer's comment on #235: **MQTT 3.1.1, over TCP and over WebSocket**. In scope because
+the maintainer asked to start #235 (part of #116).
 
-In scope because the maintainer asked to start issue #234 (part of #116) and, on #308, said it gets
-its own PR, next.
+The provider only publishes. It opens a connection, sends `CONNECT`, one `PUBLISH` and
+`DISCONNECT`, and closes it.
 
-Out of scope: `GET`, `PATCH`, `multipart/form-data`, file uploads, a separate package, settings
-that rename or add form fields, changes to JSON mode, redirects or retries.
+### 1.1 Decisions at a glance
+
+Decided by the maintainer:
+
+- Nested module `github.com/styxworks/hermes/providers/mqtt`.
+- WebSocket by `github.com/coder/websocket`.
+- Our own publish-only MQTT code. No paho (it requires `gorilla/websocket`, which Charon dropped as
+  unmaintained; Charon now uses `coder/websocket`), no gorilla.
+
+Recommended, **not yet approved** (section 7):
+
+| Topic | Recommendation | Alternative (not chosen) |
+|---|---|---|
+| Network seam | Required host-supplied `mqtt.Dialer`; `transport.NewDialer` is the ready-made safe one | Optional dialer with a public-only default |
+| Private brokers | `transport.NewDialer(prefixes...)` | A user-facing "allow private network" setting (unsafe) |
+| Plaintext | Refused unless the host sets `allow_plaintext` | Choosing `mqtt://` is consent enough |
+| TLS | TLS 1.2+, system roots or a `ca_cert` PEM that replaces them; no skip-verify | Host-supplied `*tls.Config` |
+| Auth | User name and password | Also client certificates |
+| QoS | 0 and 1, default 1 | Also QoS 2 |
+| Retries | Only while no `PUBLISH` byte has been written | Retry QoS 1 after publishing too |
+| Payload | The shared JSON templates | Any rendered text |
 
 ## 2. Research findings
 
 ### 2.1 This module
 
-- `webhook.Send` renders a template, requires valid JSON, and sends it with
-  `Content-Type: application/json`. A `Content-Type` line in `Config.Headers` replaces that and does
-  not change the body.
-- `webhook.Config` holds strings only, so it is comparable.
-- `transport.Wrapper.Send` accepts any body up to 256 KiB, only `POST` and `PUT`, and allows
-  `Content-Type` through both `Headers` and `CustomHeaders`.
-- Redaction of the provider error excerpt (`transport/hint_filter.go`) has two gaps for forms:
-  - `requestSecrets` collects body words only from a JSON body. A form body yields nothing, so an
-    echoed token from the body would be shown.
-  - `messageHoldsSecret` and `hintRepeatsSecret` read the text as written and percent-decoded.
-    Neither reads `+` as a space. The `Send` doc comment lists this as a limit.
-- The response excerpt still comes only from a JSON error response. This plan does not change that.
-- `providers/apprise` already has a setting `format`, which means text, Markdown or HTML.
-- `url.ParseQuery` limits the number of parameters in current Go releases, so redaction must not
-  depend on it.
+- `dependencies_test.go` fails the build if the root module imports anything but the standard
+  library and itself, or imports a nested module. So `providers/all` cannot include `mqtt`.
+- A nested module under this path may import the root's `internal/` and `providers/internal/`
+  packages. There is **no precedent** for doing so in shipped code: `e2ee` imports
+  `internal/testguard` from tests only. See 3.11.
+- HTTP providers get their network policy from `*transport.Wrapper` (`URLValidator` for the URL,
+  `ClientFactory` for dial-time checks). Its validator accepts only `http` and `https`, so it cannot
+  be reused for `mqtt://`. `email` shows the other shape: a host-supplied interface in `Config`
+  (`Mailer`), no transport.
+- The address rules (`isPrivateIP`, `isAllowedIP`, `privateCIDRs`) are unexported in
+  `transport/validate_default.go`. The module has no dial-time check of its own today:
+  `DefaultURLValidator` resolves before dialling, and its doc comment leaves DNS rebinding to the
+  host.
+- `notify.Connection` has only `http` and `host`. Its doc says a host treats an unknown value as
+  unsupported, so a new value is additive.
+- `providers/all` tests are tables over the root's registered providers, and `source_test.go`
+  skips nested modules. None of them will see `mqtt`; the module needs its own equivalents.
+- `testguard_coverage_test.go` does walk nested modules.
+- PRs are merged with merge commits (`3f66ab9` has two parents), and the merge commit carries the
+  PR title.
+- `render` provides the templates and bounds template output to 1 MiB.
+- `/projects/Charon/docs/plans/notifications_extraction_spec.md` does not mention MQTT or WebSocket.
 
-### 2.2 Other tools
+### 2.2 The protocol (OASIS MQTT 3.1.1, read from docs.oasis-open.org)
 
-- **Apprise** (`form://`, `forms://`): form-encoded `POST` by default, switching to multipart when
-  there are attachments. It sends a flat set of fields (version, title, message and type), lets the
-  URL add (`:name=value`) or rename fields, sets headers with `+name`, and also offers `GET`, `PUT`,
-  `DELETE`, `PATCH` and `HEAD`.
-  Sources: the `Notify_Custom_Form` wiki page and `apprise/plugins/custom_form.py`.
-- **Shoutrrr** (`containrrr/shoutrrr`, `generic`): no form encoding in its payload builder. It sends
-  the raw message, JSON or a named template; `contenttype` changes only the header.
-- **Not verified:** the `nicholas-fedor/shoutrrr` fork; how Apprise's HTTP library encodes values
-  that are not strings; any particular legacy endpoint's handling of nested fields. No endpoint was
-  contacted.
+- First packet each way is `CONNECT` / `CONNACK` [MQTT-3.1.0-1, 3.2.0-1]. Return codes 1-5 refuse
+  the connection and the broker then closes it.
+- With Clean Session 1 the broker's `CONNACK` has Session Present 0 [MQTT-3.2.2-1].
+- A password without the user name flag is forbidden [MQTT-3.1.2-22]. An empty user name string
+  with the flag set is well-formed.
+- Brokers must accept client IDs of 1-23 bytes of `0-9a-zA-Z` [MQTT-3.1.3-5]; more is optional.
+  A second connection with the same client ID disconnects the first (section 3.1.4).
+- Topic names: at least one character, at most 65535 bytes of UTF-8, no U+0000, no `+` or `#`
+  [MQTT-3.3.2-2, 4.7.3]. Control characters SHOULD NOT be used (section 1.5.3).
+- A broker that does not authorise a publish may still acknowledge it [MQTT-3.3.5-2]. A `PUBACK`
+  does not prove that anyone will receive the message.
+- A retained publish with an empty payload deletes the retained message [MQTT-3.3.1-10].
+- Registered ports: 1883 plain, 8883 TLS.
+- WebSocket (section 6): binary frames only, packets need not align with frames, the client offers
+  subprotocol `mqtt` and the server must select it.
+- RFC 6455: client frames are masked, server frames are not; control frames are at most 125 bytes
+  and not fragmented.
 
-There is no vendor API here, so authentication, size limits, rate limits and retry safety are those
-of the user's endpoint. They are handled as for JSON webhooks.
+### 2.3 Libraries
+
+| Library | Notes |
+|---|---|
+| `coder/websocket` v1.8.17 (latest) | Chosen. ISC licence, no requirements, `go 1.26`. Source read and probed, below |
+| `eclipse/paho.mqtt.golang` v1.5.2 | Rejected: requires `gorilla/websocket` |
+| `gorilla/websocket` v1.5.3 | Rejected: dropped by Charon as unmaintained |
+
+#### 2.3.1 How `coder/websocket` behaves (v1.8.17 source)
+
+| Area | Behaviour | What we do |
+|---|---|---|
+| Dialing | No dialer of its own: `Dial` calls `DialOptions.HTTPClient.Do`. A nil client means `http.DefaultClient` (own dialing, environment proxies) | Always pass a client whose `Transport` is our one-shot `RoundTripper` over the already dialled connection (3.6). Never `http.Transport`, so its detached dial (3.6) cannot happen |
+| Proxies | Whatever the client's transport does | None: our `RoundTripper` only uses the connection |
+| Redirects | `Dial` wraps `CheckRedirect` to rewrite `ws`/`wss` to `http`/`https`, then calls ours; with none it follows. 1.8.16 added `ErrBadStatus`. The 1.8.15-1.8.17 release notes mention no other redirect change | `CheckRedirect` returns `http.ErrUseLastResponse`; a 3xx is then a failed handshake |
+| `ctx` | Each read and write registers `context.AfterFunc` that closes the connection. No goroutine is started for a plain `Dial`, read or write (only `CloseRead`, unused) | Our own `AfterFunc` also closes the raw connection |
+| Deadlines | None of its own on the body; some internal writes use 5 s timeouts on `context.Background` | Closing the raw connection at the attempt's end bounds them all |
+| `Close` | Writes a close frame and waits for the peer, up to 5 s each, ignoring the caller's `ctx` | Use `CloseNow` |
+| Read limit | Per message, 32 KiB by default. Ping, pong and empty continuation frames are consumed in a loop with no count | `SetReadLimit(4096)`, at most 32 messages, and **64 KiB total inbound** enforced by our body reader |
+| Compression | Disabled by default; an extension the client did not offer is refused | Set `CompressionDisabled` explicitly |
+| Ping | Answered by itself with the same payload | Nothing |
+| Subprotocol | Accepts a server that selects **none**, and matches ignoring case | Require `conn.Subprotocol() == "mqtt"` ourselves |
+| Framing checks | Refuses reserved bits and opcodes, bad continuation, fragmented or over-125 control frames, negative 64-bit lengths. A client does **not** refuse a masked server frame (RFC 6455 says it must) | Accepted: the masked bytes fail the MQTT reply comparison, and memory stays bounded |
+| `NetConn` | Sets the read limit to unlimited, and reports mock addresses | Do not use it; use `Write` and `Reader` |
+| Errors | Quote the URL and server-supplied text | Never wrap or print them |
+
+Probe (scratch module, capped, go1.27.5) with the one-shot `RoundTripper` and a 500 ms context:
+silent at the handshake, silent after 101, a ping flood and an empty-fragment flood all returned
+within 550 ms (the fragment flood by the byte cap); redirect, 401, unoffered extension and bad
+headers failed at once; every case left no goroutine. A missing subprotocol was accepted by the
+library, as the source says. TLS was not part of the probe.
+
+**Verdict:** `coder/websocket` can meet the guarantees, on the conditions in the right-hand column.
+They depend on its behaviour, so the tests in 4.1 pin it against upgrades.
+
+### 2.4 Not verified
+
+- No behaviour was tested against a real broker (Mosquitto, EMQX, HiveMQ, AWS IoT, Home
+  Assistant's add-on), including whether they accept an empty user name with a password.
+- Broker-side rate and message size limits are broker configuration; the protocol has no rate limit
+  signal.
+- Whether CodeQL's autobuild reaches a second or third module.
+- Release attribution was not tested here. The supervisor's finding: the individual `feat(mqtt):`
+  commits of PR B, merged with a merge commit, still release `providers/mqtt/v0.1.0`, and the
+  root's `exclude-paths` keeps them out of the root release.
 
 ## 3. Technical specification
 
-### 3.1 Option or new package
+### 3.1 New exported API (all additive)
 
-**Recommendation: an option on `providers/webhook`.** Only the encoding differs. URL checks,
-templates, headers, method and secrets are the same.
+`transport` and `notify` changes are in the root module (PR A); `providers/mqtt` is the new module
+(PR B).
 
-Alternative: `providers/httpform`, as the issue suggests. It duplicates all of that, adds a second
-registered name that is permanent, and makes a host list two webhooks.
-
-### 3.2 `webhook.Config`
+`transport/dialer.go`:
 
 ```go
-// BodyFormat is how the rendered template is sent: "json" or "form", matched
-// exactly. Empty means "json", which sends the rendered text as it is. "form"
-// sends the fields of the rendered JSON object as
-// application/x-www-form-urlencoded: a string as its text, a number or boolean
-// as written, an object or array as JSON text, and null not at all. Fields are
-// sent sorted by name. Optional.
-BodyFormat string
+// ErrAddressNotAllowed is returned (wrapped) by a dialer from NewDialer that
+// refuses an address.
+var ErrAddressNotAllowed = errors.New("destination address is not allowed")
+
+// NewDialer returns a dialer that connects only to public addresses, judged
+// like DefaultURLValidator judges them, plus the addresses in allow. The check
+// runs on each resolved address just before it is connected to, so a DNS answer
+// that changes cannot get past it. Unspecified and multicast addresses are
+// refused even if allow covers them. A prefix in allow is trusted in full,
+// every port of it, link-local and cloud metadata addresses included. When a
+// name resolves to several addresses and the dial fails, the error of the first
+// one tried is returned, so a refused first address reports
+// ErrAddressNotAllowed even if a later one failed for another reason. The
+// caller may set Timeout and Resolver. The check is in ControlContext:
+// replacing or clearing it removes the check, and Control is ignored while
+// ControlContext is set.
+func NewDialer(allow ...netip.Prefix) *net.Dialer
 ```
 
-Config key: `body_format`, read with `regconfig.StringField`. The name is permanent once released.
+- Uses `net.Dialer.ControlContext`; parses the address with `netip.ParseAddrPort`, drops the zone,
+  unmaps IPv4-mapped addresses, then: refuse unspecified or multicast; accept if an `allow` prefix
+  contains it; else refuse if `isPrivateIP` (which covers loopback). Anything unparseable is
+  refused.
+- `allow` is copied. No change to `DefaultURLValidator` or `Wrapper`.
+- It lives in `transport` because the address rules already do, and because later non-HTTP
+  providers (#116: syslog, queues) and HTTP hosts writing a `ClientFactory` can use it.
 
-Alternative name: `Format` / `format`, as sketched in the #308 spec. Not recommended: `apprise`
-uses `format` for the message's markup, and a host or stored config is more likely to hold that key
-already.
+`description.go`:
 
-Description: after `method`, `Key: "body_format"`, `Label: "Body format"`,
-`Type: notify.InputSelect`, `Advanced: true`, `Default: "json"`, choices `json` (`JSON`) and `form`
-(`Form`), not secret, not a destination. The `url` help becomes "Address that receives the
-payload."
+```go
+// ConnectionDirect is for a provider that speaks its own protocol over a
+// connection opened by a dialer the host supplies.
+ConnectionDirect Connection = "direct"
+```
 
-No new exported constants, functions or DI seams.
+`providers/mqtt`:
 
-### 3.3 Field mapping
+```go
+// Dialer opens the connection to the broker and is the whole network policy of
+// the provider: the package checks no address itself. *net.Dialer satisfies it;
+// use transport.NewDialer, not a zero net.Dialer, for user-supplied addresses.
+// It should honour ctx.
+type Dialer interface {
+	DialContext(ctx context.Context, network, address string) (net.Conn, error)
+}
 
-The template is rendered as today. In form mode the result must be one JSON object.
+// Config configures an MQTT Sender.
+type Config struct {
+	Dialer         Dialer // required
+	BrokerURL      string // required: mqtt, mqtts, ws or wss
+	Topic          string // required
+	Username       string
+	Password       string
+	QoS            string // "0" or "1"; empty means "1"
+	Retain         bool
+	ClientID       string // empty: a random one for each Send
+	CACert         string // PEM; replaces the system roots
+	AllowPlaintext bool   // allows mqtt and ws
+	Template       string
+	CustomTemplate string
+}
 
-| JSON value | Form field |
-|---|---|
-| string | the decoded string (empty string gives `name=`) |
-| number | the literal as written in the rendered JSON (no float rounding) |
-| `true`, `false` | `true`, `false` |
-| `null` | omitted |
-| object, array | one field holding the compacted JSON text |
+// Client publishes notify.Message values to one topic.
+type Client struct{ /* unexported: cfg Config, test seams */ }
 
-- Names are the top-level keys. Encoding is `url.Values.Encode`: space as `+`, keys sorted, so the
-  output is deterministic. A repeated JSON key keeps its last value.
-- `{}` or an all-`null` object gives an empty body, which is sent.
+// New constructs an MQTT Client. It checks nothing; Send does.
+func New(cfg Config) *Client
 
-**Recommendation for nested values: JSON text.** One rule, lossless, and the receiver can decode it.
-A user who wants flat fields writes them in `custom_template`, for example
-`"service": {{toJSON .Data.service}}`.
+// Send renders msg and publishes it over a new connection.
+func (c *Client) Send(ctx context.Context, msg notify.Message) error
+```
 
-Alternatives: bracket names (`data[service]`, `tags[]`), which only some frameworks parse and which
-have no agreed array form; repeated names for arrays; rejecting nested values, which would break the
-detailed template whenever `Data` is set.
+No existing exported signature changes.
 
-`null`: recommendation is omit. Alternative: `name=`, which cannot be told apart from an empty
-string.
+### 3.2 Network seam and SSRF
 
-Order: recommendation is sorted. Alternative: template order, which needs a token-level decoder for
-a property form receivers do not rely on.
+- The dialer is **required** and has no default. Like `transport` for HTTP providers, nothing can
+  leave the process until the host supplies it, even once `mqtt` is imported: the host's
+  `URLValidator` and `ClientFactory` do not apply to it.
+- Typical host code: `transport.NewDialer()` for public brokers only, or
+  `transport.NewDialer(netip.MustParsePrefix("192.168.1.0/24"))` for a LAN broker.
+- For all four schemes the package itself calls `Dialer.DialContext(attemptCtx, "tcp", hostport)`,
+  with the attempt's context and its deadline, then sets the connection deadline and
+  `context.AfterFunc` (3.7). TLS (`tls.Client(...).HandshakeContext(attemptCtx)`, for `mqtts` and
+  `wss`) and WebSocket are layered on that connection. No proxy is used and no proxy
+  environment variable is read.
+- DNS rebinding: `NewDialer` checks the address actually being connected to. A custom dialer owns
+  this itself (say so in its doc comment).
+- There are no redirects: the WebSocket handshake is one request and one response (3.6).
+- A nil dialer, typed nil included, is a `*notify.SettingError` for `dialer`.
 
-Built-in templates in form mode:
+### 3.3 Broker URL, TLS and plaintext
 
-| Template | Fields |
-|---|---|
-| `minimal` | `event`, `message`, `time`, `title` |
-| `detailed` | `data` (JSON text; absent when `Message.Data` is nil), `event`, `message`, `time`, `title` |
-
-Endpoints that want other names (`text`, `subject`) use `custom_template`.
-
-Implementation notes (new file `providers/webhook/form.go`, unexported):
-
-- Check that the first non-space byte is `{`, then decode into `map[string]json.RawMessage`.
-  Decoding `null` into a map succeeds, so the byte check is needed.
-- Per value, by first byte: `"` unmarshal to a string; `n` skip; `{` or `[` `json.Compact`;
-  otherwise the raw bytes.
-
-### 3.4 Errors
-
-| Case | Error | When |
+| Scheme | Transport | Default port |
 |---|---|---|
-| `body_format` is not empty, `json` or `form` | `SettingError` on `body_format`: `webhook body format must be "json" or "form"` | `New`, `Send` |
-| form mode with a conflicting `Content-Type` header | `SettingError` on `headers`: `webhook Content-Type header does not match the form body format` | `New`, `Send` |
-| rendered text is not valid JSON | `invalid JSON payload` (unchanged) | `Send` |
-| form mode, rendered JSON is not an object | `form payload must be a JSON object` | `Send` |
+| `mqtts` | TLS | 8883 |
+| `mqtt` | plaintext, needs `AllowPlaintext` | 1883 |
+| `wss` | WebSocket over TLS | 443 |
+| `ws` | WebSocket, needs `AllowPlaintext` | 80 |
 
-No error quotes input. Nothing is sent in any of these cases. `validate` checks `body_format`
-before the `Content-Type` conflict, so a config with both faults reports `body_format`.
+- No aliases (`tcp`, `ssl`, `tls`). A host name is required. Userinfo, a fragment and a query are
+  refused. A path other than empty or `/` is refused for `mqtt`/`mqtts`; for `ws`/`wss` it is kept
+  as written, empty meaning `/`. Nothing like `/mqtt` is appended. Surrounding space is trimmed.
+- A bare `?` (`url.URL.ForceQuery`) or a bare `#` (which `url.Parse` drops, so look for it in the
+  string) counts as a query or fragment.
+- A port, if given, is 1-65535; anything else is a `*notify.SettingError`.
+- IPv6 literals are bracketed and accepted; **zones** (`[fe80::1%25eth0]`) are refused. A
+  **non-ASCII host name** is refused; write it in its `xn--` form.
+- TLS: `MinVersion` 1.2, `ServerName` from the URL's host name, verification always on.
+- `CACert`: if set, the root pool holds only these certificates. It must contain at least one
+  parseable certificate and be at most 64 KiB. Setting it with a plaintext scheme is ignored.
+- `AllowPlaintext` is the host's choice, like `transport.WithAllowHTTP`. With it, the password
+  travels in clear text.
 
-### 3.5 Content-Type and method
+### 3.4 Auth, topic and other settings
 
-Form mode sets `Content-Type: application/x-www-form-urlencoded`.
+- `Password` is sent only as a field, never in a URL. If it is set and `Username` is empty, the
+  user name flag is set with an empty string (the protocol forbids a password alone).
+- `Username`: valid UTF-8, no control characters, at most 65535 bytes. `Password`: at most 65535
+  bytes, and no CR, LF or NUL.
+- `Topic`: used exactly as written (no trimming). Required and not only white space; valid UTF-8;
+  at most 65535 bytes; no `+`, `#`, U+0000 or other control character (C0, DEL, C1). A leading `$`
+  and empty levels (`a//b`, `/a`) are legal and allowed. The message and template cannot change the
+  topic.
+- `QoS`: `"1"` waits for `PUBACK`. `"0"` succeeds once the bytes are written and confirms nothing.
+  QoS 2 is not supported: its exactly-once guarantee needs session state across connections, which
+  a one-shot publisher does not keep.
+- `Retain`: default false, passed through as the RETAIN bit.
+- `ClientID`: empty generates `"hermes"` plus 16 characters from `crypto/rand.Text` (22
+  alphanumerics), the same for the retries of one `Send`. A set value: valid UTF-8, no control
+  characters, at most 65535 bytes, used as is. Two concurrent sends with the same ID make the
+  broker drop one; document it, do not serialise.
+- Clean Session is always 1 and Keep Alive 60 s (a connection lives far shorter, so no `PINGREQ`).
 
-**Recommendation:** in form mode a `Content-Type` line in `Headers` is accepted only if
-`mime.ParseMediaType` gives `application/x-www-form-urlencoded` (so `; charset=utf-8` can be added).
-Anything else is rejected, including a value that does not parse. A different type mislabels the body and would also switch off the form
-redaction of §3.6.
+### 3.5 Payload
 
-Alternative: the user's header always wins, as in JSON mode. It serves an endpoint that wants an odd
-type, but echoed body secrets would then not be collected.
+- As in `webhook`: `render.SelectTemplate`, `render.Render`, `json.Valid`. The rendered bytes are
+  the payload. No title or field rules.
+- An empty payload cannot occur (it is not valid JSON), so a retained message is never deleted by
+  accident.
+- At most `transport.MaxRequestBodyBytes` (256 KiB), checked before dialling.
 
-JSON mode is unchanged: any `Content-Type` still replaces the default.
+### 3.6 Wire exchange and bounds (hostile broker)
 
-`PUT` works the same in both formats. Retries and allowed `307`/`308` redirects resend the same
-bytes.
+Encoding (`packet.go`): `CONNECT` `0x10`, protocol name `MQTT`, level 4; `PUBLISH`
+`0x30 | qos<<1 | retain`, packet identifier 1 at QoS 1, DUP 0; `DISCONNECT` `0xE0 0x00`.
 
-### 3.6 Redaction (`transport`)
+Reading: the only packets expected are `CONNACK` (`20 02 00 rc`) and `PUBACK` (`40 02 00 01`). Read
+**exactly 4 bytes** with `io.ReadFull` and compare. No buffer is ever sized from a length the broker
+declares. Anything else, including Session Present 1, is a protocol error and closes the
+connection.
 
-Both changes are inside `transport`, so direct callers of `Send` are covered. No API change.
+WebSocket (`websocket.go`), over the connection already dialled (and, for `wss`, already through
+TLS):
 
-1. **`+` as a space.** `messageHoldsSecret` and `hintRepeatsSecret` check a third form of the text:
-   every `+` replaced by a space, then percent escapes decoded (in that order, so `%2B` stays `+`).
-   The as-written and percent-decoded forms stay, so secrets that contain a literal `+` still match.
-   This applies to every request. It can only withhold more.
-2. **Form body words.** `requestSecrets` also reads the body as a form when the effective
-   `Content-Type` of the outgoing headers is a form type: the text before the first `;`, trimmed,
-   equals `application/x-www-form-urlencoded` under `strings.EqualFold`. Do not use
-   `mime.ParseMediaType` here, so that a malformed parameter does not switch redaction off.
-   - Split on `&` and cut each pair at the first `=`. A pair without `=` is taken whole. Do not use
-     `url.ParseQuery`.
-   - Decode the value by replacing every `+` with a space, then applying `decodeEscapes`. Add both
-     the raw value and the decoded one.
-   - A decoded value that parses as a JSON object or array goes through `addJSONStrings`, otherwise
-     it adds its whitespace-separated words.
-   - For each word, of a top-level value or of a string inside such an object or array, also add
-     its JSON-escaped form (as `json.Marshal` writes it, without the quotes). A server that echoes
-     the field text then matches: the word `ab&cd123` is echoed as `ab\u0026cd123`.
-   - Top-level numbers and booleans are words in form mode, so a number of 8 or more characters
-     counts, unlike in a JSON body.
-   - A raw value is matched as sent, so an echo of the encoded body can be withheld for ordinary
-     text too.
-   - Field names of a `name=value` pair are not collected, like JSON keys.
+- **Never `http.Transport`** (it dials with a context detached by `context.WithoutCancel`), and
+  never a nil `HTTPClient`.
+- A one-shot `http.RoundTripper` holds the connection. It serves one request (a second call is an
+  error): `req.Write(conn)`, then `http.ReadResponse` over a `bufio.Reader` whose source is limited
+  to 8 KiB. For a status other than 101 it returns `http.NoBody`. For 101 it raises the limit to
+  64 KiB of total further input and returns a body that reads **from the same `bufio.Reader`**,
+  writes to the connection, and closes the **raw** connection (closing a `tls.Conn` can block on
+  `close_notify`).
+- `websocket.Dial(attemptCtx, url, &websocket.DialOptions{...})` with that client (no `Timeout`, no
+  `Jar`), `CheckRedirect` returning `http.ErrUseLastResponse`, `Subprotocols: ["mqtt"]`,
+  `User-Agent` `render.DefaultUserAgent`, `CompressionMode: websocket.CompressionDisabled`.
+- The library sends version 13 and a 16-byte random key, and checks status, `Upgrade`,
+  `Connection` (any case), `Sec-WebSocket-Accept` and extensions. We additionally require
+  `conn.Subprotocol() == "mqtt"` exactly [MQTT-6.0.0-4].
+- `conn.SetReadLimit(4096)`. Each packet is one `conn.Write(ctx, websocket.MessageBinary, p)`.
+  Replies are read with `conn.Reader` as a byte stream (packets need not align with messages),
+  requiring `MessageBinary`, at most 32 messages. The adapter **keeps the current message reader
+  until it returns `io.EOF`**, and only then calls `conn.Reader` again.
+- `defer conn.CloseNow()`; no close handshake. The MQTT `DISCONNECT` is sent first.
+- The one-shot `RoundTripper` **records the status** it read and **whether the read limit was
+  hit**, and classification uses those two, not `Dial`'s response or error: an exhausted
+  `io.LimitedReader` just returns EOF, and an unparseable `Location` makes `Dial` return a nil
+  response. Limit hit (oversized headers): handshake failure, **not retried**. A recorded status
+  other than 101: retried only for 429 or 5xx. No status and no limit hit: a dropped connection,
+  retried. No library error text is used.
 
-The JSON read of the body stays as it is and runs whatever the header says, so a JSON body with an
-overridden `Content-Type` loses nothing.
+### 3.7 Timeouts, cancellation, retries
 
-`webhook` still sets `Secrets` to the URL and its parts, and passes `CustomHeaders`; those checks
-are independent of the body format. A form response body is not parsed, so it is never quoted.
+- Each attempt has a 10 s budget (`context.WithTimeout`), covering dial, TLS, handshake, `CONNACK`,
+  publish and `PUBACK`. The context deadline is set on the connection as soon as it is dialled, and
+  `context.AfterFunc` closes it when the context ends, so no read or write outlives it. The attempt
+  budget is an unexported field, so tests can shorten it.
+- If the caller's `ctx` has ended, the error wraps `context.Canceled` or
+  `context.DeadlineExceeded`. The attempt's own timeout is not reported as a context error. A custom
+  dialer that ignores `ctx` cannot be interrupted while dialling.
+- Up to 3 attempts, backoff 200 ms then 400 ms plus jitter, the wait ending with `ctx`.
+- **Retried** only while no `PUBLISH` byte has been written: dial errors, timeouts or dropped
+  connections during TLS, the WebSocket handshake or before `CONNACK`, handshake status 429 or
+  5xx, and `CONNACK` code 3.
+- A refused address that is first in a name's list reports not-allowed and is **not retried**,
+  even if another address failed only transiently. Document this.
+- **Not retried:** `ErrAddressNotAllowed`, certificate errors, other handshake statuses, `CONNACK`
+  codes 1, 2, 4, 5, protocol errors, a template or size error, and anything once `PUBLISH` writing
+  has started.
+- So the package never publishes twice for one `Send`. Any failure once writing has started and
+  before success (a partial write, a lost or wrong `PUBACK`, the timeout or `ctx` ending) is
+  reported with the fixed reason `delivery unknown` (`mqtt: publish: delivery unknown`, still
+  wrapping the context error if `ctx` ended). A host that re-sends may duplicate. A broker may also
+  close the connection instead of acknowledging an unauthorised publish [MQTT-3.3.5-2], which looks
+  the same; say so in the docs.
+- After a successful `PUBACK` (or QoS 0 write), errors from `DISCONNECT` or closing are ignored.
 
-Alternative: put the body values into `Request.Secrets` from `webhook`. Rejected: `Secrets` matches
-short values alone, so ordinary words would withhold most excerpts, and direct callers would stay
-uncovered.
+### 3.8 Errors and redaction
 
-Remaining limits: parts under 8 characters in the body are not matched, as for JSON; a form body
-sent with another `Content-Type` by a direct caller is not read.
+- Errors are built from fixed strings: `mqtt: <stage>: <reason>`. They never include the URL, host,
+  port, user name, password, topic, client ID, payload, broker bytes, or the text of an underlying
+  error (a custom dialer, DNS and certificate errors all quote names).
+- Wrapped sentinels: only `context.Canceled`, `context.DeadlineExceeded` and
+  `transport.ErrAddressNotAllowed`.
+- Reasons include: `delivery unknown`, `dns lookup failed`, `connection refused`, `network unreachable`,
+  `request timed out`, `tls handshake failed`, `connection failed`, `address not allowed`,
+  `websocket handshake failed` (plus the numeric status), `protocol error`, and for `CONNACK`:
+  `unacceptable protocol version`, `client identifier rejected`, `server unavailable`,
+  `bad user name or password`, `not authorized`, or the unknown numeric code.
+- `coder/websocket` errors quote the URL and server text: never wrap them.
+- Template errors are returned as `render` gives them, like other providers; they hold no settings.
+- Setting errors are `*notify.SettingError` via `regconfig.Invalid`, without the value.
 
-Update the `Wrapper.Send` doc comment: the third decoded form, form body words, and remove `"+" for
-a space` from the list of limits.
+### 3.9 Registration and description
 
-### 3.7 Size limits
+Factory in `register.go`: assert `config["dialer"]` is a `Dialer` if present, then
+`CheckFormerKeys`, `CheckTypes`, fill `Config`, `validate` (dialer, broker URL, topic, user name,
+password, QoS, client ID, CA certificate), `New`. The `transport` key is not used.
 
-- Render output stays bounded at 1 MiB, so encoding (at most about three times larger) is bounded.
-- `transport.MaxRequestBodyBytes` (256 KiB) applies to the encoded body. Non-ASCII text and JSON
-  punctuation become `%XX`, so a message that fits as JSON can be too large as a form. `Send` returns
-  the existing `request payload exceeds maximum size`. No truncation and no new limit.
+The package registers itself in `init()`, but only a host that imports it gets it:
 
-### 3.8 GET and multipart
+```go
+import _ "github.com/styxworks/hermes/providers/mqtt"
+```
 
-Both out of scope. `GET` would put the message in the URL, where servers and proxies log it, and
-needs a method `transport` does not accept, plus rules for merging with the URL's own query.
-Multipart is for file uploads, and `notify.Message` has no attachments. Both can be added later
-without breaking anything.
+It is not part of `providers/all`.
 
-### 3.9 Public API and compatibility
+`describe.go`: name `mqtt`, display name `MQTT`, category `automation`, connection `direct`,
+`SelfHosted` true, `HostCode`: "A Dialer that opens the connection and decides which addresses are
+allowed, for example transport.NewDialer."
 
-| Change | Kind |
-|---|---|
-| `webhook.Config.BodyFormat string` | new field, type stays comparable |
-| `webhook` setting `body_format` | new config key |
-| excerpt withheld in more cases (`+` forms, form bodies) | behaviour, `transport` |
+| Key | Type | Flags | Default | Example |
+|---|---|---|---|---|
+| `dialer` | object | required, host-provided | | |
+| `broker_url` | url | required, destination | | `mqtts://broker.example.com` |
+| `topic` | string | required, destination | | `alerts/hermes` |
+| `username` | string | | | `not-a-real-user` |
+| `password` | string | secret | | `not-a-real-password` |
+| `qos` | select `0`, `1` | advanced | `1` | |
+| `retain` | bool | advanced | `false` | |
+| `client_id` | string | advanced | | `hermesalerts` |
+| `ca_cert` | multiline | advanced, destination | | |
+| `allow_plaintext` | bool | advanced, host-provided | `false` | |
+| `template`, `custom_template` | `regconfig.TemplateSettings(false)` | advanced | | |
 
-No signature or default changes. A stored webhook config that already has `body_format` is ignored
-today; afterwards a wrong value or type fails `notify.New`. An unkeyed `webhook.Config{...}` literal
-no longer compiles (already true after #308 if both ship in one release). Note both in the upgrade
-note. `webhook.RenderPreview` is unchanged: it shows the JSON before form encoding, and does not
-report a non-object.
+### 3.10 Out of scope
 
-### 3.10 Secrets in the body
+MQTT 5 and 3.1; subscribe; QoS 2; will messages; persistent sessions, connection reuse or pooling;
+keep-alive pings; client certificates (mTLS), enhanced auth, token signing (AWS SigV4, custom
+authorizers); TLS skip-verify; custom WebSocket headers or query strings; WebSocket extensions and
+compression; proxies; Unix sockets; SRV or mDNS discovery; topics from templates or message data;
+non-JSON payloads; Home Assistant discovery.
+Also out: MQTT in `providers/all`.
 
-Form endpoints often want `token=...` in the body. Today that means writing it in
-`custom_template`, which is not a secret setting: a host shows it unmasked, template errors can
-quote it (`SECURITY.md`), and only a value of 8 or more characters is redacted when echoed. Docs
-must say so and recommend `headers` or the URL where the endpoint allows. See question 2.
+### 3.11 Root internals the module depends on
+
+`providers/mqtt`'s non-test code imports `providers/internal/render` and
+`providers/internal/regconfig`. A host that updates the root module alone builds the released
+`mqtt` against the new internals, so a changed signature would break that host's build.
+
+**Rule:** every internal identifier that a released nested module uses is **additive-only**, in
+signature and in the behaviour relied on. It goes into `ARCHITECTURE.md` (PR A).
+
+PR A pins the signatures in `providers/all/nested_api_test.go` (inside `providers/`, so it can
+import `providers/internal`; the root package cannot), with a comment saying why:
+
+- `render`: `Render`, `SelectTemplate`, `TemplateData`, `MinimalTemplate`, `DetailedTemplate`,
+  `DefaultUserAgent`.
+- `regconfig`: `Invalid`, `CheckTypes`, `CheckFormerKeys`, `StringField`, `TemplateSettings`.
+- `internal/testguard`: `Run` (test-only use).
+
+Each is a `var _ <signature> = pkg.Name` line. A later need to change one adds a new identifier.
+The module must not use an identifier that is not pinned there; extend the list first, in a
+released root. Behaviour stays covered by those packages' own tests.
 
 ## 4. Implementation plan
 
-Each code commit goes Red then Green: write the tests, see them fail, then implement. Do not commit
-a failing state. All test runs are capped:
+Strict Red/Green in each commit. Every test run is capped:
+`systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 go test -timeout 60s ./...`
 
-```bash
-systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 go test -timeout 60s ./...
-systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 bash scripts/test-coverage.sh
-```
+### 4.1 Tests
 
-Retry and redirect stubs stop after a fixed number of requests. Oversize inputs have a fixed size
-just past the limit.
+PR A:
 
-### Tests
+`transport/dialer_test.go`: a table over public, private, loopback, link-local, metadata, IPv4
+mapped, NAT64/6to4, zoned, unspecified and multicast addresses, with and without `allow`, calling
+`ControlContext` directly; plus one real loopback dial refused and one allowed, and a host name that
+resolves to loopback (`localhost`) refused.
 
-`transport` (new `form_hint_test.go`):
+`description_test.go`: `ConnectionDirect` in `TestDescriptionConstants`;
+`providers/all/description_test.go`: the `Connection` check accepts `direct`.
+`providers/all/nested_api_test.go`: the signature pins of 3.11.
 
-- A secret with spaces in `Request.Secrets`, echoed with `+`, withholds the excerpt; a short one too.
-- A secret with a literal `+` still matches as written; `%2B` echoes match.
-- Form body: a token of 8 or more characters echoed raw, encoded or in part withholds it; so does a
-  token inside a JSON-text value. For a nested word `ab&cd123`, an error message holding the
-  literal text `ab\u0026cd123` withholds it, and so does one holding `ab&cd123`.
-- A pair without `=` counts whole. A top-level number of 8 or more digits counts.
-- Field names and short words do not withhold; an unrelated message is shown.
-- `Content-Type` with parameters, other case or a malformed parameter (`; charset`) is recognised;
-  from `Headers` and `CustomHeaders`.
-- A bad escape and more than 10000 pairs (fixed count, body under the limit) do not stop matching.
-- A JSON body sent with the form content type still has its JSON string words collected.
+PR B, all inside `providers/mqtt`:
 
-`providers/webhook`:
+`providers/mqtt/main_test.go` has `TestMain` calling `testguard.Run(m)`, added with the first test.
 
-- Mapping table: each JSON type, large integer and exponent kept, nested values, non-ASCII, `&`, `=`,
-  `+`, newline, sorted order, repeated key, `{}`.
-- `minimal` and `detailed` (with and without `Data`) decoded with `url.ParseQuery`.
-- Non-object results (array, string, number, `null`) and invalid JSON send nothing.
-- `Content-Type` sent; `; charset=utf-8` accepted; `application/json` rejected in form mode and
-  still accepted in JSON mode.
-- `PUT` with form, and the same body on retry.
-- Encoded body past 256 KiB fails; bad `body_format` fails from `New` and typed `Send` with the same
-  `*notify.SettingError`.
-- Default and `"json"` produce today's bytes and headers.
-- End to end: a `custom_template` in form mode holds a token of 8 or more characters that needs
-  encoding (for example `tok+en/1=&x9`). The stub answers with an error that echoes the request body
-  in a JSON `message`; the returned error shows neither the token nor its encoded form.
-- A config with a bad `body_format` and a conflicting `Content-Type` reports `body_format`.
+Fake broker (`fake_test.go`): a loopback TCP listener (not `net.Pipe`, which can deadlock a TLS
+1.3 handshake) with modes for plain, TLS (CA generated in the test), `ws` and `wss`. It accepts at
+most 5 connections then closes the listener, sets a 5 s deadline on each, reads at most 1 MiB per
+connection, and closes in `t.Cleanup` after joining its goroutines. Tests reach it through
+`transport.NewDialer(netip.MustParsePrefix("127.0.0.0/8"))`.
 
-`providers/all`:
+Cases:
 
-- `description_test.go`: `body_format` in the webhook fixture and any rejected-value table.
-- `construction_test.go`: the `body_format` error rule and the `Content-Type` conflict.
-- `secrets_test.go`: a second webhook case named `webhook form`, so echo tests cover it.
-- `testdata/settings.golden`: regenerate with `-run TestSettingNamesAreStable -update` (capped).
+- `CONNECT`/`PUBLISH` bytes for QoS 0 and 1, retain, user name/password combinations, client ID,
+  payload over 65535 bytes (WebSocket 64-bit length) and remaining-length boundaries (127/128,
+  16383/16384).
+- Every `CONNACK` code, short, wrong or oversized replies, Session Present 1, silent broker, close
+  at each stage.
+- Retry: count connections; prove nothing is retried after `PUBLISH`; no retry for blocked address,
+  certificate or auth errors. The backoff is an unexported field so tests do not wait.
+- Cancellation at each stage, with the `errors.Is` results; no goroutine left.
+- TLS: untrusted CA, wrong host name, custom CA, TLS 1.1 refused.
+- Hangs, over `ws` and `wss`: a server silent at TLS (`wss`), a server silent at the WebSocket
+  handshake, and a dialer that blocks until its `ctx` ends. Each asserts that the dialer saw a
+  deadline, that the connection (where one was made) was closed, and that no goroutine is left.
+- WebSocket, pinning what 2.3.1 relies on: the request headers; no or wrong subprotocol, text
+  message, extension, wrong accept key, non-101, redirect not followed; frame bytes arriving with
+  the headers; packets split over messages, and two packets in one message; ping answered; ping and
+  empty-fragment floods end at the byte cap, run with a long attempt budget and asserting the bytes
+  the client consumed (otherwise a ping flood over `wss` hits the deadline first and proves nothing
+  about the cap; the fake stops after 100000 frames even if the client does not); message over the
+  read limit; oversized handshake headers; `Send` returns promptly when the broker ignores the
+  close.
+- Errors: markers in every setting and in broker-controlled header values never appear.
+- Settings: every `validate` rule, at factory and at `Send`.
 
-`providers/webhook/main_test.go` already calls `testguard.Run(m)`. `example_test.go` gains
-`Example_form` (typed constructor, custom template with flat fields, fake URL, no `// Output:`).
+Fuzz targets `FuzzReadReply`, `FuzzCheckTopic`: skip inputs over 4 KiB, read from a
+`bytes.Reader` (never a network), seed corpus only in CI. No fuzzing of the library's framing.
 
-## 5. Commit slicing strategy
+Because the `providers/all` tables cannot see this module, `description_test.go` repeats their
+checks for `mqtt`: description complete and consistent; flags table; `testdata/settings.golden`
+with an `-update` flag; `Config` fields match the described keys and each setting reaches its field
+(`QoS` is `qos`); necessary settings, examples, defaults and choices are accepted (with a test CA
+so the `mqtts` example completes); wrong types, missing required values and unknown choices are
+rejected with a `*notify.SettingError`; factory and `Send` report the same construction errors; no
+error quotes a marker; a plain title and body reach the payload's `title` and `message`.
 
-One PR into `development`, opened after PR #328 merges (rebase first, so it shows only its own
-commits). Each commit builds and passes on its own.
+### 4.2 Example
 
-| # | Commit | Files | Depends on | Gate |
-|---|---|---|---|---|
-| 0 | `docs:` this spec | `docs/plans/current_spec.md` | #308 branch | none (docs only) |
-| 1 | `feat(transport):` redact secrets echoed from form-encoded requests | `transport/hint_filter.go`, `transport/wrapper.go` (doc comment), `transport/form_hint_test.go` | 0 | build, vet, staticcheck, tests, coverage 85% or more |
-| 2 | `feat(webhook):` send the payload as a form | `providers/webhook/{webhook,form,register,describe}.go`, `form_test.go`, `register_test.go`, `example_test.go`, `providers/all/{description,construction,secrets}_test.go`, `providers/all/testdata/settings.golden`; comments in `webhook.go` (package, `URL`, `Headers`) | 1 | same, for `providers/webhook` and `providers/all` |
-| 3 | `docs:` form-encoded webhooks | `docs/providers/webhook.md`, `docs/providers/index.md`, `README.md`, `docs/INTEGRATION.md`, `SECURITY.md`, `ARCHITECTURE.md` | 2 | `bash docs-site/scripts/sync-docs.sh && (cd docs-site && zensical build --strict)` |
+`providers/mqtt/example_test.go`, package `mqtt_test`: `ExampleNew` (public broker over `mqtts`)
+and `ExampleNew_privateNetwork` (`transport.NewDialer` with a LAN prefix, `wss`), both without
+`// Output:`, with fake credentials. In PR A, `transport/example_test.go` gains
+`ExampleNewDialer`.
 
-Transport comes first so that no commit sends a form body without its redaction. Doc comments land
-with the code in commits 1 and 2. In commit 2 that includes the `webhook.go` package comment, the
-`URL` and `Headers` field comments (they speak of a JSON payload, and of `Content-Type` replacing
-the provider's own) and the `Send` comment.
+### 4.3 Documentation
 
-Documentation content:
+PR A:
 
-- `docs/providers/webhook.md`: `BodyFormat` row, a "Form bodies" section (mapping table, template
-  fields, custom-template example, `Content-Type` rule, size, preview shows JSON, secrets in the
-  body), build-time errors. The intro no longer says JSON only, and the sentence that
-  `Content-Type` replaces the provider's own and leaves the body JSON is qualified for form mode.
-  Say to always insert values with `toJSON`, and that `{{toJSON .Data}}` as the whole template lets
-  the message data choose the field names.
-- `docs/providers/index.md`: the Webhook row (line 32) no longer says JSON only.
-- `README.md`: the webhook mention and template paragraph.
-- `docs/INTEGRATION.md`: upgrade note, build-time error row.
-- `SECURITY.md`: form body words and `+` decoding in the redaction text and its limits.
-- `ARCHITECTURE.md`: where the webhook payload is described as JSON.
+- `docs/INTEGRATION.md`: the `direct` connection in the host filtering snippet and rules;
+  `transport.NewDialer` in a `ClientFactory`.
+- `ARCHITECTURE.md`: the additive-only rule for internals that released nested modules use (3.11).
+- `SECURITY.md` Scope: `NewDialer`, and that an allowed prefix exposes **every port** of every
+  address in it.
 
-`CHANGELOG.md` is left to release-please.
+PR B:
 
-## 6. Acceptance criteria
+- `providers/mqtt/README.md` and package doc: blank import (not in `providers/all`), dialer, LAN
+  brokers, TLS and `ca_cert`, what success means at QoS 0 and 1, `delivery unknown` and
+  duplicates, client ID, dependency and licence.
+- `docs/providers/mqtt.md`, a row in `docs/providers/index.md`, a nav line in
+  `docs-site/zensical.toml`.
+- `README.md`: the sentence that says no provider ships as its own module yet, the blank import,
+  and that the `Wrapper`'s policy covers HTTP providers only.
+- `docs/INTEGRATION.md`: the dialer seam and the import. A host that offers every
+  `RegisteredTypes` entry without filtering on `Connection` shows `mqtt` once it imports it, and
+  it fails with a `dialer` error until a dialer is supplied.
+- `ARCHITECTURE.md`: the third way out, the nested module list, the release text on the bump
+  workflow. `CONTRIBUTING.md`: the nested module section covers both.
+- `SECURITY.md`: plaintext opt-in, bounded reads, what is not checked for a custom dialer.
+- `CLAUDE.md` names `e2ee` as the only nested module and lists providers; the main session decides
+  whether to edit it.
 
-- `body_format: "form"` sends the mapping of §3.3 from both constructor forms.
-- Unset and `"json"` behave exactly as before; existing tests pass unchanged apart from the setting
-  tables.
-- The errors of §3.4 send nothing and quote no input.
-- Secrets echoed in form-encoded text do not appear in errors, within the stated limits.
-- `go build ./...`, `go vet ./...`, `staticcheck ./...` clean; tests pass with coverage 85% or more
-  per touched package.
-- The new field has a doc comment; `example_test.go` updated.
-- No import of `github.com/Wikid82/charon/*`; no third-party import in the root module.
-- Issue #234's `providers/httpform` checkbox is replaced by the option (note in the PR).
+### 4.4 Repository wiring (PR B)
 
-## 7. Open questions for the maintainer
+| File | Change |
+|---|---|
+| `release-please-config.json` | Package `providers/mqtt`: `component` `providers/mqtt`, `include-component-in-tag`, `tag-separator` `/`, `initial-version` `0.1.0`, `bump-minor-pre-major`. Add it to the root's `exclude-paths`. No manifest entry (as `e2ee` was added) |
+| `.github/workflows/ci.yml` | Add `providers/mqtt/go.sum` to `cache-dependency-path` and `./providers/mqtt/coverage.out` to Codecov. Build, vet, staticcheck, 386 vet and the workspace test already loop over `scripts/list-go-modules.sh` |
+| `scripts/test-coverage.sh` | `REQUIRED_MODULE` becomes a list: `e2ee` and `mqtt` |
+| `.github/workflows/security-scan.yml` | `go.sum` cache path; copy the three `e2ee` govulncheck steps for `mqtt` (SARIF category `govulncheck-mqtt`). Semgrep, Grype and Trivy scan the whole tree already |
+| `scripts/e2ee-bump.sh` | Rename to `module-bump.sh`, module directory from a `MODULE` variable |
+| `.github/workflows/e2ee-bump.yml` | **Generalise, not copy**: a `fail-fast: false` matrix over the two modules, with branch `bot/bump-<name>-hermes`, `add-paths` and messages per module, and `concurrency` per module. Keeps the file name and `release-please.yml` call. A copy would duplicate the token handling |
+| `renovate.json` | No change: the `gomod` manager finds the new `go.mod`. A `coder/websocket` bump is a `fix(deps):` touching only the module, so it releases only the module; the tests in 4.1 gate it |
+| CodeQL, lefthook | No change (see 2.4) |
 
-1. Option on `webhook` named `body_format` (recommended), or `format`, or a `providers/httpform`
-   package?
-2. Is a secret setting for fixed form fields (`token=...`) wanted now? Recommendation: no, add it
-   when an endpoint needs it.
-3. In form mode, reject a non-form `Content-Type` header (recommended) or let it win?
-4. Nested values as JSON text and `null` omitted: agreed?
-5. `GET` and multipart out of scope: agreed?
+`go.work` stays uncommitted.
+
+## 5. Acceptance criteria
+
+1. MQTT 3.1.1 publish works over `mqtt`, `mqtts`, `ws` and `wss` against the fake broker.
+2. No network connection is possible without a host-supplied dialer; `NewDialer()` refuses private
+   and loopback addresses at dial time.
+3. One `Send` never writes `PUBLISH` twice.
+4. No error quotes a setting or broker-supplied text.
+5. No existing exported signature changes. The root `go.mod` gains no requirement; the new module
+   requires only a released `hermes` and `coder/websocket`, with no `replace`.
+6. In every module with `GOWORK=off`: build, vet, `staticcheck` and `GOARCH=386 go vet` clean.
+7. `scripts/test-coverage.sh` passes with at least 85% per package.
+8. New exported identifiers have doc comments; no `github.com/Wikid82/charon` import.
+9. `bash docs-site/scripts/sync-docs.sh && (cd docs-site && zensical build --strict)` passes.
+10. Manual, before release if the maintainer wants it: one publish to a real Mosquitto over each
+    scheme.
+
+## 6. Release sequencing and commit slicing
+
+The module must require a **released** root that has `transport.NewDialer`,
+`ErrAddressNotAllowed` and `notify.ConnectionDirect`. A `replace` is ignored by users, and a
+pseudo-version of a `development` commit is fragile. So:
+
+1. PR A into `development`, promote to `main`, release-please releases the next minor root
+   version, `e2ee-bump` runs as usual, and `main` is propagated to `development`. This release is
+   one that another piece of work waits for.
+2. PR B, on a new branch `feat/mqtt-module` off the updated `development`.
+3. Promote and release: `providers/mqtt/v0.1.0`.
+
+**PR A** (`feat/mqtt-provider`; the main session commits this spec first):
+
+| # | Commit | Files | Depends on |
+|---|---|---|---|
+| A1 | `feat(transport): add a dialer that refuses private addresses` | `transport/dialer.go`, `dialer_test.go`, `example_test.go` | none |
+| A2 | `feat(notify): add the direct connection kind` | `description.go`, `description_test.go`, `providers/all/description_test.go` | none |
+| A3 | `test: pin the internal signatures nested modules use` | `providers/all/nested_api_test.go` | none |
+| A4 | `docs: document the dialer and the direct connection` | section 4.3, PR A | A1, A2, A3 |
+
+**PR B.** Merge with a merge commit, under a **non-releasing title** (`chore: add the mqtt
+module`): a `feat:` title would count the whole PR toward the root release. The PR body, which the
+merge commit takes, must have **no line starting** `feat`, `fix`, `deps`, `perf`, `revert` or
+`BREAKING CHANGE`, and no `BEGIN_COMMIT_OVERRIDE`. Every `feat:` commit touches only
+`providers/mqtt/`; those commits still release `providers/mqtt/v0.1.0`, and `exclude-paths` keeps
+them out of the root release (supervisor's finding, 2.4).
+
+| # | Commit | Files | Depends on |
+|---|---|---|---|
+| B1 | `feat(mqtt): publish over TCP and TLS` | `providers/mqtt/go.mod`, `go.sum`, `{mqtt,packet,errors}.go`, `{main,fake,mqtt,packet,fuzz}_test.go`, `example_test.go`, a short `README.md` | released root |
+| B2 | `feat(mqtt): connect over WebSocket` | `websocket.go`, `websocket_test.go`, `mqtt.go`, `go.mod`, `go.sum`, example | B1 |
+| B3 | `feat(mqtt): register the mqtt provider` | `register.go`, `describe.go`, `register_test.go`, `description_test.go`, `testdata/settings.golden` | B2 |
+| B4 | `ci: build, scan, release and bump the mqtt module` | section 4.4 | B1 |
+| B5 | `docs: document the mqtt module` | section 4.3, PR B | B3, B4 |
+
+Every commit builds, passes all tests and meets the coverage gate, checked with `GOWORK=off` from
+each module directory (B1 on also via `scripts/test-coverage.sh`). `ws`/`wss` are refused in B1.
+`var _ notify.Sender = (*Client)(nil)` and the example are in B1.
+
+## 7. Maintainer decisions (plan approved)
+
+1. The host must supply a dialer; there is no public-only default.
+2. `NewDialer` lives in `transport`.
+3. Plaintext needs the host's `allow_plaintext`.
+4. No client certificates in this version; tracked in #340.
+5. JSON payload only. Home Assistant is its own provider type.
+6. Default QoS is 1.

@@ -41,6 +41,9 @@ const (
 	// ConnectionHost hands the message to host code, which delivers it (the
 	// email provider's Mailer).
 	ConnectionHost Connection = "host"
+	// ConnectionDirect is for a provider that speaks its own protocol over a
+	// connection opened by a dialer the host supplies.
+	ConnectionDirect Connection = "direct"
 )
 
 // InputType is the kind of value a setting takes, and the Go types accepted for
