@@ -7,6 +7,26 @@ via [GoReleaser](https://goreleaser.com/) on every tagged release.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.15.0](https://github.com/StyxWorks/hermes/compare/v0.14.0...v0.15.0) (2026-12-29)
+
+
+### Features
+
+* **transport:** add custom request headers, redacted and origin-bound ([574bd68](https://github.com/StyxWorks/hermes/commit/574bd68f4588da1499f2cef346f6d748d5bc08e8))
+* **webhook:** add custom request headers and a configurable method ([898237c](https://github.com/StyxWorks/hermes/commit/898237cb2231a2f03c9a3683035f39388e762b28))
+* **webhook:** add custom request headers and a configurable method ([#328](https://github.com/StyxWorks/hermes/issues/328)) ([121070a](https://github.com/StyxWorks/hermes/commit/121070a7a48ce9262fde4916d6a269ffb8a8ff3d)), refs [#308](https://github.com/StyxWorks/hermes/issues/308)
+
+
+### Bug Fixes
+
+* **deps:** update module charm.land/lipgloss/v2 to v2.1.2 ([aadcfc5](https://github.com/StyxWorks/hermes/commit/aadcfc578c7c9d29f13cc20c71cf927e5293deec))
+* **deps:** update module charm.land/lipgloss/v2 to v2.1.2 ([#326](https://github.com/StyxWorks/hermes/issues/326)) ([98ca62a](https://github.com/StyxWorks/hermes/commit/98ca62a36f39d30968742d99482921181046ed61))
+* **deps:** update module github.com/charmbracelet/x/ansi to v0.12.3 ([5360292](https://github.com/StyxWorks/hermes/commit/5360292e1ac479ea4c33eff1a0b86a31f9a6c35e))
+* **deps:** update module github.com/charmbracelet/x/ansi to v0.12.3 ([#324](https://github.com/StyxWorks/hermes/issues/324)) ([a4e0241](https://github.com/StyxWorks/hermes/commit/a4e0241bf0731f1b2bb5d3c0e79524ae0091e4d8))
+* **deps:** update module github.com/charmbracelet/x/ansi to v0.12.4 ([05593a1](https://github.com/StyxWorks/hermes/commit/05593a163b570217a206b5da2ecd9ede0198dedb))
+* **deps:** update module github.com/charmbracelet/x/ansi to v0.12.4 ([#327](https://github.com/StyxWorks/hermes/issues/327)) ([7791e9e](https://github.com/StyxWorks/hermes/commit/7791e9ea86db82ef0f3525e7803ae9bdf9b764ba))
+* **transport:** cover more Basic credential forms in header redaction ([6e0c5a0](https://github.com/StyxWorks/hermes/commit/6e0c5a0f34533ec800d4f77c9cba931198c0b0fa))
+
 ## [0.14.0](https://github.com/StyxWorks/hermes/compare/v0.13.0...v0.14.0) (2026-12-28)
 
 
