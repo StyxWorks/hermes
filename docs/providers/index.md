@@ -29,7 +29,7 @@ rejected setting as a `*notify.SettingError`; see
 | [Slack](slack.md) | Posts to a Slack Incoming Webhook. |
 | [Telegram](telegram.md) | Sends a message through a Telegram bot. |
 | [Trigv](trigv.md) | Publishes to a [Trigv](https://trigv.com) channel (hosted push). |
-| [Webhook](webhook.md) | Generic/custom JSON dispatch to an arbitrary destination — no host allowlist. |
+| [Webhook](webhook.md) | Generic/custom dispatch, as JSON or form fields, to an arbitrary destination — no host allowlist. |
 | [Web Push](webpush.md) | Direct browser Web Push delivery (RFC 8030/8291/8292) — no relay. |
 
 See the [README](../../README.md#popular-services) for the most popular providers at a glance,

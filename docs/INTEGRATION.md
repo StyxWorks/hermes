@@ -231,6 +231,17 @@ literal no longer compiles: use field names.
   [multiline field](#describing-providers) unmasked would show credentials: honour `Secret`, mask the
   value and store it sealed. It is also a `Destination` setting.
 
+**Upgrading: webhook form bodies.** `webhook.Config` has a new field, `BodyFormat`, and the registry a
+new key, `body_format`; see [Form bodies](providers/webhook.md#form-bodies).
+
+- Unkeyed `webhook.Config{...}` literals do not compile: use field names.
+- A `body_format` key already stored in a webhook config was ignored before. Now a value other than
+  `"json"`, `"form"` or empty, or a non-string value, fails `notify.New`. `"form"` changes how the
+  payload is sent, and fails `notify.New` if `headers` sets a non-form `Content-Type`. Check stored
+  configs before you upgrade.
+- The excerpt of a provider's error message is left out in more cases, for every provider: `+` is
+  also read as a space, and the values of a form body count as secrets.
+
 ### The encryptor seam
 
 `matrix.Config.Encryptor` is where Matrix end-to-end encryption plugs in. You implement one method,
@@ -509,7 +520,7 @@ not stop your application.
 | [pushover](providers/pushover.md#build-time-errors) | A bad `base_url`. |
 | [slack](providers/slack.md#build-time-errors) | A `webhook_url` that is not an Incoming Webhook URL. |
 | [telegram](providers/telegram.md#build-time-errors) | A malformed `bot_token`; an empty `chat_id`; a bad `base_url`. |
-| [webhook](providers/webhook.md#build-time-errors) | A bad `url`, `headers` or `method`. |
+| [webhook](providers/webhook.md#build-time-errors) | A bad `url`, `headers`, `method` or `body_format`; with `body_format` `"form"`, a non-form `Content-Type` header. |
 | [webpush](providers/webpush.md#build-time-errors) | Bad VAPID keys or subject, `endpoint`, `p256dh`, `auth`, `urgency` or `topic`; a negative `ttl`. |
 
 Some of these settings delivered before. A wrong-typed optional value was ignored (a `ttl` of `"60"`

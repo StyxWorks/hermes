@@ -130,7 +130,9 @@ providers/<name>/
 - HTTP-based providers include `Template` and `CustomTemplate string` fields, feeding the shared
   `providers/internal/render` template engine (`Template` selects `"minimal"`/`"detailed"`/
   `"custom"`; `CustomTemplate` supplies the template string when `Template` is not `"minimal"` or
-  `"detailed"`).
+  `"detailed"`). The rendered JSON is the payload; `webhook` can instead send its top-level keys as
+  form fields (`Config.BodyFormat`). The encoding is in `providers/webhook`; `transport` only reads
+  the outgoing `Content-Type` to redact a form body.
 - `email` is the **documented exception**: its `Config` has no `Template`/`CustomTemplate` fields at
   all, because email doesn't dispatch a JSON payload — it composes an HTML body via a host-supplied
   `TemplateRenderer` instead. Don't force every provider into the HTTP-shaped `Config` convention;
