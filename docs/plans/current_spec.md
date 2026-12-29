@@ -159,8 +159,8 @@ func CheckAll(headers map[string]string) (map[string]string, error)
   of `req.Secrets` (never modify the caller's slice). For `Authorization`, also add the credential
   after the scheme, and for `Basic` the decoded password, so that a short credential echoed alone is
   caught. `TrimSpace` the credential after the cut, so extra spaces do not defeat the match.
-- For `Cookie`, also add each pair's value. For other non-exempt values of the form
-  `<scheme> <credential>`, also add the last field.
+- For `Cookie`, also add each pair's value, and for a quoted value the unquoted form too. For
+  other non-exempt values of the form `<scheme> <credential>`, also add the last field.
 - Add the percent-decoded form of each custom value and cookie value when it differs, with a test
   (messages are decoded before matching, secrets are not).
 - Pass the same values to `requestSecrets`, so the 8-character run rule covers them.
