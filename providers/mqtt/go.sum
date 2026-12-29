@@ -1,4 +1,4 @@
 github.com/coder/websocket v1.8.17 h1:nA5x7JVYEZI8GU0EG97skw9fhLA7pmsODOSM8En1JdU=
 github.com/coder/websocket v1.8.17/go.mod h1:slZlZ2RCpBuY7SoXP2ua+STdhFHqyi8S9HbNrP06H18=
-github.com/styxworks/hermes v0.17.0 h1:gBxQxxf7gQ9jq6RxIxY16E27JNPJRPFg49xCci3lwDc=
-github.com/styxworks/hermes v0.17.0/go.mod h1:RXjnNteXOSycB9gkLBnZx2q04VbeB78TcILeutuLRZ0=
+github.com/styxworks/hermes v0.17.1 h1:qgTd8afOorV+6O0UYfqi2yWKnxhjE8dNdUQoJ+evJ4M=
+github.com/styxworks/hermes v0.17.1/go.mod h1:GPmo3TMVyHz8Kn33GxA20KEpi1kmyuy18a0l+tuekJw=
