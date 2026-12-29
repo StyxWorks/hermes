@@ -45,7 +45,7 @@ jobs:
               }
             }
 
-  # A release of the root module moves the e2ee module to it.
+  # A release of the root module moves the nested modules to it.
   e2ee-bump:
     needs: release-please
     if: needs.release-please.outputs.root_released == 'true'

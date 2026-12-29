@@ -20,11 +20,18 @@
   "packages": {
     ".": {
       "include-component-in-tag": false,
-      "exclude-paths": ["providers/matrix/e2ee"],
+      "exclude-paths": ["providers/matrix/e2ee", "providers/mqtt"],
       "bump-minor-pre-major": true
     },
     "providers/matrix/e2ee": {
       "component": "providers/matrix/e2ee",
+      "include-component-in-tag": true,
+      "tag-separator": "/",
+      "initial-version": "0.1.0",
+      "bump-minor-pre-major": true
+    },
+    "providers/mqtt": {
+      "component": "providers/mqtt",
       "include-component-in-tag": true,
       "tag-separator": "/",
       "initial-version": "0.1.0",
