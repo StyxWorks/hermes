@@ -7,6 +7,20 @@ via [GoReleaser](https://goreleaser.com/) on every tagged release.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.16.0](https://github.com/StyxWorks/hermes/compare/v0.15.0...v0.16.0) (2026-12-29)
+
+
+### Features
+
+* **transport:** redact secrets sent in form-encoded bodies ([5dc28e5](https://github.com/StyxWorks/hermes/commit/5dc28e58f611fe866a69e28d38afac2f46e69247))
+* **webhook:** add a form-encoded body format ([9985b9b](https://github.com/StyxWorks/hermes/commit/9985b9b1b756d08fec825011dcdd84a7aca198d2))
+* **webhook:** add a form-encoded body format ([#334](https://github.com/StyxWorks/hermes/issues/334)) ([3f66ab9](https://github.com/StyxWorks/hermes/commit/3f66ab9a08b9c8ecfceda9d36802df195c10f81a)), refs [#234](https://github.com/StyxWorks/hermes/issues/234)
+
+
+### Bug Fixes
+
+* **transport:** redact JSON-escaped echoes of form values ([ccc3e99](https://github.com/StyxWorks/hermes/commit/ccc3e99fbbaa9d8ae6187dcdfc18c8452769069b))
+
 ## [0.15.0](https://github.com/StyxWorks/hermes/compare/v0.14.0...v0.15.0) (2026-12-29)
 
 
