@@ -1,11 +1,14 @@
 # Spec: MQTT provider (issue #235)
 
-Branch: `feat/mqtt-provider`, off `development`. The maintainer asked to start the issue;
-implementation waits for approval of this plan.
+The maintainer asked to start the issue and has decided: `providers/mqtt` is a **nested module**
+using `github.com/coder/websocket`, with our own MQTT packet code. Implementation waits for
+approval of the rest of this plan.
+
+Two PRs (section 6): root changes on `feat/mqtt-provider` and a release, then the module.
 
 ## 1. Introduction
 
-Add `providers/mqtt`, a `notify.Sender` that publishes one message to an MQTT topic on a broker.
+Add `providers/mqtt`, a Go module of its own (like `providers/matrix/e2ee`) holding a `notify.Sender` that publishes one message to an MQTT topic on a broker.
 Per the maintainer's comment on #235: **MQTT 3.1.1, over TCP and over WebSocket**. In scope because
 the maintainer asked to start #235 (part of #116).
 
@@ -14,10 +17,17 @@ The provider only publishes. It opens a connection, sends `CONNECT`, one `PUBLIS
 
 ### 1.1 Decisions at a glance
 
+Decided by the maintainer:
+
+- Nested module `github.com/styxworks/hermes/providers/mqtt`.
+- WebSocket by `github.com/coder/websocket`.
+- Our own publish-only MQTT code. No paho (it requires `gorilla/websocket`, which Charon dropped as
+  unmaintained; Charon now uses `coder/websocket`), no gorilla.
+
+Recommended, **not yet approved** (section 7):
+
 | Topic | Recommendation | Alternative (not chosen) |
 |---|---|---|
-| Client | Own publish-only client, standard library, in the root module | `eclipse/paho.mqtt.golang` in a nested module |
-| WebSocket | Own minimal RFC 6455 client on the dialled connection | `github.com/coder/websocket` in a nested module |
 | Network seam | Required host-supplied `mqtt.Dialer`; `transport.NewDialer` is the ready-made safe one | Optional dialer with a public-only default |
 | Private brokers | `transport.NewDialer(prefixes...)` | A user-facing "allow private network" setting (unsafe) |
 | Plaintext | Refused unless the host sets `allow_plaintext` | Choosing `mqtt://` is consent enough |
@@ -32,7 +42,9 @@ The provider only publishes. It opens a connection, sends `CONNECT`, one `PUBLIS
 ### 2.1 This module
 
 - `dependencies_test.go` fails the build if the root module imports anything but the standard
-  library and itself. A third-party client therefore has to be a nested module.
+  library and itself, or imports a nested module. So `providers/all` cannot include `mqtt`.
+- A nested module under this path may import the root's `internal/` and `providers/internal/`
+  packages (`e2ee` already imports `internal/testguard`).
 - HTTP providers get their network policy from `*transport.Wrapper` (`URLValidator` for the URL,
   `ClientFactory` for dial-time checks). Its validator accepts only `http` and `https`, so it cannot
   be reused for `mqtt://`. `email` shows the other shape: a host-supplied interface in `Config`
@@ -43,11 +55,11 @@ The provider only publishes. It opens a connection, sends `CONNECT`, one `PUBLIS
   host.
 - `notify.Connection` has only `http` and `host`. Its doc says a host treats an unknown value as
   unsupported, so a new value is additive.
-- `providers/all` tests are tables over every registered provider, many of them HTTP-shaped
-  (`capture`, `secretCases`, `constructionCases`, `wiringFixtures`, the flags table,
-  `testdata/settings.golden`). `source_test.go` requires every registering package under
-  `providers/` to be imported by `all.go`, and one call each of `regconfig.CheckFormerKeys` and
-  `regconfig.CheckTypes` in the factory.
+- `providers/all` tests are tables over the root's registered providers, and `source_test.go`
+  skips nested modules. None of them will see `mqtt`; the module needs its own equivalents.
+- `testguard_coverage_test.go` does walk nested modules.
+- PRs are merged with merge commits (`3f66ab9` has two parents), and the merge commit carries the
+  PR title.
 - `render` provides the templates and bounds template output to 1 MiB.
 - `/projects/Charon/docs/plans/notifications_extraction_spec.md` does not mention MQTT or WebSocket.
 
@@ -73,29 +85,38 @@ The provider only publishes. It opens a connection, sends `CONNECT`, one `PUBLIS
 
 ### 2.3 Libraries
 
-| Library (latest, per proxy.golang.org) | Notes |
+| Library | Notes |
 |---|---|
-| `eclipse/paho.mqtt.golang` v1.5.2 | MQTT 3.1.1. Requires `gorilla/websocket`, `x/net`, `x/sync`. Licence EPL-2.0 or EDL-1.0. Has a custom-connection hook. Its built-in dialing honours proxy environment variables, and `packets.ReadPacket` has no size limit unless a limit is passed |
-| `eclipse/paho.golang` v0.24.0 | MQTT 5 client (from prior knowledge), so not what was asked |
-| `coder/websocket` v1.8.17 | No requirements of its own; WebSocket only. It dials through an `http.Client` (from prior knowledge), so check it against the problem in 3.6 before using it |
-| `gorilla/websocket` v1.5.3 | WebSocket only |
+| `coder/websocket` v1.8.17 (latest) | Chosen. ISC licence, no requirements, `go 1.26`. Source read and probed, below |
+| `eclipse/paho.mqtt.golang` v1.5.2 | Rejected: requires `gorilla/websocket` |
+| `gorilla/websocket` v1.5.3 | Rejected: dropped by Charon as unmaintained |
 
-Why write it: publishing needs four packet types out (`CONNECT`, `PUBLISH`, `DISCONNECT`, and the
-WebSocket frames around them) and two fixed 4-byte packets in. A client library brings sessions,
-reconnection and subscriptions that would all be switched off. The provider also stays in
-`providers/all` and needs no second module.
+#### 2.3.1 How `coder/websocket` behaves (v1.8.17 source)
 
-The cost of writing it: protocol code to maintain, mainly the WebSocket framing. If the maintainer
-ever wants subscribe, QoS 2 or MQTT 5, revisit.
+| Area | Behaviour | What we do |
+|---|---|---|
+| Dialing | No dialer of its own: `Dial` calls `DialOptions.HTTPClient.Do`. A nil client means `http.DefaultClient` (own dialing, environment proxies) | Always pass a client whose `Transport` is our one-shot `RoundTripper` over the already dialled connection (3.6). Never `http.Transport`, so its detached dial (3.6) cannot happen |
+| Proxies | Whatever the client's transport does | None: our `RoundTripper` only uses the connection |
+| Redirects | `Dial` wraps `CheckRedirect` to rewrite `ws`/`wss` to `http`/`https`, then calls ours; with none it follows. 1.8.16 added `ErrBadStatus`. The 1.8.15-1.8.17 release notes mention no other redirect change | `CheckRedirect` returns `http.ErrUseLastResponse`; a 3xx is then a failed handshake |
+| `ctx` | Each read and write registers `context.AfterFunc` that closes the connection. No goroutine is started for a plain `Dial`, read or write (only `CloseRead`, unused) | Our own `AfterFunc` also closes the raw connection |
+| Deadlines | None of its own on the body; some internal writes use 5 s timeouts on `context.Background` | Closing the raw connection at the attempt's end bounds them all |
+| `Close` | Writes a close frame and waits for the peer, up to 5 s each, ignoring the caller's `ctx` | Use `CloseNow` |
+| Read limit | Per message, 32 KiB by default. Ping, pong and empty continuation frames are consumed in a loop with no count | `SetReadLimit(4096)`, at most 32 messages, and **64 KiB total inbound** enforced by our body reader |
+| Compression | Disabled by default; an extension the client did not offer is refused | Set `CompressionDisabled` explicitly |
+| Ping | Answered by itself with the same payload | Nothing |
+| Subprotocol | Accepts a server that selects **none**, and matches ignoring case | Require `conn.Subprotocol() == "mqtt"` ourselves |
+| Framing checks | Refuses reserved bits and opcodes, bad continuation, fragmented or over-125 control frames, negative 64-bit lengths. A client does **not** refuse a masked server frame (RFC 6455 says it must) | Accepted: the masked bytes fail the MQTT reply comparison, and memory stays bounded |
+| `NetConn` | Sets the read limit to unlimited, and reports mock addresses | Do not use it; use `Write` and `Reader` |
+| Errors | Quote the URL and server-supplied text | Never wrap or print them |
 
-A nested module would additionally need: a `release-please-config.json` and manifest entry plus a
-root `exclude-paths` entry; `e2ee-bump.yml` and `scripts/e2ee-bump.sh` generalised or copied; a CI
-`cache-dependency-path` and Codecov file entry; a second required module in
-`scripts/test-coverage.sh`; its own blank import for hosts (not in `providers/all`), and none of the
-cross-provider table tests. Renovate picks up new `go.mod` files by itself.
+Probe (scratch module, capped, go1.27.5) with the one-shot `RoundTripper` and a 500 ms context:
+silent at the handshake, silent after 101, a ping flood and an empty-fragment flood all returned
+within 550 ms (the fragment flood by the byte cap); redirect, 401, unoffered extension and bad
+headers failed at once; every case left no goroutine. A missing subprotocol was accepted by the
+library, as the source says. TLS was not part of the probe.
 
-The recommended route needs none of that. The `feat:` commits release the root module (minor bump),
-and the existing `e2ee-bump` workflow then runs as usual.
+**Verdict:** `coder/websocket` can meet the guarantees, on the conditions in the right-hand column.
+They depend on its behaviour, so the tests in 4.1 pin it against upgrades.
 
 ### 2.4 Not verified
 
@@ -103,12 +124,16 @@ and the existing `e2ee-bump` workflow then runs as usual.
   Assistant's add-on), including whether they accept an empty user name with a password.
 - Broker-side rate and message size limits are broker configuration; the protocol has no rate limit
   signal.
-- Library notes come from their `go.mod` files and, for paho 1.5.2, only its `netconn.go` and
-  `ReadPacket`. No other MQTT libraries were surveyed.
+- Whether CodeQL's autobuild reaches a second or third module.
+- How release-please attributes the files of this repository's merge commits; the plan relies on
+  the rule `e2ee-bump.yml` already follows (a non-releasing PR title).
 
 ## 3. Technical specification
 
 ### 3.1 New exported API (all additive)
+
+`transport` and `notify` changes are in the root module (PR A); `providers/mqtt` is the new module
+(PR B).
 
 `transport/dialer.go`:
 
@@ -190,9 +215,8 @@ No existing exported signature changes.
 ### 3.2 Network seam and SSRF
 
 - The dialer is **required** and has no default. Like `transport` for HTTP providers, nothing can
-  leave the process until the host supplies it. This matters on upgrade: a host that imports
-  `providers/all` gains the `mqtt` type, and its `URLValidator` and `ClientFactory` do not apply to
-  it.
+  leave the process until the host supplies it, even once `mqtt` is imported: the host's
+  `URLValidator` and `ClientFactory` do not apply to it.
 - Typical host code: `transport.NewDialer()` for public brokers only, or
   `transport.NewDialer(netip.MustParsePrefix("192.168.1.0/24"))` for a LAN broker.
 - For all four schemes the package itself calls `Dialer.DialContext(attemptCtx, "tcp", hostport)`,
@@ -266,31 +290,29 @@ Reading: the only packets expected are `CONNACK` (`20 02 00 rc`) and `PUBACK` (`
 declares. Anything else, including Session Present 1, is a protocol error and closes the
 connection.
 
-WebSocket (`websocket.go`), presenting an `io.ReadWriter` over binary frames, on the connection
-already dialled (and, for `wss`, already through TLS):
+WebSocket (`websocket.go`), over the connection already dialled (and, for `wss`, already through
+TLS):
 
-- **Do not use `http.Transport`.** It dials with a context detached from the request
-  (`context.WithoutCancel` in `net/http/transport.go`), so a silent server leaves goroutines and
-  sockets behind and the dialer sees no deadline.
-- Handshake: build a `GET` with `http.NewRequestWithContext`, `req.Write(conn)`, then
-  `http.ReadResponse` over a `bufio.Reader` whose source is limited to 8 KiB. After the headers,
-  lift the limit and **keep reading frames from the same `bufio.Reader`**, which may already hold
-  frame bytes. Do not read the response body. Hitting the limit is a handshake failure, not a
-  dropped connection. Redirects are never followed.
-- Request headers: `Upgrade: websocket`, `Connection: Upgrade`, `Sec-WebSocket-Version: 13`,
-  `Sec-WebSocket-Key` (base64 of 16 bytes from `crypto/rand`), `Sec-WebSocket-Protocol: mqtt`,
-  `User-Agent` `render.DefaultUserAgent`.
-- Require status 101, an `Upgrade` token `websocket` and a `Connection` token `upgrade` (both
-  matched ignoring case, in comma-separated lists), the correct `Sec-WebSocket-Accept`,
-  `Sec-WebSocket-Protocol: mqtt` exactly, and no `Sec-WebSocket-Extensions`.
-- Send each packet as one masked binary frame with a fresh random masking key. Pong and close
-  frames are masked too; a pong echoes the ping's payload.
-- Receive: refuse masked frames, any reserved bit, reserved opcodes (`0x3`-`0x7`, `0xB`-`0xF`),
-  text frames, bad continuation order, a control frame that is fragmented or over 125 bytes, and a
-  data frame over 4 KiB. A 64-bit length is compared as `uint64`, before any conversion. Ping and
-  pong are allowed between the fragments of a message; a pong is ignored; close counts as closed.
-  At most 32 frames are read per connection.
-- After `DISCONNECT`, send a close frame and close without waiting for the answer.
+- **Never `http.Transport`** (it dials with a context detached by `context.WithoutCancel`), and
+  never a nil `HTTPClient`.
+- A one-shot `http.RoundTripper` holds the connection. It serves one request (a second call is an
+  error): `req.Write(conn)`, then `http.ReadResponse` over a `bufio.Reader` whose source is limited
+  to 8 KiB. For a status other than 101 it returns `http.NoBody`. For 101 it raises the limit to
+  64 KiB of total further input and returns a body that reads **from the same `bufio.Reader`**,
+  writes to the connection, and closes the **raw** connection (closing a `tls.Conn` can block on
+  `close_notify`).
+- `websocket.Dial(attemptCtx, url, &websocket.DialOptions{...})` with that client (no `Timeout`, no
+  `Jar`), `CheckRedirect` returning `http.ErrUseLastResponse`, `Subprotocols: ["mqtt"]`,
+  `User-Agent` `render.DefaultUserAgent`, `CompressionMode: websocket.CompressionDisabled`.
+- The library sends version 13 and a 16-byte random key, and checks status, `Upgrade`,
+  `Connection` (any case), `Sec-WebSocket-Accept` and extensions. We additionally require
+  `conn.Subprotocol() == "mqtt"` exactly [MQTT-6.0.0-4].
+- `conn.SetReadLimit(4096)`. Each packet is one `conn.Write(ctx, websocket.MessageBinary, p)`.
+  Replies are read with `conn.Reader` as a byte stream (packets need not align with messages),
+  requiring `MessageBinary`, at most 32 messages.
+- `defer conn.CloseNow()`; no close handshake. The MQTT `DISCONNECT` is sent first.
+- The handshake status for retry and errors comes from the returned `*http.Response`. No library
+  error text is used.
 
 ### 3.7 Timeouts, cancellation, retries
 
@@ -330,6 +352,7 @@ already dialled (and, for `wss`, already through TLS):
   `websocket handshake failed` (plus the numeric status), `protocol error`, and for `CONNACK`:
   `unacceptable protocol version`, `client identifier rejected`, `server unavailable`,
   `bad user name or password`, `not authorized`, or the unknown numeric code.
+- `coder/websocket` errors quote the URL and server text: never wrap them.
 - Template errors are returned as `render` gives them, like other providers; they hold no settings.
 - Setting errors are `*notify.SettingError` via `regconfig.Invalid`, without the value.
 
@@ -338,6 +361,14 @@ already dialled (and, for `wss`, already through TLS):
 Factory in `register.go`: assert `config["dialer"]` is a `Dialer` if present, then
 `CheckFormerKeys`, `CheckTypes`, fill `Config`, `validate` (dialer, broker URL, topic, user name,
 password, QoS, client ID, CA certificate), `New`. The `transport` key is not used.
+
+The package registers itself in `init()`, but only a host that imports it gets it:
+
+```go
+import _ "github.com/styxworks/hermes/providers/mqtt"
+```
+
+It is not part of `providers/all`.
 
 `describe.go`: name `mqtt`, display name `MQTT`, category `automation`, connection `direct`,
 `SelfHosted` true, `HostCode`: "A Dialer that opens the connection and decides which addresses are
@@ -364,6 +395,7 @@ keep-alive pings; client certificates (mTLS), enhanced auth, token signing (AWS 
 authorizers); TLS skip-verify; custom WebSocket headers or query strings; WebSocket extensions and
 compression; proxies; Unix sockets; SRV or mDNS discovery; topics from templates or message data;
 non-JSON payloads; Home Assistant discovery.
+Also out: MQTT in `providers/all`.
 
 ## 4. Implementation plan
 
@@ -371,6 +403,18 @@ Strict Red/Green in each commit. Every test run is capped:
 `systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 go test -timeout 60s ./...`
 
 ### 4.1 Tests
+
+PR A:
+
+`transport/dialer_test.go`: a table over public, private, loopback, link-local, metadata, IPv4
+mapped, NAT64/6to4, zoned, unspecified and multicast addresses, with and without `allow`, calling
+`ControlContext` directly; plus one real loopback dial refused and one allowed, and a host name that
+resolves to loopback (`localhost`) refused.
+
+`description_test.go`: `ConnectionDirect` in `TestDescriptionConstants`;
+`providers/all/description_test.go`: the `Connection` check accepts `direct`.
+
+PR B, all inside `providers/mqtt`:
 
 `providers/mqtt/main_test.go` has `TestMain` calling `testguard.Run(m)`, added with the first test.
 
@@ -394,56 +438,74 @@ Cases:
 - Hangs, over `ws` and `wss`: a server silent at TLS (`wss`), a server silent at the WebSocket
   handshake, and a dialer that blocks until its `ctx` ends. Each asserts that the dialer saw a
   deadline, that the connection (where one was made) was closed, and that no goroutine is left.
-- WebSocket: every refusal in 3.6, the handshake request headers, token matching in any case,
-  fragmentation with ping and pong between fragments, masked pong echoing the payload, frame bytes
-  arriving together with the headers, frame-count bound (the fake stops after 64 frames even if the
-  client does not), oversized handshake headers, redirect not followed.
+- WebSocket, pinning what 2.3.1 relies on: the request headers; no or wrong subprotocol, text
+  message, extension, wrong accept key, non-101, redirect not followed; frame bytes arriving with
+  the headers; packets split over messages; ping answered; ping and empty-fragment floods end at
+  the byte cap (the fake stops after 100000 frames even if the client does not); message over the
+  read limit; oversized handshake headers; `Send` returns promptly when the broker ignores the
+  close.
 - Errors: markers in every setting and in broker-controlled header values never appear.
 - Settings: every `validate` rule, at factory and at `Send`.
 
-`transport/dialer_test.go`: a table over public, private, loopback, link-local, metadata, IPv4
-mapped, NAT64/6to4, zoned, unspecified and multicast addresses, with and without `allow`, calling
-`ControlContext` directly; plus one real loopback dial refused and one allowed, and a host name that
-resolves to loopback (`localhost`) refused.
+Fuzz targets `FuzzReadReply`, `FuzzCheckTopic`: skip inputs over 4 KiB, read from a
+`bytes.Reader` (never a network), seed corpus only in CI. No fuzzing of the library's framing.
 
-Fuzz targets `FuzzReadReply`, `FuzzWebSocketRead`, `FuzzCheckTopic`: skip inputs over 4 KiB, read
-from a `bytes.Reader` (never a network), seed corpus only in CI.
-
-Changes to `providers/all` tests (commit 5):
-
-- Add `mqtt` rows to `usableConfigs`, `constructionCases`, `wiringFixtures` (with a test CA), the
-  flags table, `TestObjectErrorsAreSettingErrors` (`dialer`), and `hostValues`.
-- `snakeCase` maps the field `QoS` to `qos`, as it already special-cases `URLs`.
-- The `Connection` check in `TestDescriptions_Present` accepts `direct` (commit 4); `transport`
-  stays required exactly for `http`.
-- `capture`-based tests (`ValuesAreAccepted`, `ValuesAreRejected`, title/body) use a bounded fake
-  dialer: for the accepted-values test add `ca_cert` for the test CA to the `mqtt` base config so
-  the `mqtts` example completes. Title/body gets its own `mqtt` block, like `email`.
-- `secretCases` is built on HTTP error replies: list `mqtt` as covered by its own package's tests,
-  with a comment, as done for `email`.
-- Regenerate `testdata/settings.golden` with
-  `go test ./providers/all -run TestSettingNamesAreStable -update` (capped) and review the diff.
+Because the `providers/all` tables cannot see this module, `description_test.go` repeats their
+checks for `mqtt`: description complete and consistent; flags table; `testdata/settings.golden`
+with an `-update` flag; `Config` fields match the described keys and each setting reaches its field
+(`QoS` is `qos`); necessary settings, examples, defaults and choices are accepted (with a test CA
+so the `mqtts` example completes); wrong types, missing required values and unknown choices are
+rejected with a `*notify.SettingError`; factory and `Send` report the same construction errors; no
+error quotes a marker; a plain title and body reach the payload's `title` and `message`.
 
 ### 4.2 Example
 
 `providers/mqtt/example_test.go`, package `mqtt_test`: `ExampleNew` (public broker over `mqtts`)
-and `ExampleNew_privateNetwork` (`NewDialer` with a LAN prefix, `wss`), both without `// Output:`,
-with fake credentials. `transport/example_test.go` gains `ExampleNewDialer`.
+and `ExampleNew_privateNetwork` (`transport.NewDialer` with a LAN prefix, `wss`), both without
+`// Output:`, with fake credentials. In PR A, `transport/example_test.go` gains
+`ExampleNewDialer`.
 
 ### 4.3 Documentation
 
-- `docs/providers/mqtt.md` (dialer, LAN brokers, TLS and `ca_cert`, what success means at QoS 0 and
-  1, duplicates, client ID), a row in `docs/providers/index.md`, a nav line in
+PR A:
+
+- `docs/INTEGRATION.md`: the `direct` connection in the host filtering snippet and rules;
+  `transport.NewDialer` in a `ClientFactory`.
+- `SECURITY.md` Scope: `NewDialer`, and that an allowed prefix exposes **every port** of every
+  address in it.
+
+PR B:
+
+- `providers/mqtt/README.md` and package doc: blank import (not in `providers/all`), dialer, LAN
+  brokers, TLS and `ca_cert`, what success means at QoS 0 and 1, `delivery unknown` and
+  duplicates, client ID, dependency and licence.
+- `docs/providers/mqtt.md`, a row in `docs/providers/index.md`, a nav line in
   `docs-site/zensical.toml`.
-- `README.md`: provider mentions, and that the `Wrapper`'s policy covers HTTP providers only.
-- `docs/INTEGRATION.md`: the `direct` connection in the host filtering snippet and rules, the
-  dialer seam, and an upgrade note: a host that lists `RegisteredTypes` without filtering on
-  `Connection` will now show `mqtt`, which fails with a `dialer` error until a dialer is supplied.
-- `ARCHITECTURE.md`: the third way out (no `transport.Wrapper`).
-- `SECURITY.md` Scope: the MQTT dialer, that an allowed prefix exposes **every port** of every
-  address in it, plaintext opt-in, bounded reads, what is not checked for a custom dialer.
-- `message.go` package comment: add MQTT to the provider list.
-- `CLAUDE.md` also lists the providers; the main session decides whether to edit it.
+- `README.md`: the sentence that says no provider ships as its own module yet, the blank import,
+  and that the `Wrapper`'s policy covers HTTP providers only.
+- `docs/INTEGRATION.md`: the dialer seam and the import. A host that offers every
+  `RegisteredTypes` entry without filtering on `Connection` shows `mqtt` once it imports it, and
+  it fails with a `dialer` error until a dialer is supplied.
+- `ARCHITECTURE.md`: the third way out, the nested module list, the release text on the bump
+  workflow. `CONTRIBUTING.md`: the nested module section covers both.
+- `SECURITY.md`: plaintext opt-in, bounded reads, what is not checked for a custom dialer.
+- `CLAUDE.md` names `e2ee` as the only nested module and lists providers; the main session decides
+  whether to edit it.
+
+### 4.4 Repository wiring (PR B)
+
+| File | Change |
+|---|---|
+| `release-please-config.json` | Package `providers/mqtt`: `component` `providers/mqtt`, `include-component-in-tag`, `tag-separator` `/`, `initial-version` `0.1.0`, `bump-minor-pre-major`. Add it to the root's `exclude-paths`. No manifest entry (as `e2ee` was added) |
+| `.github/workflows/ci.yml` | Add `providers/mqtt/go.sum` to `cache-dependency-path` and `./providers/mqtt/coverage.out` to Codecov. Build, vet, staticcheck, 386 vet and the workspace test already loop over `scripts/list-go-modules.sh` |
+| `scripts/test-coverage.sh` | `REQUIRED_MODULE` becomes a list: `e2ee` and `mqtt` |
+| `.github/workflows/security-scan.yml` | `go.sum` cache path; copy the three `e2ee` govulncheck steps for `mqtt` (SARIF category `govulncheck-mqtt`). Semgrep, Grype and Trivy scan the whole tree already |
+| `scripts/e2ee-bump.sh` | Rename to `module-bump.sh`, module directory from a `MODULE` variable |
+| `.github/workflows/e2ee-bump.yml` | **Generalise, not copy**: a `fail-fast: false` matrix over the two modules, with branch `bot/bump-<name>-hermes`, `add-paths` and messages per module, and `concurrency` per module. Keeps the file name and `release-please.yml` call. A copy would duplicate the token handling |
+| `renovate.json` | No change: the `gomod` manager finds the new `go.mod`. A `coder/websocket` bump is a `fix(deps):` touching only the module, so it releases only the module; the tests in 4.1 gate it |
+| CodeQL, lefthook | No change (see 2.4) |
+
+`go.work` stays uncommitted.
 
 ## 5. Acceptance criteria
 
@@ -452,37 +514,61 @@ with fake credentials. `transport/example_test.go` gains `ExampleNewDialer`.
    and loopback addresses at dial time.
 3. One `Send` never writes `PUBLISH` twice.
 4. No error quotes a setting or broker-supplied text.
-5. No existing exported signature changes; no new requirement in any `go.mod`.
-6. `go build ./...`, `go vet ./...`, `staticcheck ./...` clean; `GOARCH=386 go vet ./...` clean.
+5. No existing exported signature changes. The root `go.mod` gains no requirement; the new module
+   requires only a released `hermes` and `coder/websocket`, with no `replace`.
+6. In every module with `GOWORK=off`: build, vet, `staticcheck` and `GOARCH=386 go vet` clean.
 7. `scripts/test-coverage.sh` passes with at least 85% per package.
 8. New exported identifiers have doc comments; no `github.com/Wikid82/charon` import.
 9. `bash docs-site/scripts/sync-docs.sh && (cd docs-site && zensical build --strict)` passes.
 10. Manual, before release if the maintainer wants it: one publish to a real Mosquitto over each
     scheme.
 
-## 6. Commit slicing strategy
+## 6. Release sequencing and commit slicing
 
-One PR. The main session commits this spec first (`docs:`). Each commit builds, passes all tests and
-meets the coverage gate on its own.
+The module must require a **released** root that has `transport.NewDialer`,
+`ErrAddressNotAllowed` and `notify.ConnectionDirect`. A `replace` is ignored by users, and a
+pseudo-version of a `development` commit is fragile. So:
 
-| # | Commit | Files | Depends on | Validation |
-|---|---|---|---|---|
-| 1 | `feat(transport): add a dialer that refuses private addresses` | `transport/dialer.go`, `dialer_test.go`, `example_test.go` | none | build, vet, staticcheck, tests |
-| 2 | `feat(mqtt): publish over TCP and TLS` | `providers/mqtt/{mqtt,packet,errors}.go`, `{main,fake,mqtt,packet,fuzz}_test.go`, `example_test.go` | 1 | same, coverage of `mqtt`. `ws`/`wss` refused; not registered yet |
-| 3 | `feat(mqtt): connect over WebSocket` | `providers/mqtt/websocket.go`, `websocket_test.go`, `mqtt.go`, tests, example | 2 | same |
-| 4 | `feat(notify): add the direct connection kind` | `description.go`, `description_test.go` (`TestDescriptionConstants`), `providers/all/description_test.go` | none | same |
-| 5 | `feat(mqtt): register the mqtt provider` | `providers/mqtt/{register,describe}.go`, `register_test.go`, `providers/all/all.go`, its tests and golden file | 3, 4 | same, golden diff reviewed |
-| 6 | `docs: document the mqtt provider` | section 4.3 | 5 | docs site strict build |
+1. PR A into `development`, promote to `main`, release-please releases the next minor root
+   version, `e2ee-bump` runs as usual, and `main` is propagated to `development`. This release is
+   one that another piece of work waits for.
+2. PR B, on a new branch `feat/mqtt-module` off the updated `development`.
+3. Promote and release: `providers/mqtt/v0.1.0`.
 
-The `notify.Sender` assertion (`var _ notify.Sender = (*Client)(nil)`) is in commit 2. Commit 2
-ships the example, as the Definition of Done requires for a new provider.
+**PR A** (`feat/mqtt-provider`; the main session commits this spec first):
+
+| # | Commit | Files | Depends on |
+|---|---|---|---|
+| A1 | `feat(transport): add a dialer that refuses private addresses` | `transport/dialer.go`, `dialer_test.go`, `example_test.go` | none |
+| A2 | `feat(notify): add the direct connection kind` | `description.go`, `description_test.go`, `providers/all/description_test.go` | none |
+| A3 | `docs: document the dialer and the direct connection` | section 4.3, PR A | A1, A2 |
+
+**PR B.** Merge with a merge commit, under a **non-releasing title** (`chore: add the mqtt
+module`): a `feat:` title would count the whole PR toward the root release. Every `feat:` commit
+touches only `providers/mqtt/`.
+
+| # | Commit | Files | Depends on |
+|---|---|---|---|
+| B1 | `feat(mqtt): publish over TCP and TLS` | `providers/mqtt/go.mod`, `go.sum`, `{mqtt,packet,errors}.go`, `{main,fake,mqtt,packet,fuzz}_test.go`, `example_test.go`, a short `README.md` | released root |
+| B2 | `feat(mqtt): connect over WebSocket` | `websocket.go`, `websocket_test.go`, `mqtt.go`, `go.mod`, `go.sum`, example | B1 |
+| B3 | `feat(mqtt): register the mqtt provider` | `register.go`, `describe.go`, `register_test.go`, `description_test.go`, `testdata/settings.golden` | B2 |
+| B4 | `ci: build, scan, release and bump the mqtt module` | section 4.4 | B1 |
+| B5 | `docs: document the mqtt module` | section 4.3, PR B | B3, B4 |
+
+Every commit builds, passes all tests and meets the coverage gate, checked with `GOWORK=off` from
+each module directory (B1 on also via `scripts/test-coverage.sh`). `ws`/`wss` are refused in B1.
+`var _ notify.Sender = (*Client)(nil)` and the example are in B1.
 
 ## 7. Open questions for the maintainer
 
-1. Own client in the root module (recommended), or paho in a nested module?
-2. Is a required dialer acceptable, rather than a public-only default?
-3. Is `transport.NewDialer` the right home, or should it be private to `providers/mqtt` for now?
-4. Should plaintext need the host's `allow_plaintext`? Many LAN brokers only offer 1883.
-5. Are client certificates needed in this first version (AWS IoT and some Mosquitto setups)?
-6. Keep the JSON-only payload, or allow plain text such as `ON` for Home Assistant automations?
-7. Default QoS 1 (confirmed by the broker) rather than 0: agreed?
+Settled: nested module, `coder/websocket`, own MQTT code. None of these six is approved yet:
+
+1. Is a required dialer acceptable, rather than a public-only default? (With an opt-in import the
+   upgrade risk is gone; the reason left is that the host sets network policy, as with
+   `transport`.)
+2. Is `transport.NewDialer` the right home, or should it be private to `providers/mqtt`? (PR A is
+   needed either way, for `ConnectionDirect`.)
+3. Should plaintext need the host's `allow_plaintext`? Many LAN brokers only offer 1883.
+4. Are client certificates needed in this first version (AWS IoT and some Mosquitto setups)?
+5. Keep the JSON-only payload, or allow plain text such as `ON` for Home Assistant automations?
+6. Default QoS 1 (confirmed by the broker) rather than 0: agreed?
