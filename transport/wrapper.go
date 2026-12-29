@@ -261,8 +261,8 @@ func NewWrapper(opts ...Option) *Wrapper {
 // followed by ": " and a short excerpt of the response's error message when
 // there is one.
 // The excerpt is left out if the response body is incomplete, and in the two
-// cases below. Both comparisons ignore case and read the text as written and
-// percent-decoded.
+// cases below. Both comparisons ignore case and read the text as written,
+// percent-decoded, and with every "+" read as a space before percent-decoding.
 //
 //   - The whole message, not only the excerpt cut from it, contains a value of
 //     req.Secrets or of req.CustomHeaders. A value shorter than 8 characters counts only where no letter
@@ -272,8 +272,15 @@ func NewWrapper(opts ...Option) *Wrapper {
 //     as validated and, when the response names it, after a redirect), a
 //     value of req.CustomHeaders, an
 //     Authorization or X-Gotify-Key value (for Basic, also the decoded user name
-//     and password), or a whitespace-separated word of a string value in a JSON
-//     body.
+//     and password), a whitespace-separated word of a string value in a JSON
+//     body, or a value of a form body.
+//
+// A body is also read as a form when the Content-Type sent is
+// application/x-www-form-urlencoded, in any case and with any parameters. Each
+// value counts as sent and, decoded, by its whitespace-separated words; a pair
+// without "=" counts whole, and field names are not compared. In a value that is
+// a JSON object or array, the words are those of its strings. Each word counts
+// also as Go's encoding/json writes it.
 //
 // The values of req.CustomHeaders named Content-Type, Accept and User-Agent are
 // ordinary text and are not compared. From the other values these parts count
@@ -285,11 +292,11 @@ func NewWrapper(opts ...Option) *Wrapper {
 // characters that is echoed directly against other letters or digits is shown,
 // and a longer one is matched only whole: a part of it is left to the second
 // comparison. That one does not cover values shorter than 8 characters, anything
-// the ClientFactory's client adds, bodies that are not JSON, JSON object keys and
-// all but the last value of a duplicated key, or host names, and up to 7
-// characters of a longer secret can pass it. Neither covers a server that
-// transforms a secret before echoing it, such as with HTML entities, "+" for a
-// space or a split value.
+// the ClientFactory's client adds, bodies that are neither JSON nor form bodies
+// sent with the form Content-Type, JSON object keys and all but the last value of
+// a duplicated key, form field names, or host names, and up to 7 characters of a
+// longer secret can pass it. Neither covers a server that transforms a secret
+// before echoing it, such as with HTML entities or a split value.
 //
 // A status of 101 (Switching Protocols) is reported as "provider returned status
 // 101" and is not retried. Its body is the raw connection, and neither ctx nor

@@ -17,7 +17,8 @@ import (
 // Returns the rendered JSON text and its parsed representation. If the
 // rendered output isn't valid JSON, rendered is still returned (so the
 // caller can show the invalid output to the user) alongside a non-nil
-// error.
+// error. In form mode Send also requires the template to render a JSON object,
+// which RenderPreview does not check.
 func RenderPreview(tmplStr string, msg notify.Message) (rendered string, parsed any, err error) {
 	rendered, err = render.Render(tmplStr, render.TemplateData(msg))
 	if err != nil {
