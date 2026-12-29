@@ -7,6 +7,15 @@ via [GoReleaser](https://goreleaser.com/) on every tagged release.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.17.0](https://github.com/StyxWorks/hermes/compare/v0.16.0...v0.17.0) (2026-12-29)
+
+
+### Features
+
+* add a guarded dialer and the direct connection kind ([#341](https://github.com/StyxWorks/hermes/issues/341)) ([5283d82](https://github.com/StyxWorks/hermes/commit/5283d827c2ce11025af2ffe9cb01413dcc17ea2f))
+* **notify:** add the direct connection kind ([aeb7380](https://github.com/StyxWorks/hermes/commit/aeb73805d73bbcd39e7c1adaa01fd5a799566b6d))
+* **transport:** add a dialer that refuses private addresses ([35599ec](https://github.com/StyxWorks/hermes/commit/35599ec86639e20b45155e103879a02a9ba56244))
+
 ## [0.16.0](https://github.com/StyxWorks/hermes/compare/v0.15.0...v0.16.0) (2026-12-29)
 
 
