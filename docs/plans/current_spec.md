@@ -595,16 +595,11 @@ Every commit builds, passes all tests and meets the coverage gate, checked with 
 each module directory (B1 on also via `scripts/test-coverage.sh`). `ws`/`wss` are refused in B1.
 `var _ notify.Sender = (*Client)(nil)` and the example are in B1.
 
-## 7. Open questions for the maintainer
+## 7. Maintainer decisions (plan approved)
 
-Settled: nested module, `coder/websocket`, own MQTT code. None of these six is approved yet:
-
-1. Is a required dialer acceptable, rather than a public-only default? (With an opt-in import the
-   upgrade risk is gone; the reason left is that the host sets network policy, as with
-   `transport`.)
-2. Is `transport.NewDialer` the right home, or should it be private to `providers/mqtt`? (PR A is
-   needed either way, for `ConnectionDirect`.)
-3. Should plaintext need the host's `allow_plaintext`? Many LAN brokers only offer 1883.
-4. Are client certificates needed in this first version (AWS IoT and some Mosquitto setups)?
-5. Keep the JSON-only payload, or allow plain text such as `ON` for Home Assistant automations?
-6. Default QoS 1 (confirmed by the broker) rather than 0: agreed?
+1. The host must supply a dialer; there is no public-only default.
+2. `NewDialer` lives in `transport`.
+3. Plaintext needs the host's `allow_plaintext`.
+4. No client certificates in this version; tracked in #340.
+5. JSON payload only. Home Assistant is its own provider type.
+6. Default QoS is 1.
