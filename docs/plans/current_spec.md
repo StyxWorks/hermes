@@ -44,7 +44,8 @@ Recommended, **not yet approved** (section 7):
 - `dependencies_test.go` fails the build if the root module imports anything but the standard
   library and itself, or imports a nested module. So `providers/all` cannot include `mqtt`.
 - A nested module under this path may import the root's `internal/` and `providers/internal/`
-  packages (`e2ee` already imports `internal/testguard`).
+  packages. There is **no precedent** for doing so in shipped code: `e2ee` imports
+  `internal/testguard` from tests only. See 3.11.
 - HTTP providers get their network policy from `*transport.Wrapper` (`URLValidator` for the URL,
   `ClientFactory` for dial-time checks). Its validator accepts only `http` and `https`, so it cannot
   be reused for `mqtt://`. `email` shows the other shape: a host-supplied interface in `Config`
@@ -125,8 +126,9 @@ They depend on its behaviour, so the tests in 4.1 pin it against upgrades.
 - Broker-side rate and message size limits are broker configuration; the protocol has no rate limit
   signal.
 - Whether CodeQL's autobuild reaches a second or third module.
-- How release-please attributes the files of this repository's merge commits; the plan relies on
-  the rule `e2ee-bump.yml` already follows (a non-releasing PR title).
+- Release attribution was not tested here. The supervisor's finding: the individual `feat(mqtt):`
+  commits of PR B, merged with a merge commit, still release `providers/mqtt/v0.1.0`, and the
+  root's `exclude-paths` keeps them out of the root release.
 
 ## 3. Technical specification
 
@@ -309,10 +311,15 @@ TLS):
   `conn.Subprotocol() == "mqtt"` exactly [MQTT-6.0.0-4].
 - `conn.SetReadLimit(4096)`. Each packet is one `conn.Write(ctx, websocket.MessageBinary, p)`.
   Replies are read with `conn.Reader` as a byte stream (packets need not align with messages),
-  requiring `MessageBinary`, at most 32 messages.
+  requiring `MessageBinary`, at most 32 messages. The adapter **keeps the current message reader
+  until it returns `io.EOF`**, and only then calls `conn.Reader` again.
 - `defer conn.CloseNow()`; no close handshake. The MQTT `DISCONNECT` is sent first.
-- The handshake status for retry and errors comes from the returned `*http.Response`. No library
-  error text is used.
+- The one-shot `RoundTripper` **records the status** it read and **whether the read limit was
+  hit**, and classification uses those two, not `Dial`'s response or error: an exhausted
+  `io.LimitedReader` just returns EOF, and an unparseable `Location` makes `Dial` return a nil
+  response. Limit hit (oversized headers): handshake failure, **not retried**. A recorded status
+  other than 101: retried only for 429 or 5xx. No status and no limit hit: a dropped connection,
+  retried. No library error text is used.
 
 ### 3.7 Timeouts, cancellation, retries
 
@@ -397,6 +404,27 @@ compression; proxies; Unix sockets; SRV or mDNS discovery; topics from templates
 non-JSON payloads; Home Assistant discovery.
 Also out: MQTT in `providers/all`.
 
+### 3.11 Root internals the module depends on
+
+`providers/mqtt`'s non-test code imports `providers/internal/render` and
+`providers/internal/regconfig`. A host that updates the root module alone builds the released
+`mqtt` against the new internals, so a changed signature would break that host's build.
+
+**Rule:** every internal identifier that a released nested module uses is **additive-only**, in
+signature and in the behaviour relied on. It goes into `ARCHITECTURE.md` (PR A).
+
+PR A pins the signatures in `providers/all/nested_api_test.go` (inside `providers/`, so it can
+import `providers/internal`; the root package cannot), with a comment saying why:
+
+- `render`: `Render`, `SelectTemplate`, `TemplateData`, `MinimalTemplate`, `DetailedTemplate`,
+  `DefaultUserAgent`.
+- `regconfig`: `Invalid`, `CheckTypes`, `CheckFormerKeys`, `StringField`, `TemplateSettings`.
+- `internal/testguard`: `Run` (test-only use).
+
+Each is a `var _ <signature> = pkg.Name` line. A later need to change one adds a new identifier.
+The module must not use an identifier that is not pinned there; extend the list first, in a
+released root. Behaviour stays covered by those packages' own tests.
+
 ## 4. Implementation plan
 
 Strict Red/Green in each commit. Every test run is capped:
@@ -413,6 +441,7 @@ resolves to loopback (`localhost`) refused.
 
 `description_test.go`: `ConnectionDirect` in `TestDescriptionConstants`;
 `providers/all/description_test.go`: the `Connection` check accepts `direct`.
+`providers/all/nested_api_test.go`: the signature pins of 3.11.
 
 PR B, all inside `providers/mqtt`:
 
@@ -440,8 +469,10 @@ Cases:
   deadline, that the connection (where one was made) was closed, and that no goroutine is left.
 - WebSocket, pinning what 2.3.1 relies on: the request headers; no or wrong subprotocol, text
   message, extension, wrong accept key, non-101, redirect not followed; frame bytes arriving with
-  the headers; packets split over messages; ping answered; ping and empty-fragment floods end at
-  the byte cap (the fake stops after 100000 frames even if the client does not); message over the
+  the headers; packets split over messages, and two packets in one message; ping answered; ping and
+  empty-fragment floods end at the byte cap, run with a long attempt budget and asserting the bytes
+  the client consumed (otherwise a ping flood over `wss` hits the deadline first and proves nothing
+  about the cap; the fake stops after 100000 frames even if the client does not); message over the
   read limit; oversized handshake headers; `Send` returns promptly when the broker ignores the
   close.
 - Errors: markers in every setting and in broker-controlled header values never appear.
@@ -471,6 +502,7 @@ PR A:
 
 - `docs/INTEGRATION.md`: the `direct` connection in the host filtering snippet and rules;
   `transport.NewDialer` in a `ClientFactory`.
+- `ARCHITECTURE.md`: the additive-only rule for internals that released nested modules use (3.11).
 - `SECURITY.md` Scope: `NewDialer`, and that an allowed prefix exposes **every port** of every
   address in it.
 
@@ -541,11 +573,15 @@ pseudo-version of a `development` commit is fragile. So:
 |---|---|---|---|
 | A1 | `feat(transport): add a dialer that refuses private addresses` | `transport/dialer.go`, `dialer_test.go`, `example_test.go` | none |
 | A2 | `feat(notify): add the direct connection kind` | `description.go`, `description_test.go`, `providers/all/description_test.go` | none |
-| A3 | `docs: document the dialer and the direct connection` | section 4.3, PR A | A1, A2 |
+| A3 | `test: pin the internal signatures nested modules use` | `providers/all/nested_api_test.go` | none |
+| A4 | `docs: document the dialer and the direct connection` | section 4.3, PR A | A1, A2, A3 |
 
 **PR B.** Merge with a merge commit, under a **non-releasing title** (`chore: add the mqtt
-module`): a `feat:` title would count the whole PR toward the root release. Every `feat:` commit
-touches only `providers/mqtt/`.
+module`): a `feat:` title would count the whole PR toward the root release. The PR body, which the
+merge commit takes, must have **no line starting** `feat`, `fix`, `deps`, `perf`, `revert` or
+`BREAKING CHANGE`, and no `BEGIN_COMMIT_OVERRIDE`. Every `feat:` commit touches only
+`providers/mqtt/`; those commits still release `providers/mqtt/v0.1.0`, and `exclude-paths` keeps
+them out of the root release (supervisor's finding, 2.4).
 
 | # | Commit | Files | Depends on |
 |---|---|---|---|
