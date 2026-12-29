@@ -179,9 +179,9 @@ Both changes are inside `transport`, so direct callers of `Send` are covered. No
      the raw value and the decoded one.
    - A decoded value that parses as a JSON object or array goes through `addJSONStrings`, otherwise
      it adds its whitespace-separated words.
-   - For each string word inside such an object or array, also add its JSON-escaped form (as
-     `json.Marshal` writes it, without the quotes). A server that echoes the field text then matches:
-     the word `ab&cd123` is echoed as `ab\u0026cd123`.
+   - For each word, of a top-level value or of a string inside such an object or array, also add
+     its JSON-escaped form (as `json.Marshal` writes it, without the quotes). A server that echoes
+     the field text then matches: the word `ab&cd123` is echoed as `ab\u0026cd123`.
    - Top-level numbers and booleans are words in form mode, so a number of 8 or more characters
      counts, unlike in a JSON body.
    - A raw value is matched as sent, so an echo of the encoded body can be withheld for ordinary

@@ -255,21 +255,22 @@ func addFormValues(body string, add func(...string)) {
 		value := pair[strings.Index(pair, "=")+1:]
 		add(value)
 
+		// A server may echo a word as it is or as encoding/json writes it.
+		addWords := func(words ...string) {
+			for _, word := range words {
+				escaped, _ := json.Marshal(word) // A string always encodes.
+				add(word, string(escaped[1:len(escaped)-1]))
+			}
+		}
 		decoded := decodeForm(value)
 		var parsed any
 		// As for a JSON body, the strings decoded despite an error count.
 		_ = json.Unmarshal([]byte(decoded), &parsed)
 		switch parsed.(type) {
 		case map[string]any, []any:
-			addJSONStrings(parsed, func(words ...string) {
-				for _, word := range words {
-					// A server may echo the field's text, escapes and all.
-					escaped, _ := json.Marshal(word) // A string always encodes.
-					add(word, string(escaped[1:len(escaped)-1]))
-				}
-			})
+			addJSONStrings(parsed, addWords)
 		default:
-			add(strings.Fields(decoded)...)
+			addWords(strings.Fields(decoded)...)
 		}
 	}
 }

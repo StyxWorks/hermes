@@ -58,6 +58,8 @@ Probes ran on a scratch clone, capped, against stubs that end on their own.
 | INFO-2 | INFO | gitleaks `generic-api-key` flags `transport/form_hint_test.go` lines 66 and 102 (commit `bb9efdd`). The values are invented test data. No workflow or hook here runs gitleaks | None needed |
 | INFO-3 | INFO (docs) | Without `toJSON`, message text can add or override form fields, and `{{toJSON .Data}}` as the whole template lets message data choose field names | Say so in `docs/providers/webhook.md`, as the plan already lists |
 
+LOW-1 was fixed after this report: top-level words are now also collected as `json.Marshal` writes them.
+
 ## 4. Not repeated
 
 The supervisor's mutation run was not repeated, as instructed. Its findings are addressed by

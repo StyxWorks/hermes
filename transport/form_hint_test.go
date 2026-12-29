@@ -52,6 +52,9 @@ func TestHintFormPairsAndNumbers(t *testing.T) {
 	wantDropped(t, "word of a value", formRequest("note=use+abcdefgh12345678+now"), "bad abcdefgh12345678")
 	// Every word is short, so only the value as sent can match.
 	wantDropped(t, "value as sent", formRequest("note=my+pw+ab12"), "bad my+pw+ab12")
+	// A top-level value echoed as encoding/json writes it.
+	req := formRequest("token=" + neturl.QueryEscape(`pa"ss"wo"rd"1`))
+	wantDropped(t, "JSON-escaped value", req, `bad pa\"ss\"wo\"rd\"1`)
 }
 
 func TestHintKeptForOrdinaryFormText(t *testing.T) {
