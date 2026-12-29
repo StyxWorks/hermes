@@ -4,7 +4,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for suggesting a new provider! Please search existing discussions first and upvote any matching requests instead of creating a duplicate.
+        Thanks for suggesting a new provider! Please search existing discussions first and up-vote any matching requests instead of creating a duplicate.
 
   - type: input
     id: provider-name
