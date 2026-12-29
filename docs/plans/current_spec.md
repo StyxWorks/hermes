@@ -157,7 +157,7 @@ func CheckAll(headers map[string]string) (map[string]string, error)
 
 - For each custom header except `Content-Type`, `Accept` and `User-Agent`: add the value to a copy
   of `req.Secrets` (never modify the caller's slice). For `Authorization`, also add the credential
-  after the scheme, and for `Basic` the decoded password, so that a short credential echoed alone is
+  after the scheme, and for `Basic` (padded or not) the decoded string, user name and password, so that a short credential echoed alone is
   caught. `TrimSpace` the credential after the cut, so extra spaces do not defeat the match.
 - For `Cookie`, also add each pair's value, and for a quoted value the unquoted form too. For
   other non-exempt values of the form `<scheme> <credential>`, also add the last field.

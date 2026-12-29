@@ -49,7 +49,9 @@ type Config struct {
 	// Headers holds extra request headers, one "Name: value" per line. Blank lines
 	// are ignored. Every value is treated as a secret, except those of Content-Type,
 	// Accept and User-Agent, which replace the provider's own. Names that control
-	// the connection or the framing of the request are rejected. Optional.
+	// the connection or the framing of the request, change how the body is
+	// encoded or the reply read, or unlock cloud metadata services are rejected.
+	// Optional.
 	Headers string
 
 	// Method is the HTTP method: "POST" or "PUT", matched exactly. Empty means

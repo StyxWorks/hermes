@@ -68,12 +68,14 @@ type Request struct {
 
 	// CustomHeaders are extra headers chosen by the caller's user. Unlike Headers,
 	// they are not limited to the allowlist. Send returns an error and sends
-	// nothing if one is not allowed or malformed: the name must be an HTTP token
-	// that does not control the connection or the framing of the request, and the
-	// value must be non-empty and free of control characters. At most 32 headers
-	// and 8 KiB of names and values are accepted. A custom header replaces the one
-	// of the same name in Headers. Every value is treated as part of Secrets,
-	// except those of Content-Type, Accept and User-Agent.
+	// nothing if one is not allowed or malformed. The name must be an HTTP token,
+	// and names that control the connection or the framing of the request, change
+	// how the body is encoded or the reply read, or unlock cloud metadata
+	// services are rejected. The value must be non-empty and free of control
+	// characters. At most 32 headers and 8 KiB of names and values are accepted.
+	// A custom header replaces the one of the same name in Headers. Every value
+	// is treated as part of Secrets, except those of Content-Type, Accept and
+	// User-Agent.
 	CustomHeaders map[string]string
 
 	// Body is the raw request payload (typically JSON).
@@ -275,9 +277,9 @@ func NewWrapper(opts ...Option) *Wrapper {
 //
 // The values of req.CustomHeaders named Content-Type, Accept and User-Agent are
 // ordinary text and are not compared. From the other values these parts count
-// too: the credential of Authorization (for Basic, also the decoded password),
-// each value in Cookie (also without surrounding quotes), the second word of a
-// two-word value, and the percent-decoded form of each.
+// too: the credential of Authorization (for Basic, also the decoded string, user
+// name and password), each value in Cookie (also without surrounding quotes),
+// the second word of a two-word value, and the percent-decoded form of each.
 //
 // This is not a complete guarantee. A value of req.Secrets shorter than 8
 // characters that is echoed directly against other letters or digits is shown,

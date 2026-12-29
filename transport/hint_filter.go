@@ -127,9 +127,12 @@ func customHeaderSecrets(headers map[string]string) []string {
 				scheme, credential := value[:i], strings.TrimSpace(value[i:])
 				add(credential)
 				if strings.EqualFold(scheme, "Basic") {
-					decoded, _ := base64.StdEncoding.DecodeString(credential)
-					_, password, _ := strings.Cut(string(decoded), ":")
-					add(password)
+					if decoded, ok := decodeBasic(credential); ok {
+						user, password, _ := strings.Cut(decoded, ":")
+						add(decoded)
+						add(user)
+						add(password)
+					}
 				}
 			}
 		case "Cookie":
@@ -150,6 +153,15 @@ func customHeaderSecrets(headers map[string]string) []string {
 		add(value)
 	}
 	return secrets
+}
+
+// decodeBasic decodes a Basic credential, padded or not.
+func decodeBasic(credential string) (string, bool) {
+	decoded, err := base64.StdEncoding.DecodeString(credential)
+	if err != nil {
+		decoded, err = base64.RawStdEncoding.DecodeString(credential)
+	}
+	return string(decoded), err == nil
 }
 
 // requestSecrets returns, lower-cased, the parts of a request that an error

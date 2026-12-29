@@ -240,6 +240,24 @@ func TestCustomHeaderValuesWithholdTheExcerpt(t *testing.T) {
 	})
 	wantDropped(t, "run of a Basic password", long, "bad FAKE-pas")
 
+	// A tab after the scheme, and no password: the user name is the credential.
+	tabbed := customRequest(map[string]string{
+		"Authorization": "Basic\t" + base64.StdEncoding.EncodeToString([]byte("k3y:")),
+	})
+	wantDropped(t, "tab, user name", tabbed, "unknown k3y")
+	wantDropped(t, "tab, decoded", tabbed, "unknown k3y: here")
+
+	unpadded := customRequest(map[string]string{
+		"Authorization": "Basic " + base64.RawStdEncoding.EncodeToString([]byte("u9:pw12")),
+	})
+	wantDropped(t, "unpadded, password", unpadded, "wrong password pw12")
+	wantDropped(t, "unpadded, user name", unpadded, "unknown user u9")
+	wantDropped(t, "unpadded, decoded", unpadded, "bad u9:pw12")
+	wantShown(t, "unpadded, unrelated", unpadded, "chat not found")
+
+	notBase64 := customRequest(map[string]string{"Authorization": "Basic !!!not-base64"})
+	wantShown(t, "not base64", notBase64, "chat not found")
+
 	scheme := customRequest(map[string]string{"X-Auth": "Token t0k"})
 	wantDropped(t, "credential of another header", scheme, "unknown t0k")
 
