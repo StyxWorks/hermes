@@ -141,7 +141,8 @@ Implementation notes (new file `providers/webhook/form.go`, unexported):
 | rendered text is not valid JSON | `invalid JSON payload` (unchanged) | `Send` |
 | form mode, rendered JSON is not an object | `form payload must be a JSON object` | `Send` |
 
-No error quotes input. Nothing is sent in any of these cases.
+No error quotes input. Nothing is sent in any of these cases. `validate` checks `body_format`
+before the `Content-Type` conflict, so a config with both faults reports `body_format`.
 
 ### 3.5 Content-Type and method
 
@@ -149,7 +150,7 @@ Form mode sets `Content-Type: application/x-www-form-urlencoded`.
 
 **Recommendation:** in form mode a `Content-Type` line in `Headers` is accepted only if
 `mime.ParseMediaType` gives `application/x-www-form-urlencoded` (so `; charset=utf-8` can be added).
-Anything else is rejected. A different type mislabels the body and would also switch off the form
+Anything else is rejected, including a value that does not parse. A different type mislabels the body and would also switch off the form
 redaction of §3.6.
 
 Alternative: the user's header always wins, as in JSON mode. It serves an endpoint that wants an odd
@@ -168,14 +169,24 @@ Both changes are inside `transport`, so direct callers of `Send` are covered. No
    every `+` replaced by a space, then percent escapes decoded (in that order, so `%2B` stays `+`).
    The as-written and percent-decoded forms stay, so secrets that contain a literal `+` still match.
    This applies to every request. It can only withhold more.
-2. **Form body words.** When the effective `Content-Type` of the outgoing headers has the media type
-   `application/x-www-form-urlencoded` (ignoring case and parameters), `requestSecrets` also reads
-   the body as a form:
-   - Split on `&`, cut each pair at the first `=`, decode the value with `url.QueryUnescape`, and
-     keep the raw value if that fails. Do not use `url.ParseQuery`.
-   - A value that is a JSON object or array goes through `addJSONStrings`; any other value adds its
-     whitespace-separated words. This matches what a JSON body contributes.
-   - Field names are not collected, like JSON keys.
+2. **Form body words.** `requestSecrets` also reads the body as a form when the effective
+   `Content-Type` of the outgoing headers is a form type: the text before the first `;`, trimmed,
+   equals `application/x-www-form-urlencoded` under `strings.EqualFold`. Do not use
+   `mime.ParseMediaType` here, so that a malformed parameter does not switch redaction off.
+   - Split on `&` and cut each pair at the first `=`. A pair without `=` is taken whole. Do not use
+     `url.ParseQuery`.
+   - Decode the value by replacing every `+` with a space, then applying `decodeEscapes`. Add both
+     the raw value and the decoded one.
+   - A decoded value that parses as a JSON object or array goes through `addJSONStrings`, otherwise
+     it adds its whitespace-separated words.
+   - For each string word inside such an object or array, also add its JSON-escaped form (as
+     `json.Marshal` writes it, without the quotes). A server that echoes the field text then matches:
+     the word `ab&cd123` is echoed as `ab\u0026cd123`.
+   - Top-level numbers and booleans are words in form mode, so a number of 8 or more characters
+     counts, unlike in a JSON body.
+   - A raw value is matched as sent, so an echo of the encoded body can be withheld for ordinary
+     text too.
+   - Field names of a `name=value` pair are not collected, like JSON keys.
 
 The JSON read of the body stays as it is and runs whatever the header says, so a JSON body with an
 overridden `Content-Type` loses nothing.
@@ -248,11 +259,14 @@ just past the limit.
 - A secret with spaces in `Request.Secrets`, echoed with `+`, withholds the excerpt; a short one too.
 - A secret with a literal `+` still matches as written; `%2B` echoes match.
 - Form body: a token of 8 or more characters echoed raw, encoded or in part withholds it; so does a
-  token inside a JSON-text value, including one with `&`.
+  token inside a JSON-text value. For a nested word `ab&cd123`, an error message holding the
+  literal text `ab\u0026cd123` withholds it, and so does one holding `ab&cd123`.
+- A pair without `=` counts whole. A top-level number of 8 or more digits counts.
 - Field names and short words do not withhold; an unrelated message is shown.
-- `Content-Type` with parameters or other case is recognised; from `Headers` and `CustomHeaders`.
+- `Content-Type` with parameters, other case or a malformed parameter (`; charset`) is recognised;
+  from `Headers` and `CustomHeaders`.
 - A bad escape and more than 10000 pairs (fixed count, body under the limit) do not stop matching.
-- A JSON body sent as form content type keeps today's result.
+- A JSON body sent with the form content type still has its JSON string words collected.
 
 `providers/webhook`:
 
@@ -266,12 +280,16 @@ just past the limit.
 - Encoded body past 256 KiB fails; bad `body_format` fails from `New` and typed `Send` with the same
   `*notify.SettingError`.
 - Default and `"json"` produce today's bytes and headers.
+- End to end: a `custom_template` in form mode holds a token of 8 or more characters that needs
+  encoding (for example `tok+en/1=&x9`). The stub answers with an error that echoes the request body
+  in a JSON `message`; the returned error shows neither the token nor its encoded form.
+- A config with a bad `body_format` and a conflicting `Content-Type` reports `body_format`.
 
 `providers/all`:
 
 - `description_test.go`: `body_format` in the webhook fixture and any rejected-value table.
 - `construction_test.go`: the `body_format` error rule and the `Content-Type` conflict.
-- `secrets_test.go`: a second webhook case in form mode, so echo tests cover it.
+- `secrets_test.go`: a second webhook case named `webhook form`, so echo tests cover it.
 - `testdata/settings.golden`: regenerate with `-run TestSettingNamesAreStable -update` (capped).
 
 `providers/webhook/main_test.go` already calls `testguard.Run(m)`. `example_test.go` gains
@@ -286,17 +304,23 @@ commits). Each commit builds and passes on its own.
 |---|---|---|---|---|
 | 0 | `docs:` this spec | `docs/plans/current_spec.md` | #308 branch | none (docs only) |
 | 1 | `feat(transport):` redact secrets echoed from form-encoded requests | `transport/hint_filter.go`, `transport/wrapper.go` (doc comment), `transport/form_hint_test.go` | 0 | build, vet, staticcheck, tests, coverage 85% or more |
-| 2 | `feat(webhook):` send the payload as a form | `providers/webhook/{webhook,form,register,describe}.go`, `form_test.go`, `register_test.go`, `example_test.go`, `providers/all/{description,construction,secrets}_test.go`, `providers/all/testdata/settings.golden` | 1 | same, for `providers/webhook` and `providers/all` |
-| 3 | `docs:` form-encoded webhooks | `docs/providers/webhook.md`, `README.md`, `docs/INTEGRATION.md`, `SECURITY.md`, `ARCHITECTURE.md` | 2 | `bash docs-site/scripts/sync-docs.sh && (cd docs-site && zensical build --strict)` |
+| 2 | `feat(webhook):` send the payload as a form | `providers/webhook/{webhook,form,register,describe}.go`, `form_test.go`, `register_test.go`, `example_test.go`, `providers/all/{description,construction,secrets}_test.go`, `providers/all/testdata/settings.golden`; comments in `webhook.go` (package, `URL`, `Headers`) | 1 | same, for `providers/webhook` and `providers/all` |
+| 3 | `docs:` form-encoded webhooks | `docs/providers/webhook.md`, `docs/providers/index.md`, `README.md`, `docs/INTEGRATION.md`, `SECURITY.md`, `ARCHITECTURE.md` | 2 | `bash docs-site/scripts/sync-docs.sh && (cd docs-site && zensical build --strict)` |
 
-Transport comes first so that no commit sends a form body without its redaction. Doc comments,
-including the package and `Send` comments, land with the code in commits 1 and 2.
+Transport comes first so that no commit sends a form body without its redaction. Doc comments land
+with the code in commits 1 and 2. In commit 2 that includes the `webhook.go` package comment, the
+`URL` and `Headers` field comments (they speak of a JSON payload, and of `Content-Type` replacing
+the provider's own) and the `Send` comment.
 
 Documentation content:
 
 - `docs/providers/webhook.md`: `BodyFormat` row, a "Form bodies" section (mapping table, template
   fields, custom-template example, `Content-Type` rule, size, preview shows JSON, secrets in the
-  body), build-time errors. The intro no longer says JSON only.
+  body), build-time errors. The intro no longer says JSON only, and the sentence that
+  `Content-Type` replaces the provider's own and leaves the body JSON is qualified for form mode.
+  Say to always insert values with `toJSON`, and that `{{toJSON .Data}}` as the whole template lets
+  the message data choose the field names.
+- `docs/providers/index.md`: the Webhook row (line 32) no longer says JSON only.
 - `README.md`: the webhook mention and template paragraph.
 - `docs/INTEGRATION.md`: upgrade note, build-time error row.
 - `SECURITY.md`: form body words and `+` decoding in the redaction text and its limits.
