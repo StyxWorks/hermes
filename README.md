@@ -198,7 +198,11 @@ through:
   [Response bodies](./docs/INTEGRATION.md#response-bodies).
 - Allowlists outbound headers (`Content-Type`, `User-Agent`, `Accept`, `X-Request-ID`,
   `X-Gotify-Key`, `Authorization`, `Content-Encoding`, `TTL`, `Urgency`, `Topic`), matching names
-  ignoring case — anything else you pass in `Request.Headers` is silently dropped.
+  ignoring case — anything else you pass in `Request.Headers` is silently dropped. Headers that your
+  own user chooses go in `Request.CustomHeaders`, which is not limited to that list: framing,
+  hop-by-hop, encoding and cloud metadata names are rejected, and the values are treated as secrets.
+  The [webhook provider](./docs/providers/webhook.md#request-headers) sets it from
+  `Config.Headers`.
 - Rejects destination URLs carrying credentials, fragments, or common auth-looking query
   parameters (`token`, `auth`, `apikey`, `api_key`).
 
