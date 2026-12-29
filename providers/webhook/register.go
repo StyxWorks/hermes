@@ -14,7 +14,10 @@ import (
 // Expected config keys:
 //   - "transport" (required): *transport.Wrapper — the shared dispatch
 //     primitive; see transport.NewWrapper.
-//   - "url" (string): the arbitrary destination to POST to.
+//   - "url" (string): the arbitrary destination to send to.
+//   - "headers" (string, optional): extra request headers, one "Name: value"
+//     per line; the values are secrets.
+//   - "method" (string, optional): "POST" (the default) or "PUT".
 //   - "template" (string, optional): "minimal", "detailed" or "custom".
 //   - "custom_template" (string, optional): used, if not empty, when template
 //     is not "minimal" or "detailed"; without it the minimal payload is sent.
@@ -36,8 +39,10 @@ func init() {
 			URL:            regconfig.StringField(config, "url"),
 			Template:       regconfig.StringField(config, "template"),
 			CustomTemplate: regconfig.StringField(config, "custom_template"),
+			Headers:        regconfig.StringField(config, "headers"),
+			Method:         regconfig.StringField(config, "method"),
 		}
-		if err := cfg.validate(); err != nil {
+		if _, err := cfg.validate(); err != nil {
 			return nil, err
 		}
 		return New(cfg, w), nil

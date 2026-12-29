@@ -1,6 +1,7 @@
 // Package webhook implements notify.Sender for generic/custom JSON
 // webhooks — arbitrary destinations with no provider-specific payload
-// shape or host allowlist.
+// shape or host allowlist. A Sender can add request headers, for endpoints that
+// authenticate with one, and can use POST or PUT.
 package webhook
 
 import (
@@ -8,10 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	neturl "net/url"
 	"strings"
 
 	notify "github.com/styxworks/hermes"
+	"github.com/styxworks/hermes/internal/headerrule"
 	"github.com/styxworks/hermes/providers/internal/regconfig"
 	render "github.com/styxworks/hermes/providers/internal/render"
 	"github.com/styxworks/hermes/providers/internal/secretparts"
@@ -28,7 +31,7 @@ const (
 
 // Config configures a generic webhook Sender.
 type Config struct {
-	// URL is the arbitrary destination to POST the rendered JSON payload
+	// URL is the arbitrary destination to send the rendered JSON payload
 	// to: an http or https URL with a host and without userinfo or a
 	// fragment. Unlike Discord/Slack, there is no host allowlist — the
 	// transport.Wrapper's URLValidator is the only SSRF gate. Required.
@@ -42,6 +45,17 @@ type Config struct {
 	// CustomTemplate is a user-supplied Go text/template string, used when
 	// Template is not "minimal" or "detailed".
 	CustomTemplate string
+
+	// Headers holds extra request headers, one "Name: value" per line. Blank lines
+	// are ignored. Every value is treated as a secret, except those of Content-Type,
+	// Accept and User-Agent, which replace the provider's own. Names that control
+	// the connection or the framing of the request are rejected. Optional.
+	Headers string
+
+	// Method is the HTTP method: "POST" or "PUT", matched exactly. Empty means
+	// "POST". A failed send is retried with the same method, so a PUT endpoint
+	// sees the same request again.
+	Method string
 }
 
 // Client dispatches notify.Message values to a configured generic webhook.
@@ -58,12 +72,55 @@ func New(cfg Config, w *transport.Wrapper) *Client {
 	return &Client{cfg: cfg, wrapper: w}
 }
 
-// validate checks the settings, offline. The factory and Send both call it.
-func (c Config) validate() error {
+// validate checks the settings, offline, and returns the parsed Headers. The
+// factory and Send both call it.
+func (c Config) validate() (map[string]string, error) {
 	if err := checkURL(c.URL); err != nil {
-		return regconfig.Invalid("webhook", "url", err)
+		return nil, regconfig.Invalid("webhook", "url", err)
 	}
-	return nil
+	headers, err := parseHeaders(c.Headers)
+	if err != nil {
+		return nil, regconfig.Invalid("webhook", "headers", err)
+	}
+	switch c.Method {
+	case "", http.MethodPost, http.MethodPut:
+	default:
+		return nil, regconfig.Invalid("webhook", "method", errors.New(`webhook method must be "POST" or "PUT"`))
+	}
+	return headers, nil
+}
+
+// parseHeaders reads Config.Headers and checks it with the rules that
+// transport.Request.CustomHeaders applies. Its errors give the line number and
+// do not quote the line: a mistyped one can hold a token where the name goes.
+func parseHeaders(raw string) (map[string]string, error) {
+	headers := map[string]string{}
+	number := 0
+	for line := range strings.SplitSeq(raw, "\n") {
+		number++
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		name, value, found := strings.Cut(line, ":")
+		if !found {
+			return nil, fmt.Errorf(`webhook header line %d must be "Name: value"`, number)
+		}
+		name, value, err := headerrule.Check(strings.TrimSpace(name), value)
+		if err != nil {
+			return nil, fmt.Errorf("webhook header line %d: %w", number, err)
+		}
+		// Check returns the canonical name, so this ignores case.
+		if _, ok := headers[name]; ok {
+			return nil, fmt.Errorf("webhook header line %d: header name is repeated", number)
+		}
+		headers[name] = value
+	}
+	// The count and the total size are limits of the whole set.
+	if _, err := headerrule.CheckAll(headers); err != nil {
+		return nil, fmt.Errorf("webhook headers: %w", err)
+	}
+	return headers, nil
 }
 
 // checkURL rejects a destination that could never be sent to. Its errors do not
@@ -89,9 +146,12 @@ func checkURL(raw string) error {
 
 // Send renders msg using the configured template and dispatches the raw
 // JSON payload as-is — no provider-specific field requirements — via the
-// shared transport.Wrapper.
+// shared transport.Wrapper, with the configured method and headers. See
+// transport.Request.CustomHeaders for how header values are redacted from
+// errors; redirects are followed only within the same origin.
 func (c *Client) Send(ctx context.Context, msg notify.Message) error {
-	if err := c.cfg.validate(); err != nil {
+	headers, err := c.cfg.validate()
+	if err != nil {
 		return err
 	}
 	url := strings.TrimSpace(c.cfg.URL)
@@ -107,13 +167,15 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 	}
 
 	if _, err := c.wrapper.Send(ctx, transport.Request{
-		URL: url,
+		URL:    url,
+		Method: c.cfg.Method,
 		Headers: map[string]string{
 			"Content-Type": "application/json",
 			"User-Agent":   render.DefaultUserAgent,
 		},
-		Body:    []byte(rendered),
-		Secrets: append(secretparts.URL(url), url),
+		CustomHeaders: headers,
+		Body:          []byte(rendered),
+		Secrets:       append(secretparts.URL(url), url),
 	}); err != nil {
 		return fmt.Errorf("failed to send webhook: %w", err)
 	}

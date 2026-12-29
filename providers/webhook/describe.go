@@ -21,8 +21,29 @@ var description = notify.Description{
 			Required:    true,
 			Secret:      true,
 			Destination: true,
-			Help:        "Address that receives the JSON payload by POST.",
+			Help:        "Address that receives the JSON payload.",
 			Example:     "https://hooks.example.com/not-a-real-path",
+		},
+		{
+			Key:         "headers",
+			Label:       "Request headers",
+			Type:        notify.InputMultiline,
+			Secret:      true,
+			Destination: true,
+			Help: "Extra request headers, one \"Name: value\" per line, " +
+				"for example \"Authorization: Bearer ...\".",
+		},
+		{
+			Key:      "method",
+			Label:    "Method",
+			Type:     notify.InputSelect,
+			Advanced: true,
+			Default:  "POST",
+			Help:     "HTTP method of the request.",
+			Choices: []notify.Choice{
+				{Value: "POST", Label: "POST"},
+				{Value: "PUT", Label: "PUT"},
+			},
 		},
 	}, regconfig.TemplateSettings(false)...),
 }

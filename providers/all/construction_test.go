@@ -48,7 +48,7 @@ func usableConfigs(t *testing.T) map[string]map[string]any {
 		"slack":     {"webhook_url": "https://hooks.slack.com/services/T00/B00/FAKE"},
 		"telegram":  {"bot_token": "0000:FAKE", "chat_id": "42"},
 		"trigv":     {"channel": "general", "api_key": "FAKE"},
-		"webhook":   {"url": "https://hook.example.test/in"},
+		"webhook":   {"url": "https://hook.example.test/in", "headers": "X-Api-Key: FAKE"},
 		"webpush":   webpushValues,
 	}
 }
@@ -226,6 +226,9 @@ func constructionCases(t *testing.T) map[string][]constructionCase {
 			one("url", "https://:443/Mk1", "webhook URL must use http or https"),
 			one("url", "https://Mk1@hook.example.test", "webhook URL must not contain userinfo or a fragment"),
 			one("url", "https://hook.example.test/#Mk1", "webhook URL must not contain userinfo or a fragment"),
+			one("headers", "Mk1", `webhook header line 1 must be "Name: value"`),
+			one("headers", "Host: Mk1", "webhook header line 1: header is not allowed"),
+			one("method", "Mk1", `webhook method must be "POST" or "PUT"`),
 		},
 		"webpush": {
 			one("vapid_public_key", "", "webpush: VAPID public key is not configured"),
