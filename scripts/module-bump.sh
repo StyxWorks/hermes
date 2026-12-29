@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# Moves providers/matrix/e2ee to a released version of the root module. Used by
+# Moves one nested module to a released version of the root module. Used by
 # .github/workflows/e2ee-bump.yml, which opens the pull request. It changes only
 # that module's go.mod and go.sum, and never lowers the required version.
 #
 # Environment:
+#   MODULE         directory of the nested module, for example providers/mqtt
 #   VERSION        root tag (vX.Y.Z); empty means the latest one
 #   GITHUB_OUTPUT  if set, receives changed, version and previous
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-readonly module=providers/matrix/e2ee
+readonly module="${MODULE:-}"
 readonly dep=github.com/styxworks/hermes
 readonly attempts=6
 readonly delay=30 # seconds, multiplied by the attempt number
@@ -29,6 +30,12 @@ required_version() {
     (cd "$module" && GOWORK=off go mod edit -json) |
         jq -r --arg dep "$dep" '.Require[] | select(.Path == $dep) | .Version'
 }
+
+# Only a nested module of this checkout: "." is the root itself.
+modules="$(bash scripts/list-go-modules.sh)"
+if [[ -z "$module" || "$module" == . ]] || ! grep -qxF -- "$module" <<<"$modules"; then
+    fail "MODULE is not a nested module: $(printf '%q' "$module")"
+fi
 
 version="${VERSION:-}"
 if [[ -z "$version" ]]; then
