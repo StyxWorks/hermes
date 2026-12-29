@@ -199,14 +199,14 @@ func TestDescriptionConstants(t *testing.T) {
 	got := []string{
 		string(CategoryPush), string(CategoryChat), string(CategoryEmail), string(CategorySMS),
 		string(CategoryDevOps), string(CategorySocial), string(CategoryMedia), string(CategoryAutomation),
-		string(ConnectionHTTP), string(ConnectionHost),
+		string(ConnectionHTTP), string(ConnectionHost), string(ConnectionDirect),
 		string(InputString), string(InputMultiline), string(InputURL), string(InputSelect),
 		string(InputList), string(InputNumber), string(InputBool), string(InputObject),
 	}
 	want := []string{
 		"push", "chat", "email", "sms",
 		"devops", "social", "media", "automation",
-		"http", "host",
+		"http", "host", "direct",
 		"string", "multiline", "url", "select",
 		"list", "number", "bool", "object",
 	}

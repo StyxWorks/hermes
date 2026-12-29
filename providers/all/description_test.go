@@ -28,6 +28,10 @@ var knownCategories = []notify.Category{
 	notify.CategoryDevOps, notify.CategorySocial, notify.CategoryMedia, notify.CategoryAutomation,
 }
 
+var knownConnections = []notify.Connection{
+	notify.ConnectionHTTP, notify.ConnectionHost, notify.ConnectionDirect,
+}
+
 var knownInputTypes = []notify.InputType{
 	notify.InputString, notify.InputMultiline, notify.InputURL, notify.InputSelect,
 	notify.InputList, notify.InputNumber, notify.InputBool, notify.InputObject,
@@ -78,7 +82,7 @@ func TestDescriptions_Present(t *testing.T) {
 					t.Errorf("unknown or repeated category %q", c)
 				}
 			}
-			if d.Connection != notify.ConnectionHTTP && d.Connection != notify.ConnectionHost {
+			if !slices.Contains(knownConnections, d.Connection) {
 				t.Errorf("Connection = %q", d.Connection)
 			}
 			w, hasTransport := settingNamed(d, "transport")
