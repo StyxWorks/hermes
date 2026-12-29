@@ -31,6 +31,23 @@ func Example() {
 	}
 }
 
+// Authenticate to an endpoint with request headers. Their values are treated
+// as secrets. Reject newlines in any untrusted value placed into Headers.
+func Example_headers() {
+	client := webhook.New(webhook.Config{
+		URL: "https://hooks.example.com/notify",
+		Headers: "Authorization: Bearer not-a-real-token\n" +
+			"X-Api-Key: not-a-real-key",
+	}, transport.NewWrapper())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	if err := client.Send(ctx, notify.Message{Title: "Deploy finished", Body: "api v1.4.2 is live"}); err != nil {
+		log.Printf("send webhook: %v", err)
+	}
+}
+
 // Check a custom template against a sample message without sending anything.
 func ExampleRenderPreview() {
 	tmpl := `{"text": {{toJSON .Title}}, "service": {{toJSON .Data.service}}, "at": {{toJSON .Time}}}`

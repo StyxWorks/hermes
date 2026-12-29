@@ -55,6 +55,25 @@ where notifications go. Areas of particular interest:
   should supply their own `WithClientFactory` and `WithURLValidator`.
 - A host that replaces either of those owns the SSRF policy it supplies.
 
+**Custom request headers (`transport.Request.CustomHeaders`, webhook `headers`)**
+
+- `Request.Headers` stays limited to an allowlist. `CustomHeaders` is for names that a host's user
+  chooses, and is not limited to it.
+- Names must be HTTP tokens. Framing and routing names (such as `Host` and `Content-Length`),
+  hop-by-hop names (including `Proxy-Authorization`), `Expect`, `Accept-Encoding` and
+  `Content-Encoding` are rejected. Values with control characters other than tab are rejected. At
+  most 32 headers and 8 KiB are accepted. A bad header means nothing is sent, and the error does not
+  quote it.
+- Known cloud metadata header names are rejected too. This is partial defence in depth only: URL
+  validation and dial-time address checks are the control, and an allowed header such as
+  `Authorization` can still be what a metadata service asks for.
+- Method override names such as `X-HTTP-Method-Override` are allowed.
+- The headers reach only the origin of the destination, by the redirect rules above. A
+  `ClientFactory` transport that follows redirects itself is outside this guarantee. With plain HTTP
+  allowed, they can travel in clear text.
+- Every value except those of `Content-Type`, `Accept` and `User-Agent` is redacted as a secret, within the
+  limits below.
+
 **Guarded HTTP client (`transport.Wrapper.HTTPClient`)**
 
 - The client is bound to the origin of its base URL. A request outside it is refused before the
@@ -97,17 +116,18 @@ where notifications go. Areas of particular interest:
   go in `Authorization: Bearer`, so they never appear in the URL); Web Push sends a signed VAPID
   token, not the private key. Apprise sends its optional HTTP Basic Auth
   credentials (`BasicAuthUser`/`BasicAuthPassword`) as an `Authorization: Basic` header when
-  configured, never in the URL or body. Treat provider configuration as secret.
+  configured, never in the URL or body. The webhook provider's `headers` setting can carry any
+  credential in a header. Treat provider configuration as secret.
 - When a request fails in transit, `transport.Wrapper` returns a generic reason instead of the
   underlying error, which could contain the destination URL. `Send` never returns the underlying
   error from reading a response body either: it goes by the status, or, for a status of 300 or
   more, reports the cancellation if `ctx` ended. Error responses from a provider may include a short
   excerpt of the provider's own error message. It is left out when the whole message holds a value
   of `transport.Request.Secrets`, in which each HTTP provider names its secrets and the secret parts
-  of its URLs, or when the excerpt shares 8 or more consecutive characters with a secret found in
-  the request (a URL path segment, query value or userinfo, an `Authorization` or `X-Gotify-Key`
-  value, or a word of a string in a JSON body). The doc comment of `transport.Wrapper.Send` has the
-  exact rules.
+  of its URLs, or a secret value of `Request.CustomHeaders`, or when the excerpt shares 8 or more
+  consecutive characters with a secret found in the request (a URL path segment, query value or
+  userinfo, a custom header value, an `Authorization` or `X-Gotify-Key` value, or a word of a string
+  in a JSON body). The doc comment of `transport.Wrapper.Send` has the exact rules.
 
 `providers/email` does not use `transport.Wrapper`: SMTP delivery is the host's `Mailer`.
 
@@ -125,6 +145,13 @@ where notifications go. Areas of particular interest:
   `BaseURL`, is covered only by the 8-character rule.
 - A server that transforms a secret before echoing it (HTML entities, a split value, up to 7
   characters of a longer secret) can still get it into the excerpt.
+- A part shorter than 8 characters inside a structured header value is matched on its own only in
+  these forms, listed in the `Send` doc comment: the credential after the scheme of `Authorization`
+  (for `Basic`, also the decoded string, user name and password), each value in `Cookie` (also without
+  surrounding quotes), the second word of a two-word value, and the percent-decoded form of each.
+  Only one level is extracted. Other parts can be shown if a server echoes them alone: `abc12` from
+  `Authorization: Token token=abc12`, `q7Zq7` from `Authorization: Token token="q7Zq7"`, `abc` from
+  `X-Auth: Token abc def`, or `quoted1` from `X-Api-Key: "quoted1"`.
 
 ## Known vulnerabilities
 

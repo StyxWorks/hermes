@@ -107,11 +107,69 @@ func hintRepeatsSecret(hint string, secrets []string) bool {
 	return false
 }
 
+// customHeaderSecrets returns the secret values of checked custom headers: each
+// value, the credentials within it and the percent-decoded form of each.
+// Content-Type, Accept and User-Agent are ordinary text.
+func customHeaderSecrets(headers map[string]string) []string {
+	var secrets []string
+	add := func(value string) {
+		secrets = append(secrets, value)
+		if decoded := decodeEscapes(value); decoded != value {
+			secrets = append(secrets, decoded)
+		}
+	}
+	for name, value := range headers {
+		switch name {
+		case "Content-Type", "Accept", "User-Agent":
+			continue
+		case "Authorization":
+			if i := strings.IndexAny(value, " \t"); i >= 0 {
+				scheme, credential := value[:i], strings.TrimSpace(value[i:])
+				add(credential)
+				if strings.EqualFold(scheme, "Basic") {
+					if decoded, ok := decodeBasic(credential); ok {
+						user, password, _ := strings.Cut(decoded, ":")
+						add(decoded)
+						add(user)
+						add(password)
+					}
+				}
+			}
+		case "Cookie":
+			for pair := range strings.SplitSeq(value, ";") {
+				// A pair without "=" is taken whole.
+				v := strings.TrimSpace(pair[strings.Index(pair, "=")+1:])
+				add(v)
+				// The quotes are not part of the value a server reads.
+				if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
+					add(v[1 : len(v)-1])
+				}
+			}
+		default:
+			if fields := strings.Fields(value); len(fields) == 2 {
+				add(fields[1])
+			}
+		}
+		add(value)
+	}
+	return secrets
+}
+
+// decodeBasic decodes a Basic credential, padded or not.
+func decodeBasic(credential string) (string, bool) {
+	decoded, err := base64.StdEncoding.DecodeString(credential)
+	if err != nil {
+		decoded, err = base64.RawStdEncoding.DecodeString(credential)
+	}
+	return string(decoded), err == nil
+}
+
 // requestSecrets returns, lower-cased, the parts of a request that an error
 // hint must not repeat. rawURL is the caller's URL and sent is the validated
 // one, which a URLValidator may have changed. final is the request that was
-// answered, which differs after a redirect; it may be nil.
-func requestSecrets(rawURL string, sent *neturl.URL, final *http.Request, headers map[string]string, body []byte) []string {
+// answered, which differs after a redirect; it may be nil. custom holds the
+// values from customHeaderSecrets.
+func requestSecrets(rawURL string, sent *neturl.URL, final *http.Request, headers map[string]string, body []byte, custom []string) []string {
 	var secrets []string
 	add := func(values ...string) {
 		for _, v := range values {
@@ -154,6 +212,8 @@ func requestSecrets(rawURL string, sent *neturl.URL, final *http.Request, header
 		decoded, _ := base64.StdEncoding.DecodeString(strings.TrimSpace(credential))
 		add(string(decoded)) // The user name and the password.
 	}
+
+	add(custom...)
 
 	var payload any
 	// A body that is not JSON leaves payload nil. After any other error, such
