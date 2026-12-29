@@ -17,7 +17,7 @@ The provider only publishes. It opens a connection, sends `CONNECT`, one `PUBLIS
 | Topic | Recommendation | Alternative (not chosen) |
 |---|---|---|
 | Client | Own publish-only client, standard library, in the root module | `eclipse/paho.mqtt.golang` in a nested module |
-| WebSocket | Own minimal RFC 6455 client, handshake by `net/http` | `github.com/coder/websocket` in a nested module |
+| WebSocket | Own minimal RFC 6455 client on the dialled connection | `github.com/coder/websocket` in a nested module |
 | Network seam | Required host-supplied `mqtt.Dialer`; `transport.NewDialer` is the ready-made safe one | Optional dialer with a public-only default |
 | Private brokers | `transport.NewDialer(prefixes...)` | A user-facing "allow private network" setting (unsafe) |
 | Plaintext | Refused unless the host sets `allow_plaintext` | Choosing `mqtt://` is consent enough |
@@ -77,7 +77,7 @@ The provider only publishes. It opens a connection, sends `CONNECT`, one `PUBLIS
 |---|---|
 | `eclipse/paho.mqtt.golang` v1.5.2 | MQTT 3.1.1. Requires `gorilla/websocket`, `x/net`, `x/sync`. Licence EPL-2.0 or EDL-1.0. Has a custom-connection hook. Its built-in dialing honours proxy environment variables, and `packets.ReadPacket` has no size limit unless a limit is passed |
 | `eclipse/paho.golang` v0.24.0 | MQTT 5 client (from prior knowledge), so not what was asked |
-| `coder/websocket` v1.8.17 | No requirements of its own; WebSocket only |
+| `coder/websocket` v1.8.17 | No requirements of its own; WebSocket only. It dials through an `http.Client` (from prior knowledge), so check it against the problem in 3.6 before using it |
 | `gorilla/websocket` v1.5.3 | WebSocket only |
 
 Why write it: publishing needs four packet types out (`CONNECT`, `PUBLISH`, `DISCONNECT`, and the
@@ -122,8 +122,13 @@ var ErrAddressNotAllowed = errors.New("destination address is not allowed")
 // runs on each resolved address just before it is connected to, so a DNS answer
 // that changes cannot get past it. Unspecified and multicast addresses are
 // refused even if allow covers them. A prefix in allow is trusted in full,
-// link-local and cloud metadata addresses included. The caller may set Timeout
-// and Resolver; replacing Control or ControlContext removes the check.
+// every port of it, link-local and cloud metadata addresses included. When a
+// name resolves to several addresses and the dial fails, the error of the first
+// one tried is returned, so a refused first address reports
+// ErrAddressNotAllowed even if a later one failed for another reason. The
+// caller may set Timeout and Resolver. The check is in ControlContext:
+// replacing or clearing it removes the check, and Control is ignored while
+// ControlContext is set.
 func NewDialer(allow ...netip.Prefix) *net.Dialer
 ```
 
@@ -190,12 +195,14 @@ No existing exported signature changes.
   it.
 - Typical host code: `transport.NewDialer()` for public brokers only, or
   `transport.NewDialer(netip.MustParsePrefix("192.168.1.0/24"))` for a LAN broker.
-- The package always passes `network` `"tcp"` and `host:port` to the dialer, for all four schemes.
-  TLS and WebSocket are layered on the returned connection. No proxy is used and no proxy
+- For all four schemes the package itself calls `Dialer.DialContext(attemptCtx, "tcp", hostport)`,
+  with the attempt's context and its deadline, then sets the connection deadline and
+  `context.AfterFunc` (3.7). TLS (`tls.Client(...).HandshakeContext(attemptCtx)`, for `mqtts` and
+  `wss`) and WebSocket are layered on that connection. No proxy is used and no proxy
   environment variable is read.
 - DNS rebinding: `NewDialer` checks the address actually being connected to. A custom dialer owns
   this itself (say so in its doc comment).
-- There are no redirects: the WebSocket handshake is a single `RoundTrip`.
+- There are no redirects: the WebSocket handshake is one request and one response (3.6).
 - A nil dialer, typed nil included, is a `*notify.SettingError` for `dialer`.
 
 ### 3.3 Broker URL, TLS and plaintext
@@ -210,6 +217,11 @@ No existing exported signature changes.
 - No aliases (`tcp`, `ssl`, `tls`). A host name is required. Userinfo, a fragment and a query are
   refused. A path other than empty or `/` is refused for `mqtt`/`mqtts`; for `ws`/`wss` it is kept
   as written, empty meaning `/`. Nothing like `/mqtt` is appended. Surrounding space is trimmed.
+- A bare `?` (`url.URL.ForceQuery`) or a bare `#` (which `url.Parse` drops, so look for it in the
+  string) counts as a query or fragment.
+- A port, if given, is 1-65535; anything else is a `*notify.SettingError`.
+- IPv6 literals are bracketed and accepted; **zones** (`[fe80::1%25eth0]`) are refused. A
+  **non-ASCII host name** is refused; write it in its `xn--` form.
 - TLS: `MinVersion` 1.2, `ServerName` from the URL's host name, verification always on.
 - `CACert`: if set, the root pool holds only these certificates. It must contain at least one
   parseable certificate and be at most 64 KiB. Setting it with a plaintext scheme is ignored.
@@ -221,7 +233,7 @@ No existing exported signature changes.
 - `Password` is sent only as a field, never in a URL. If it is set and `Username` is empty, the
   user name flag is set with an empty string (the protocol forbids a password alone).
 - `Username`: valid UTF-8, no control characters, at most 65535 bytes. `Password`: at most 65535
-  bytes.
+  bytes, and no CR, LF or NUL.
 - `Topic`: used exactly as written (no trimming). Required and not only white space; valid UTF-8;
   at most 65535 bytes; no `+`, `#`, U+0000 or other control character (C0, DEL, C1). A leading `$`
   and empty levels (`a//b`, `/a`) are legal and allowed. The message and template cannot change the
@@ -254,26 +266,38 @@ Reading: the only packets expected are `CONNACK` (`20 02 00 rc`) and `PUBACK` (`
 declares. Anything else, including Session Present 1, is a protocol error and closes the
 connection.
 
-WebSocket (`websocket.go`), presenting an `io.ReadWriter` over binary frames:
+WebSocket (`websocket.go`), presenting an `io.ReadWriter` over binary frames, on the connection
+already dialled (and, for `wss`, already through TLS):
 
-- Handshake with an `http.Transport` built for the one request: `DialContext` is the `Dialer`,
-  `TLSClientConfig` as above, `Proxy` nil, `DisableKeepAlives` true,
-  `MaxResponseHeaderBytes` 8 KiB. Call `RoundTrip`, so no redirect is followed. Keep the dialled
-  `net.Conn` to set deadlines on and close it.
-- Require status 101, `Upgrade: websocket`, `Connection: upgrade`, the correct
-  `Sec-WebSocket-Accept`, `Sec-WebSocket-Protocol: mqtt` exactly, and no
-  `Sec-WebSocket-Extensions`. The 101 body is the connection (`io.ReadWriteCloser`).
-- Send each packet as one masked binary frame with a fresh random key.
-- Receive: refuse masked frames, reserved bits, text frames, bad continuation order, a control
-  frame that is fragmented or over 125 bytes, and a data frame over 4 KiB. Answer ping with pong,
-  ignore pong, treat close as closed. At most 32 frames are read per connection.
+- **Do not use `http.Transport`.** It dials with a context detached from the request
+  (`context.WithoutCancel` in `net/http/transport.go`), so a silent server leaves goroutines and
+  sockets behind and the dialer sees no deadline.
+- Handshake: build a `GET` with `http.NewRequestWithContext`, `req.Write(conn)`, then
+  `http.ReadResponse` over a `bufio.Reader` whose source is limited to 8 KiB. After the headers,
+  lift the limit and **keep reading frames from the same `bufio.Reader`**, which may already hold
+  frame bytes. Do not read the response body. Hitting the limit is a handshake failure, not a
+  dropped connection. Redirects are never followed.
+- Request headers: `Upgrade: websocket`, `Connection: Upgrade`, `Sec-WebSocket-Version: 13`,
+  `Sec-WebSocket-Key` (base64 of 16 bytes from `crypto/rand`), `Sec-WebSocket-Protocol: mqtt`,
+  `User-Agent` `render.DefaultUserAgent`.
+- Require status 101, an `Upgrade` token `websocket` and a `Connection` token `upgrade` (both
+  matched ignoring case, in comma-separated lists), the correct `Sec-WebSocket-Accept`,
+  `Sec-WebSocket-Protocol: mqtt` exactly, and no `Sec-WebSocket-Extensions`.
+- Send each packet as one masked binary frame with a fresh random masking key. Pong and close
+  frames are masked too; a pong echoes the ping's payload.
+- Receive: refuse masked frames, any reserved bit, reserved opcodes (`0x3`-`0x7`, `0xB`-`0xF`),
+  text frames, bad continuation order, a control frame that is fragmented or over 125 bytes, and a
+  data frame over 4 KiB. A 64-bit length is compared as `uint64`, before any conversion. Ping and
+  pong are allowed between the fragments of a message; a pong is ignored; close counts as closed.
+  At most 32 frames are read per connection.
 - After `DISCONNECT`, send a close frame and close without waiting for the answer.
 
 ### 3.7 Timeouts, cancellation, retries
 
 - Each attempt has a 10 s budget (`context.WithTimeout`), covering dial, TLS, handshake, `CONNACK`,
-  publish and `PUBACK`. The context deadline is set on the connection, and `context.AfterFunc` closes
-  it when the context ends, so no read or write outlives it.
+  publish and `PUBACK`. The context deadline is set on the connection as soon as it is dialled, and
+  `context.AfterFunc` closes it when the context ends, so no read or write outlives it. The attempt
+  budget is an unexported field, so tests can shorten it.
 - If the caller's `ctx` has ended, the error wraps `context.Canceled` or
   `context.DeadlineExceeded`. The attempt's own timeout is not reported as a context error. A custom
   dialer that ignores `ctx` cannot be interrupted while dialling.
@@ -281,11 +305,17 @@ WebSocket (`websocket.go`), presenting an `io.ReadWriter` over binary frames:
 - **Retried** only while no `PUBLISH` byte has been written: dial errors, timeouts or dropped
   connections during TLS, the WebSocket handshake or before `CONNACK`, handshake status 429 or
   5xx, and `CONNACK` code 3.
+- A refused address that is first in a name's list reports not-allowed and is **not retried**,
+  even if another address failed only transiently. Document this.
 - **Not retried:** `ErrAddressNotAllowed`, certificate errors, other handshake statuses, `CONNACK`
   codes 1, 2, 4, 5, protocol errors, a template or size error, and anything once `PUBLISH` writing
   has started.
-- So the package never publishes twice for one `Send`. A failure after the write (no `PUBACK`, or
-  `ctx` ending) means delivery is **unknown**, and a host that re-sends may duplicate.
+- So the package never publishes twice for one `Send`. Any failure once writing has started and
+  before success (a partial write, a lost or wrong `PUBACK`, the timeout or `ctx` ending) is
+  reported with the fixed reason `delivery unknown` (`mqtt: publish: delivery unknown`, still
+  wrapping the context error if `ctx` ended). A host that re-sends may duplicate. A broker may also
+  close the connection instead of acknowledging an unauthorised publish [MQTT-3.3.5-2], which looks
+  the same; say so in the docs.
 - After a successful `PUBACK` (or QoS 0 write), errors from `DISCONNECT` or closing are ignored.
 
 ### 3.8 Errors and redaction
@@ -295,7 +325,7 @@ WebSocket (`websocket.go`), presenting an `io.ReadWriter` over binary frames:
   error (a custom dialer, DNS and certificate errors all quote names).
 - Wrapped sentinels: only `context.Canceled`, `context.DeadlineExceeded` and
   `transport.ErrAddressNotAllowed`.
-- Reasons include: `dns lookup failed`, `connection refused`, `network unreachable`,
+- Reasons include: `delivery unknown`, `dns lookup failed`, `connection refused`, `network unreachable`,
   `request timed out`, `tls handshake failed`, `connection failed`, `address not allowed`,
   `websocket handshake failed` (plus the numeric status), `protocol error`, and for `CONNACK`:
   `unacceptable protocol version`, `client identifier rejected`, `server unavailable`,
@@ -361,8 +391,13 @@ Cases:
   certificate or auth errors. The backoff is an unexported field so tests do not wait.
 - Cancellation at each stage, with the `errors.Is` results; no goroutine left.
 - TLS: untrusted CA, wrong host name, custom CA, TLS 1.1 refused.
-- WebSocket: every refusal in 3.6, fragmentation, ping, frame-count bound (the fake stops after 64
-  frames even if the client does not), oversized handshake headers, redirect not followed.
+- Hangs, over `ws` and `wss`: a server silent at TLS (`wss`), a server silent at the WebSocket
+  handshake, and a dialer that blocks until its `ctx` ends. Each asserts that the dialer saw a
+  deadline, that the connection (where one was made) was closed, and that no goroutine is left.
+- WebSocket: every refusal in 3.6, the handshake request headers, token matching in any case,
+  fragmentation with ping and pong between fragments, masked pong echoing the payload, frame bytes
+  arriving together with the headers, frame-count bound (the fake stops after 64 frames even if the
+  client does not), oversized handshake headers, redirect not followed.
 - Errors: markers in every setting and in broker-controlled header values never appear.
 - Settings: every `validate` rule, at factory and at `Send`.
 
@@ -402,10 +437,11 @@ with fake credentials. `transport/example_test.go` gains `ExampleNewDialer`.
   `docs-site/zensical.toml`.
 - `README.md`: provider mentions, and that the `Wrapper`'s policy covers HTTP providers only.
 - `docs/INTEGRATION.md`: the `direct` connection in the host filtering snippet and rules, the
-  dialer seam.
+  dialer seam, and an upgrade note: a host that lists `RegisteredTypes` without filtering on
+  `Connection` will now show `mqtt`, which fails with a `dialer` error until a dialer is supplied.
 - `ARCHITECTURE.md`: the third way out (no `transport.Wrapper`).
-- `SECURITY.md` Scope: the MQTT dialer, plaintext opt-in, bounded reads, what is not checked for a
-  custom dialer.
+- `SECURITY.md` Scope: the MQTT dialer, that an allowed prefix exposes **every port** of every
+  address in it, plaintext opt-in, bounded reads, what is not checked for a custom dialer.
 - `message.go` package comment: add MQTT to the provider list.
 - `CLAUDE.md` also lists the providers; the main session decides whether to edit it.
 
@@ -434,7 +470,7 @@ meets the coverage gate on its own.
 | 1 | `feat(transport): add a dialer that refuses private addresses` | `transport/dialer.go`, `dialer_test.go`, `example_test.go` | none | build, vet, staticcheck, tests |
 | 2 | `feat(mqtt): publish over TCP and TLS` | `providers/mqtt/{mqtt,packet,errors}.go`, `{main,fake,mqtt,packet,fuzz}_test.go`, `example_test.go` | 1 | same, coverage of `mqtt`. `ws`/`wss` refused; not registered yet |
 | 3 | `feat(mqtt): connect over WebSocket` | `providers/mqtt/websocket.go`, `websocket_test.go`, `mqtt.go`, tests, example | 2 | same |
-| 4 | `feat(notify): add the direct connection kind` | `description.go`, `providers/all/description_test.go` | none | same |
+| 4 | `feat(notify): add the direct connection kind` | `description.go`, `description_test.go` (`TestDescriptionConstants`), `providers/all/description_test.go` | none | same |
 | 5 | `feat(mqtt): register the mqtt provider` | `providers/mqtt/{register,describe}.go`, `register_test.go`, `providers/all/all.go`, its tests and golden file | 3, 4 | same, golden diff reviewed |
 | 6 | `docs: document the mqtt provider` | section 4.3 | 5 | docs site strict build |
 
