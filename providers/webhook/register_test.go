@@ -13,6 +13,8 @@ func TestRegister_NewReturnsWorkingSender(t *testing.T) {
 	sender, err := notify.New("webhook", map[string]any{
 		"transport": w,
 		"url":       "https://example.com/hook",
+		"headers":   "X-Api-Key: not-a-real-key",
+		"method":    "PUT",
 	})
 	if err != nil {
 		t.Fatalf("notify.New(\"webhook\", ...) returned error: %v", err)
@@ -24,6 +26,9 @@ func TestRegister_NewReturnsWorkingSender(t *testing.T) {
 	}
 	if client.cfg.URL != "https://example.com/hook" {
 		t.Errorf("expected config to be threaded through, got %#v", client.cfg)
+	}
+	if client.cfg.Headers != "X-Api-Key: not-a-real-key" || client.cfg.Method != "PUT" {
+		t.Error("headers or method were not threaded through")
 	}
 }
 

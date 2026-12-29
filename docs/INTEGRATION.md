@@ -218,6 +218,19 @@ that no excerpt of a provider's error message holding one is reported.
 **Upgrading:** `transport.Request` has a new field, `Secrets`. An unkeyed `transport.Request{...}`
 literal no longer compiles: use field names.
 
+**Upgrading: webhook headers and method.** `transport.Request` has a new field, `CustomHeaders`, and
+`webhook.Config` has new fields, `Headers` and `Method`.
+
+- Unkeyed `transport.Request{...}` and `webhook.Config{...}` literals no longer compile: use field
+  names.
+- A `headers` or `method` key already stored in a webhook config was ignored before. Now a `headers`
+  string is sent as headers, or fails `notify.New` if malformed, and `method` selects the method. A
+  `method` other than `"POST"`, `"PUT"` or empty, or a non-string value under either key, fails
+  `notify.New`. Check stored configs before you upgrade.
+- `headers` is the first secret multiline setting. A form that renders every
+  [multiline field](#describing-providers) unmasked would show credentials: honour `Secret`, mask the
+  value and store it sealed. It is also a `Destination` setting.
+
 ### The encryptor seam
 
 `matrix.Config.Encryptor` is where Matrix end-to-end encryption plugs in. You implement one method,
@@ -442,7 +455,8 @@ Rules for your side:
   | `InputBool` | `bool` |
   | `InputObject` | a Go value your code builds; never typed by a user |
 
-- `Secret`: mask the value and store it sealed. `Destination`: a change can change which server
+- `Secret`: mask the value and store it sealed, also when it is `InputMultiline` (webhook's
+  `headers`). `Destination`: a change can change which server
   receives the request or a credential, or who receives the message; apply your own policy, such as
   asking for credentials again.
 - `HostProvided`: your code supplies the value. `Needs`: offer the setting only if you can supply the
@@ -495,7 +509,7 @@ not stop your application.
 | [pushover](providers/pushover.md#build-time-errors) | A bad `base_url`. |
 | [slack](providers/slack.md#build-time-errors) | A `webhook_url` that is not an Incoming Webhook URL. |
 | [telegram](providers/telegram.md#build-time-errors) | A malformed `bot_token`; an empty `chat_id`; a bad `base_url`. |
-| [webhook](providers/webhook.md#build-time-errors) | A bad `url`. |
+| [webhook](providers/webhook.md#build-time-errors) | A bad `url`, `headers` or `method`. |
 | [webpush](providers/webpush.md#build-time-errors) | Bad VAPID keys or subject, `endpoint`, `p256dh`, `auth`, `urgency` or `topic`; a negative `ttl`. |
 
 Some of these settings delivered before. A wrong-typed optional value was ignored (a `ttl` of `"60"`

@@ -3,6 +3,9 @@
 // makes assumptions about the host application's HTTP client or SSRF
 // policy — both are supplied by the caller via the ClientFactory and
 // URLValidator seams (see Option, WithClientFactory, WithURLValidator).
+//
+// Headers chosen by a caller's user go in Request.CustomHeaders. Their values
+// are treated as secrets, and they reach only the origin of the destination.
 package transport
 
 import (
@@ -14,13 +17,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net"
 	"net/http"
 	neturl "net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/styxworks/hermes/internal/headerrule"
 )
 
 // MaxRequestBodyBytes is the maximum outbound request payload size accepted
@@ -56,8 +63,20 @@ type Request struct {
 	// Headers are additional outbound headers. Only Content-Type, User-Agent,
 	// Accept, X-Request-ID, X-Gotify-Key, Authorization, Content-Encoding,
 	// TTL, Urgency and Topic are sent. Names match ignoring case; others are
-	// dropped.
+	// dropped. CustomHeaders is not limited to these names.
 	Headers map[string]string
+
+	// CustomHeaders are extra headers chosen by the caller's user. Unlike Headers,
+	// they are not limited to the allowlist. Send returns an error and sends
+	// nothing if one is not allowed or malformed. The name must be an HTTP token,
+	// and names that control the connection or the framing of the request, change
+	// how the body is encoded or the reply read, or unlock cloud metadata
+	// services are rejected. The value must be non-empty and free of control
+	// characters. At most 32 headers and 8 KiB of names and values are accepted.
+	// A custom header replaces the one of the same name in Headers. Every value
+	// is treated as part of Secrets, except those of Content-Type, Accept and
+	// User-Agent.
+	CustomHeaders map[string]string
 
 	// Body is the raw request payload (typically JSON).
 	Body []byte
@@ -230,6 +249,10 @@ func NewWrapper(opts ...Option) *Wrapper {
 // the origin, fails destination validation, is rejected by the client's
 // CheckRedirect or has a Location that cannot be parsed, is not retried. Redirect
 // errors never include the target.
+// req.CustomHeaders are sent on every attempt and followed redirect, so these
+// rules are what keep them from any other origin. A ClientFactory whose
+// transport follows redirects itself is outside this guarantee. With
+// WithAllowHTTP they can travel in clear text.
 // A nil error means the final response status was below 300 and not 101.
 // It does not mean that the response body was read: see
 // Result.ResponseBodyIncomplete. Send can return it although ctx has ended.
@@ -242,14 +265,21 @@ func NewWrapper(opts ...Option) *Wrapper {
 // percent-decoded.
 //
 //   - The whole message, not only the excerpt cut from it, contains a value of
-//     req.Secrets. A value shorter than 8 characters counts only where no letter
+//     req.Secrets or of req.CustomHeaders. A value shorter than 8 characters counts only where no letter
 //     or digit is directly next to it.
 //   - The excerpt shares a run of 8 or more characters with a secret found in
 //     the request: a path segment, query value or userinfo of the URL (as given,
-//     as validated and, when the response names it, after a redirect), an
+//     as validated and, when the response names it, after a redirect), a
+//     value of req.CustomHeaders, an
 //     Authorization or X-Gotify-Key value (for Basic, also the decoded user name
 //     and password), or a whitespace-separated word of a string value in a JSON
 //     body.
+//
+// The values of req.CustomHeaders named Content-Type, Accept and User-Agent are
+// ordinary text and are not compared. From the other values these parts count
+// too: the credential of Authorization (for Basic, also the decoded string, user
+// name and password), each value in Cookie (also without surrounding quotes),
+// the second word of a two-word value, and the percent-decoded form of each.
 //
 // This is not a complete guarantee. A value of req.Secrets shorter than 8
 // characters that is echoed directly against other letters or digits is shown,
@@ -306,6 +336,11 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 		return nil, fmt.Errorf("request payload exceeds maximum size")
 	}
 
+	custom, err := headerrule.CheckAll(req.CustomHeaders)
+	if err != nil {
+		return nil, fmt.Errorf("invalid custom header: %w", err)
+	}
+
 	destURL, hostHeader, err := w.validateDestination(ctx, req.URL)
 	if err != nil {
 		return nil, err
@@ -313,6 +348,8 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 
 	safeRequestURL := buildSafeRequestURL(destURL)
 	headers := sanitizeOutboundHeaders(req.Headers)
+	// Both sets have canonical names, so a custom header replaces its namesake.
+	maps.Copy(headers, custom)
 
 	client := w.clientFactory(w.allowHTTP, w.maxRedirects)
 	if client != nil {
@@ -406,8 +443,9 @@ func (w *Wrapper) Send(ctx context.Context, req Request) (*Result, error) {
 		}
 
 		if resp.StatusCode >= http.StatusMultipleChoices {
-			hint := extractProviderErrorHint(body, req.Secrets...)
-			if hint != "" && !hintRepeatsSecret(hint, requestSecrets(req.URL, destURL, resp.Request, headers, req.Body)) {
+			customValues := customHeaderSecrets(custom)
+			hint := extractProviderErrorHint(body, slices.Concat(req.Secrets, customValues)...)
+			if hint != "" && !hintRepeatsSecret(hint, requestSecrets(req.URL, destURL, resp.Request, headers, req.Body, customValues)) {
 				return nil, fmt.Errorf("provider returned status %d: %s", resp.StatusCode, hint)
 			}
 			return nil, fmt.Errorf("provider returned status %d", resp.StatusCode)

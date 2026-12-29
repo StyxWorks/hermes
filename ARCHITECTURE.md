@@ -46,6 +46,19 @@ anything from a host application's own module — see the non-negotiable design 
 both and forward `CloseIdleConnections`. It lives in `transport` so there is one copy of the SSRF
 code.
 
+`Wrapper.Send` takes headers by two paths:
+
+| | `Request.Headers` | `Request.CustomHeaders` |
+|---|---|---|
+| Chosen by | provider code | the host's user (`webhook.Config.Headers`) |
+| Names | a fixed allowlist; others are dropped | any HTTP token not rejected; a bad one fails `Send` |
+| Redaction | `Authorization` and `X-Gotify-Key` | every value but `Content-Type`, `Accept` and `User-Agent` |
+
+A custom header replaces the one of the same name in `Headers`. The rules for custom names and values
+are in `internal/headerrule` (standard library only), shared by `transport` and `webhook`, so that
+build-time checks and `Send` agree without a new public function. Neither path changes the redirect
+rules, which keep headers within the destination's origin.
+
 ### 1.2 The Matrix encryptor seam
 
 With `matrix.Config.Encrypt`, the Matrix `Client` builds the plain event content, hands it to
