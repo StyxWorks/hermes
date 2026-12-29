@@ -14,7 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	mathrand "math/rand/v2"
+	"math/big"
 	"net"
 	"net/url"
 	"reflect"
@@ -319,7 +319,7 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 			return f.err()
 		}
 		// Up to a quarter of jitter.
-		wait := backoff + mathrand.N(backoff/4+1)
+		wait := backoff + jitter(backoff/4+1)
 		backoff *= 2
 		select {
 		case <-ctx.Done():
@@ -327,6 +327,15 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 		case <-time.After(wait):
 		}
 	}
+}
+
+// jitter returns a random duration in [0, limit), limit being positive.
+func jitter(limit time.Duration) time.Duration {
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(limit)))
+	if err != nil {
+		return 0
+	}
+	return time.Duration(n.Int64())
 }
 
 // attempt connects and publishes once.
