@@ -1,4 +1,5 @@
 {
-  ".": "0.17.0",
-  "providers/matrix/e2ee": "0.1.10"
+  ".": "0.17.1",
+  "providers/matrix/e2ee": "0.1.10",
+  "providers/mqtt": "0.1.0"
 }
