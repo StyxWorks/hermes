@@ -111,14 +111,3 @@ jobs:
             } catch (err) {
               core.warning(`Failed to add assignee to PR #${pr.data.number}: ${err.message}`);
             }
-
-            try {
-              await github.rest.pulls.requestReviewers({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                pull_number: pr.data.number,
-                reviewers: ['Wikid82'],
-              });
-            } catch (err) {
-              core.warning(`Failed to request reviewer on PR #${pr.data.number}: ${err.message}`);
-            }

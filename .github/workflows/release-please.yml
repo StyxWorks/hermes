@@ -23,7 +23,7 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
-      - name: Assign and request review on release PR
+      - name: Assign release PR
         if: steps.release.outputs.prs_created == 'true'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
@@ -42,16 +42,6 @@ jobs:
                 });
               } catch (err) {
                 core.warning(`Failed to add assignee to PR #${pr.number}: ${err.message}`);
-              }
-              try {
-                await github.rest.pulls.requestReviewers({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  pull_number: pr.number,
-                  reviewers: ['Wikid82'],
-                });
-              } catch (err) {
-                core.warning(`Failed to request reviewer on PR #${pr.number}: ${err.message}`);
               }
             }
 
