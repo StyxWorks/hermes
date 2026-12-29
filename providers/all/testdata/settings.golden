@@ -148,6 +148,9 @@ trigv categories=[push] connection=http self_hosted=false host_code=false exactl
     choice minimal
   transport object required host_provided
 webhook categories=[automation] connection=http self_hosted=true host_code=false exactly_one=[]
+  body_format select advanced
+    choice form
+    choice json
   custom_template multiline advanced
   headers multiline secret destination
   method select advanced

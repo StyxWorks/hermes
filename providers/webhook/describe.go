@@ -21,7 +21,7 @@ var description = notify.Description{
 			Required:    true,
 			Secret:      true,
 			Destination: true,
-			Help:        "Address that receives the JSON payload.",
+			Help:        "Address that receives the payload.",
 			Example:     "https://hooks.example.com/not-a-real-path",
 		},
 		{
@@ -43,6 +43,18 @@ var description = notify.Description{
 			Choices: []notify.Choice{
 				{Value: "POST", Label: "POST"},
 				{Value: "PUT", Label: "PUT"},
+			},
+		},
+		{
+			Key:      "body_format",
+			Label:    "Body format",
+			Type:     notify.InputSelect,
+			Advanced: true,
+			Default:  "json",
+			Help:     "How the rendered template is sent.",
+			Choices: []notify.Choice{
+				{Value: "json", Label: "JSON"},
+				{Value: "form", Label: "Form"},
 			},
 		},
 	}, regconfig.TemplateSettings(false)...),

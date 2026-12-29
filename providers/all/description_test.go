@@ -292,6 +292,7 @@ func wiringFixtures(t *testing.T) map[string]map[string]any {
 		}),
 		"webhook": with(map[string]any{
 			"url": "https://hook.example.test/fixture", "headers": "X-Api-Key: fixture-key", "method": "PUT",
+			"body_format": "form",
 		}),
 		"webpush": webpushValues,
 	}

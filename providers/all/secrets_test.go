@@ -165,6 +165,23 @@ func secretCases(t *testing.T) []secretCase {
 			},
 		},
 		{
+			name: "webhook form", provider: "webhook",
+			config: map[string]any{
+				"body_format": "form",
+				"url":         "https://hook.example.test/api/Zq7x/Sb2m%40n?sig=Wm4v%40r&Jk2p",
+				"headers":     "Authorization: Bearer Hd3q\nX-Api-Key: Xk8w\nCookie: s=Ck5v",
+			},
+			secrets: []string{"url", "headers"},
+			parts: []string{
+				"Zq7x", "Sb2m%40n", "Sb2m@n", "Wm4v%40r", "Wm4v@r", "Jk2p",
+				"Hd3q", "Xk8w", "Ck5v",
+			},
+			invalid: map[string][]any{
+				"url":     badURLs,
+				"headers": {"Mk1invalid", "Host: Mk1invalid", "Mk1 invalid: x", "X-A: Mk1\x01invalid"},
+			},
+		},
+		{
 			name: "webpush", provider: "webpush",
 			config: map[string]any{
 				"vapid_public_key": vapidPublic, "vapid_private_key": vapidPrivate,

@@ -229,6 +229,9 @@ func constructionCases(t *testing.T) map[string][]constructionCase {
 			one("headers", "Mk1", `webhook header line 1 must be "Name: value"`),
 			one("headers", "Host: Mk1", "webhook header line 1: header is not allowed"),
 			one("method", "Mk1", `webhook method must be "POST" or "PUT"`),
+			one("body_format", "Mk1", `webhook body format must be "json" or "form"`),
+			{set: map[string]any{"body_format": "form", "headers": "Content-Type: text/Mk1"}, key: "headers",
+				want: "webhook Content-Type header does not match the form body format"},
 		},
 		"webpush": {
 			one("vapid_public_key", "", "webpush: VAPID public key is not configured"),
