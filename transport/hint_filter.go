@@ -28,7 +28,19 @@ func decodeEscapes(s string) string {
 	})
 }
 
-// messageHoldsSecret reports whether message, as written or percent-decoded,
+// readings returns the forms in which a text is searched for secrets: as
+// written, percent-decoded, and as form text, where "+" stands for a space. The
+// "+" is replaced first, so that "%2B" stays a "+".
+func readings(s string) []string {
+	return []string{s, decodeEscapes(s), decodeForm(s)}
+}
+
+// decodeForm decodes form-encoded text, leaving what is not a valid escape.
+func decodeForm(s string) string {
+	return decodeEscapes(strings.ReplaceAll(s, "+", " "))
+}
+
+// messageHoldsSecret reports whether message, in any of its readings,
 // contains one of secrets, ignoring case. A value shorter than minSecretRun
 // characters counts only where no letter or digit is directly next to it. Empty
 // values are ignored.
@@ -37,7 +49,7 @@ func messageHoldsSecret(message string, secrets []string) bool {
 	if len(wanted) == 0 {
 		return false
 	}
-	for _, form := range []string{message, decodeEscapes(message)} {
+	for _, form := range readings(message) {
 		form = strings.ToLower(form)
 		for _, secret := range wanted {
 			if containsSecret(form, secret) {
@@ -88,12 +100,12 @@ func isLetterOrDigit(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
-// hintRepeatsSecret reports whether hint, as written or percent-decoded, shares
+// hintRepeatsSecret reports whether hint, in any of its readings, shares
 // a run of minSecretRun characters with one of the lower-cased secrets,
 // ignoring case. It walks the runs of the hint, which is short, rather than
 // those of the secrets.
 func hintRepeatsSecret(hint string, secrets []string) bool {
-	for _, form := range []string{hint, decodeEscapes(hint)} {
+	for _, form := range readings(hint) {
 		runes := []rune(strings.ToLower(form))
 		for i := 0; i+minSecretRun <= len(runes); i++ {
 			run := string(runes[i : i+minSecretRun])
@@ -220,7 +232,47 @@ func requestSecrets(rawURL string, sent *neturl.URL, final *http.Request, header
 	// as an out-of-range number, the strings that were decoded still count.
 	_ = json.Unmarshal(body, &payload)
 	addJSONStrings(payload, add)
+	// A custom Content-Type has replaced its namesake in headers by now.
+	if isFormType(headers["Content-Type"]) {
+		addFormValues(string(body), add)
+	}
 	return secrets
+}
+
+// isFormType reports whether contentType names a form body. Its parameters are
+// not parsed, so that a malformed one does not switch redaction off.
+func isFormType(contentType string) bool {
+	mediaType, _, _ := strings.Cut(contentType, ";")
+	return strings.EqualFold(strings.TrimSpace(mediaType), "application/x-www-form-urlencoded")
+}
+
+// addFormValues passes each value of a form body to add: as sent, and decoded
+// as words, or as the words of its strings when it is a JSON object or array.
+// url.ParseQuery is not used because it limits the number of pairs.
+func addFormValues(body string, add func(...string)) {
+	for pair := range strings.SplitSeq(body, "&") {
+		// A pair without "=" is taken whole.
+		value := pair[strings.Index(pair, "=")+1:]
+		add(value)
+
+		// A server may echo a word as it is or as encoding/json writes it.
+		addWords := func(words ...string) {
+			for _, word := range words {
+				escaped, _ := json.Marshal(word) // A string always encodes.
+				add(word, string(escaped[1:len(escaped)-1]))
+			}
+		}
+		decoded := decodeForm(value)
+		var parsed any
+		// As for a JSON body, the strings decoded despite an error count.
+		_ = json.Unmarshal([]byte(decoded), &parsed)
+		switch parsed.(type) {
+		case map[string]any, []any:
+			addJSONStrings(parsed, addWords)
+		default:
+			addWords(strings.Fields(decoded)...)
+		}
+	}
 }
 
 // addJSONStrings passes each word of every string value within v to add. Words

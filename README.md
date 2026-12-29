@@ -122,7 +122,9 @@ examples and caveats.
 Every HTTP-based provider's `Config.Template` selects the JSON payload shape: `"minimal"`,
 `"detailed"` or `"custom"`. Unset, `"custom"` or any other value uses `Config.CustomTemplate` (a Go
 `text/template` string with a `toJSON` helper function available, e.g. `{{toJSON .Message}}`) if it
-is not empty, and otherwise the minimal payload. Rendering has fixed
+is not empty, and otherwise the minimal payload. The
+[webhook provider](./docs/providers/webhook.md#form-bodies) can also send the rendered object as
+form fields (`Config.BodyFormat`). Rendering has fixed
 [size, step and time limits](./docs/INTEGRATION.md#template-limits).
 
 ## Provider registry

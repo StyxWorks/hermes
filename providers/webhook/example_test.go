@@ -48,6 +48,31 @@ func Example_headers() {
 	}
 }
 
+// Send a form to an endpoint that does not read JSON. Each top-level key of the
+// rendered object becomes a field, so name the fields in a custom template.
+// Insert values with toJSON.
+func Example_form() {
+	client := webhook.New(webhook.Config{
+		URL:        "https://hooks.example.com/notify.php",
+		BodyFormat: "form",
+		Template:   "custom",
+		CustomTemplate: `{"subject": {{toJSON .Title}}, "text": {{toJSON .Message}},` +
+			` "service": {{toJSON .Data.service}}}`,
+	}, transport.NewWrapper())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	msg := notify.Message{
+		Title: "Deploy finished",
+		Body:  "api v1.4.2 is live",
+		Data:  map[string]any{"service": "api"},
+	}
+	if err := client.Send(ctx, msg); err != nil {
+		log.Printf("send webhook: %v", err)
+	}
+}
+
 // Check a custom template against a sample message without sending anything.
 func ExampleRenderPreview() {
 	tmpl := `{"text": {{toJSON .Title}}, "service": {{toJSON .Data.service}}, "at": {{toJSON .Time}}}`

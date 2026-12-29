@@ -126,8 +126,17 @@ where notifications go. Areas of particular interest:
   of `transport.Request.Secrets`, in which each HTTP provider names its secrets and the secret parts
   of its URLs, or a secret value of `Request.CustomHeaders`, or when the excerpt shares 8 or more
   consecutive characters with a secret found in the request (a URL path segment, query value or
-  userinfo, a custom header value, an `Authorization` or `X-Gotify-Key` value, or a word of a string
-  in a JSON body). The doc comment of `transport.Wrapper.Send` has the exact rules.
+  userinfo, a custom header value, an `Authorization` or `X-Gotify-Key` value, a word of a string
+  in a JSON body, or a value of a form body). Both comparisons read the text as written,
+  percent-decoded, and with `+` read as a space. The doc comment of `transport.Wrapper.Send` has the
+  exact rules.
+- A body is read as a form when the `Content-Type` sent is
+  `application/x-www-form-urlencoded`. Each value counts as sent and by its decoded words (in a JSON
+  object or array, the words of its strings); field names do not count.
+- Webhook templates should always insert values with `toJSON`: anything else lets message data change
+  the payload's structure, including the fields of a
+  [form body](docs/providers/webhook.md#form-bodies). `{{toJSON .Data}}` as the whole template lets
+  the data choose the field names.
 
 `providers/email` does not use `transport.Wrapper`: SMTP delivery is the host's `Mailer`.
 
@@ -135,7 +144,14 @@ where notifications go. Areas of particular interest:
 
 - Errors from your `Mailer`, `TemplateRenderer` and `Encryptor` are wrapped unchanged.
 - A secret you write into `custom_template` can appear in an error about the template or the payload
-  it renders.
+  it renders. This includes a form field such as `token=...`; use a header where the endpoint allows.
+- In a body, only parts of at least 8 characters are matched. A body that is neither JSON nor sent
+  with the form `Content-Type` is not read.
+- For a word of a form body, the only JSON-escaped spelling matched is the one Go's `encoding/json`
+  writes. A server that escapes it another way can get it into the excerpt.
+- A raw form value is matched as sent, so an otherwise harmless excerpt can be withheld: for example
+  when it repeats a key or a nested number of a JSON-text field, or part of a JSON body sent with a
+  form `Content-Type`.
 - `Wrapper.HTTPClient` errors can quote URLs.
 - A secret shorter than 8 characters that a server echoes directly against other letters or digits is
   shown.

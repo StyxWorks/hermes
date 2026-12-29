@@ -18,6 +18,7 @@ import (
 //   - "headers" (string, optional): extra request headers, one "Name: value"
 //     per line; the values are secrets.
 //   - "method" (string, optional): "POST" (the default) or "PUT".
+//   - "body_format" (string, optional): "json" (the default) or "form".
 //   - "template" (string, optional): "minimal", "detailed" or "custom".
 //   - "custom_template" (string, optional): used, if not empty, when template
 //     is not "minimal" or "detailed"; without it the minimal payload is sent.
@@ -41,6 +42,7 @@ func init() {
 			CustomTemplate: regconfig.StringField(config, "custom_template"),
 			Headers:        regconfig.StringField(config, "headers"),
 			Method:         regconfig.StringField(config, "method"),
+			BodyFormat:     regconfig.StringField(config, "body_format"),
 		}
 		if _, err := cfg.validate(); err != nil {
 			return nil, err

@@ -1,7 +1,8 @@
-// Package webhook implements notify.Sender for generic/custom JSON
-// webhooks — arbitrary destinations with no provider-specific payload
-// shape or host allowlist. A Sender can add request headers, for endpoints that
-// authenticate with one, and can use POST or PUT.
+// Package webhook implements notify.Sender for generic/custom webhooks —
+// arbitrary destinations with no provider-specific payload shape or host
+// allowlist. The rendered JSON template is sent as it is or as a form. A Sender
+// can add request headers, for endpoints that authenticate with one, and can
+// use POST or PUT.
 package webhook
 
 import (
@@ -9,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime"
 	"net/http"
 	neturl "net/url"
 	"strings"
@@ -31,7 +33,7 @@ const (
 
 // Config configures a generic webhook Sender.
 type Config struct {
-	// URL is the arbitrary destination to send the rendered JSON payload
+	// URL is the arbitrary destination to send the rendered payload
 	// to: an http or https URL with a host and without userinfo or a
 	// fragment. Unlike Discord/Slack, there is no host allowlist — the
 	// transport.Wrapper's URLValidator is the only SSRF gate. Required.
@@ -48,7 +50,9 @@ type Config struct {
 
 	// Headers holds extra request headers, one "Name: value" per line. Blank lines
 	// are ignored. Every value is treated as a secret, except those of Content-Type,
-	// Accept and User-Agent, which replace the provider's own. Names that control
+	// Accept and User-Agent, which replace the provider's own. Content-Type does
+	// not change the body; when BodyFormat is "form" it must be
+	// application/x-www-form-urlencoded, with or without parameters. Names that control
 	// the connection or the framing of the request, change how the body is
 	// encoded or the reply read, or unlock cloud metadata services are rejected.
 	// Optional.
@@ -58,6 +62,14 @@ type Config struct {
 	// "POST". A failed send is retried with the same method, so a PUT endpoint
 	// sees the same request again.
 	Method string
+
+	// BodyFormat is how the rendered template is sent: "json" or "form", matched
+	// exactly. Empty means "json", which sends the rendered text as it is. "form"
+	// sends the fields of the rendered JSON object as
+	// application/x-www-form-urlencoded: a string as its text, a number or boolean
+	// as written, an object or array as JSON text, and null not at all. Fields are
+	// sent sorted by name. Optional.
+	BodyFormat string
 }
 
 // Client dispatches notify.Message values to a configured generic webhook.
@@ -89,7 +101,26 @@ func (c Config) validate() (map[string]string, error) {
 	default:
 		return nil, regconfig.Invalid("webhook", "method", errors.New(`webhook method must be "POST" or "PUT"`))
 	}
+	switch c.BodyFormat {
+	case "", "json":
+	case "form":
+		// parseHeaders returns canonical names.
+		if value, ok := headers["Content-Type"]; ok && !isFormContentType(value) {
+			return nil, regconfig.Invalid("webhook", "headers",
+				errors.New("webhook Content-Type header does not match the form body format"))
+		}
+	default:
+		return nil, regconfig.Invalid("webhook", "body_format",
+			errors.New(`webhook body format must be "json" or "form"`))
+	}
 	return headers, nil
+}
+
+// isFormContentType reports whether value names the form media type. A value
+// that does not parse does not.
+func isFormContentType(value string) bool {
+	mediaType, _, err := mime.ParseMediaType(value)
+	return err == nil && mediaType == formContentType
 }
 
 // parseHeaders reads Config.Headers and checks it with the rules that
@@ -146,9 +177,11 @@ func checkURL(raw string) error {
 	return nil
 }
 
-// Send renders msg using the configured template and dispatches the raw
-// JSON payload as-is — no provider-specific field requirements — via the
-// shared transport.Wrapper, with the configured method and headers. See
+// Send renders msg using the configured template and dispatches the JSON
+// payload as-is or, when Config.BodyFormat is "form", as form fields — no
+// provider-specific field requirements — via the shared transport.Wrapper,
+// with the configured method and headers. In form mode the template must
+// render a JSON object. See
 // transport.Request.CustomHeaders for how header values are redacted from
 // errors; redirects are followed only within the same origin.
 func (c *Client) Send(ctx context.Context, msg notify.Message) error {
@@ -167,16 +200,23 @@ func (c *Client) Send(ctx context.Context, msg notify.Message) error {
 	if !json.Valid([]byte(rendered)) {
 		return fmt.Errorf("invalid JSON payload")
 	}
+	body, contentType := []byte(rendered), "application/json"
+	if c.cfg.BodyFormat == "form" {
+		if body, err = encodeForm(body); err != nil {
+			return err
+		}
+		contentType = formContentType
+	}
 
 	if _, err := c.wrapper.Send(ctx, transport.Request{
 		URL:    url,
 		Method: c.cfg.Method,
 		Headers: map[string]string{
-			"Content-Type": "application/json",
+			"Content-Type": contentType,
 			"User-Agent":   render.DefaultUserAgent,
 		},
 		CustomHeaders: headers,
-		Body:          []byte(rendered),
+		Body:          body,
 		Secrets:       append(secretparts.URL(url), url),
 	}); err != nil {
 		return fmt.Errorf("failed to send webhook: %w", err)
