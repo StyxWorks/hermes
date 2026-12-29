@@ -55,6 +55,20 @@ where notifications go. Areas of particular interest:
   should supply their own `WithClientFactory` and `WithURLValidator`.
 - A host that replaces either of those owns the SSRF policy it supplies.
 
+**Guarded dialer (`transport.NewDialer`)**
+
+- It checks each resolved address just before connecting, with the address rules of
+  `DefaultURLValidator` above, so a changed DNS answer cannot get past it. It dials TCP and UDP
+  only. Unspecified and multicast addresses are always refused; loopback is refused unless an allowed
+  prefix covers it.
+- An allowed prefix exposes **every port** of every address in it, link-local and cloud metadata
+  addresses included.
+- `100.64.0.0/10` is treated as public, except `100.100.100.200`: no prefix is needed to reach the
+  rest of it.
+- It protects only connections made through it: the default `Wrapper` does not use it. In an
+  `http.Transport` with a proxy, only the proxy's address is checked.
+- Replacing or clearing its `ControlContext` removes the check.
+
 **Custom request headers (`transport.Request.CustomHeaders`, webhook `headers`)**
 
 - `Request.Headers` stays limited to an allowlist. `CustomHeaders` is for names that a host's user
