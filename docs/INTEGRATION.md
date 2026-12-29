@@ -279,6 +279,43 @@ Use `Send` to deliver notifications; this client differs from it:
 
 The doc comment of `Wrapper.HTTPClient` has the full contract.
 
+### Guarded dialer
+
+`transport.NewDialer(allow...)` returns a `*net.Dialer` that connects only to public addresses, plus
+those in the prefixes you give it. It checks each resolved address just before connecting, so it
+stops DNS rebinding. It dials TCP and UDP only, and a refusal matches
+`transport.ErrAddressNotAllowed`. Use it in your `ClientFactory` to add that check to the HTTP
+providers:
+
+```go
+dialer := transport.NewDialer()
+dialer.Timeout = 5 * time.Second
+
+// One transport, shared by every client the factory returns.
+roundTripper := &http.Transport{
+	DialContext:         dialer.DialContext,
+	Proxy:               nil, // with a proxy, only the proxy's address is checked
+	ForceAttemptHTTP2:   true,
+	TLSHandshakeTimeout: 5 * time.Second,
+	IdleConnTimeout:     90 * time.Second,
+}
+
+wrapper := transport.NewWrapper(
+	transport.WithClientFactory(func(bool, int) *http.Client {
+		return &http.Client{Transport: roundTripper, Timeout: 10 * time.Second}
+	}),
+)
+```
+
+- A prefix is trusted in full: every port of every address in it, link-local and cloud metadata
+  addresses included. Keep it as narrow as you can.
+- A prefix only widens the dialer. The built-in `DefaultURLValidator` still rejects private
+  destinations, so reaching one over HTTP also needs your own `WithURLValidator`.
+- Loopback is refused unless a prefix covers it, even for `localhost` with
+  `transport.WithAllowHTTP(true)`.
+
+The doc comment of `transport.NewDialer` has the full rules.
+
 ### Template limits
 
 The module needs `encoding/json/v2`: build it with Go 1.27 or later, without
@@ -437,7 +474,9 @@ for _, name := range notify.RegisteredTypes() {
 	if !ok {
 		continue // a provider of your own, without a description
 	}
-	if d.Connection != notify.ConnectionHTTP && d.Connection != notify.ConnectionHost {
+	switch d.Connection {
+	case notify.ConnectionHTTP, notify.ConnectionHost, notify.ConnectionDirect:
+	default:
 		continue // a connection your code does not support
 	}
 	for _, s := range d.Settings {
@@ -451,8 +490,10 @@ for _, name := range notify.RegisteredTypes() {
 Rules for your side:
 
 - Offer a provider only if you support its `Connection` and can meet its `HostCode`. `http` sends
-  through your `*transport.Wrapper`; `host` hands the message to your code (email's `Mailer`). Treat
-  a provider as a public service unless `SelfHosted`.
+  through your `*transport.Wrapper`; `host` hands the message to your code (email's `Mailer`);
+  `direct` means the provider opens its own connection through a dialer you supply, so your
+  `Wrapper` and `URLValidator` do not apply to it (no built-in provider is `direct` yet; see
+  [Guarded dialer](#guarded-dialer)). Treat a provider as a public service unless `SelfHosted`.
 - Treat an unknown `Connection` or `InputType` as unsupported, and list an unknown `Category` under
   "other". The first category decides where a provider is listed.
 - Pass each setting as the Go type of its `Type`. `nil` or an absent key is unset (except `matrix`'s
