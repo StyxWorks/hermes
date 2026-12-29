@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"time"
 
@@ -121,4 +122,26 @@ func ExampleDefaultURLValidator() {
 	// plain HTTP destinations are not allowed
 	// destination IP "127.0.0.1" is not allowed
 	// destination IP "169.254.169.254" is not allowed
+}
+
+// Open connections for a protocol other than HTTP. The dialer refuses private
+// and loopback addresses, except those in the prefixes it is given.
+func ExampleNewDialer() {
+	public := transport.NewDialer()
+	public.Timeout = 10 * time.Second
+
+	// Refused before anything is sent.
+	_, err := public.DialContext(context.Background(), "tcp", "127.0.0.1:1883")
+	fmt.Println(errors.Is(err, transport.ErrAddressNotAllowed))
+
+	// Also reaches every port of every address on one LAN.
+	lan := transport.NewDialer(netip.MustParsePrefix("192.168.1.0/24"))
+	lan.Timeout = 10 * time.Second
+
+	// Loopback is not in that prefix.
+	_, err = lan.DialContext(context.Background(), "tcp", "127.0.0.1:1883")
+	fmt.Println(errors.Is(err, transport.ErrAddressNotAllowed))
+	// Output:
+	// true
+	// true
 }
