@@ -66,13 +66,15 @@ check_module() {
 MODULE_LIST="$(bash scripts/list-go-modules.sh)"
 mapfile -t MODULES <<<"$MODULE_LIST"
 
-# The list is what has a go.mod, so losing this one would otherwise pass
+# The list is what has a go.mod, so losing one of these would otherwise pass
 # silently, with the module untested.
-REQUIRED_MODULE="providers/matrix/e2ee"
-if ! grep -qx "$REQUIRED_MODULE" <<<"$MODULE_LIST"; then
-    echo "FAIL: the module $REQUIRED_MODULE was not found." >&2
-    exit 1
-fi
+REQUIRED_MODULES=(providers/matrix/e2ee providers/mqtt)
+for required in "${REQUIRED_MODULES[@]}"; do
+    if ! grep -qxF "$required" <<<"$MODULE_LIST"; then
+        echo "FAIL: the module $required was not found." >&2
+        exit 1
+    fi
+done
 
 # Called plainly, not in an `if` or `||`, so that `set -e` stays in force inside.
 for module in "${MODULES[@]}"; do

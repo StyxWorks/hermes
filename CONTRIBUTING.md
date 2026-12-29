@@ -49,34 +49,37 @@ in.
 Git hooks are optional and configured in [`lefthook.yml`](./lefthook.yml); they also need
 `shellcheck` and `actionlint`.
 
-### The nested module
+### The nested modules
 
-`providers/matrix/e2ee` is a Go module of its own. To build it against your checkout of the root
+`providers/matrix/e2ee` and `providers/mqtt` are Go modules of their own. To build them against your checkout of the root
 instead of the version its `go.mod` requires, make a workspace at the repository root:
 
 ```sh
-go work init . ./providers/matrix/e2ee
+go work init . ./providers/matrix/e2ee ./providers/mqtt
 ```
 
-**Never commit `go.work` or `go.work.sum`** (both are ignored). CI also builds the module with
+**Never commit `go.work` or `go.work.sum`** (both are ignored). CI also builds each module with
 `GOWORK=off`, which is what consumers get, so run that before opening a pull request:
 
 ```sh
-cd providers/matrix/e2ee
+cd providers/matrix/e2ee          # and again in providers/mqtt
 GOWORK=off go build ./...
 GOWORK=off go vet ./...
 GOWORK=off staticcheck ./...
 ```
 
-- A `feat:`, `fix:` or `perf:` commit for this module must touch only files under its directory, or
-  it releases the root module too.
+- A `feat:`, `fix:` or `perf:` commit for one of these modules must touch only files under its
+  directory, or it releases the root module too.
+- A nested module may use only the root `internal` identifiers listed in
+  `providers/all/nested_api_test.go`; see
+  [Compatibility](./ARCHITECTURE.md#310-compatibility-and-setting-names).
 - The required mautrix version is pinned by a test (`version_test.go`): change both by hand, after
   reading what changed.
 
 ## Code rules
 
 - Never import anything from `github.com/Wikid82/charon/*`.
-- Library packages of the root module have no third-party imports. Only `providers/matrix/e2ee` has
+- Library packages of the root module have no third-party imports. Only the nested modules have
   them.
 - Anything specific to the host application (HTTP client, URL validation, SMTP, templates) is an
   interface or function passed in by the caller.

@@ -23,26 +23,26 @@ It has four layers:
 3. **`providers/*`** — one package per notification service (`apprise`, `discord`, `slack`,
    `gotify`, `notifiarr`, `pushover`, `ntfy`, `telegram`, `pinglet`, `trigv`, `matrix`, `webhook`,
    `email`, `webpush`), each exposing a typed `Config` struct, a `New(...)` constructor, and a
-   `Client` implementing `notify.Sender`.
+   `Client` implementing `notify.Sender`. `mqtt` is one too, but is a nested module (§1.3).
 4. **`providers/all`** — a blank-import bundle that registers every built-in provider package with
    the root registry in one line, for consumers who want zero-touch discovery.
 
 The module never assumes anything about the host application. Every environment-specific concern —
 the HTTP client, the SSRF policy, the SMTP transport, HTML templates — is a constructor-injected
 interface supplied by the caller (`transport.ClientFactory`, `transport.URLValidator`,
-`email.Mailer`, `email.TemplateRenderer`, `matrix.Encryptor`). This is why `hermes` must never import
+`email.Mailer`, `email.TemplateRenderer`, `matrix.Encryptor`, `mqtt.Dialer`). This is why `hermes` must never import
 anything from a host application's own module — see the non-negotiable design rule in
 [CLAUDE.md](./CLAUDE.md).
 
-### 1.1 Two ways out through `transport`
+### 1.1 Three ways out through `transport`
 
-| | `Wrapper.Send` | `Wrapper.HTTPClient` |
-|---|---|---|
-| Used by | every HTTP-based provider | code that needs a real `*http.Client`, such as a `matrix.Encryptor` |
-| Destination | one URL per request | bound to one origin |
-| Methods | `POST`, `PUT` | any |
-| Retries, header allowlist, error sanitising | yes | no |
-| `URLValidator` on requests and redirect targets, redirect rules, body limits | yes | yes (limits are per client) |
+| | `Wrapper.Send` | `Wrapper.HTTPClient` | `NewDialer` |
+|---|---|---|---|
+| Used by | every HTTP-based provider | code that needs a real `*http.Client`, such as a `matrix.Encryptor` | a host, as the dialer of a `direct` provider (`mqtt`) or inside its `ClientFactory` |
+| Destination | one URL per request | bound to one origin | any address the dial-time check allows |
+| Methods | `POST`, `PUT` | any | not HTTP |
+| Retries, header allowlist, error sanitising | yes | no | no (the provider's own) |
+| `URLValidator` on requests and redirect targets, redirect rules, body limits | yes | yes (limits are per client) | no |
 
 `HTTPClient` puts its checks in the client's `RoundTripper` and redirect hook, so a wrapper must keep
 both and forward `CloseIdleConnections`. It lives in `transport` so there is one copy of the SSRF
@@ -74,6 +74,15 @@ non-test code, so that a refactor of `internal` packages cannot break a consumer
 the homeserver through `Wrapper.HTTPClient`, and persists its state through a host-supplied
 `e2ee.Store`; sessions stay in memory. Its use and limits are in
 [its README](./providers/matrix/e2ee/README.md).
+
+### 1.3 The MQTT module
+
+`providers/mqtt` is the second nested module: it keeps `github.com/coder/websocket` out of the root.
+It is not released yet, and has not been tried against a real broker. It has its own publish-only
+MQTT 3.1.1 packet code, and reaches the broker only through the host's `mqtt.Dialer`; TLS and
+WebSocket are layered on that connection. Unlike `e2ee`, its non-test code imports
+`providers/internal/render` and `providers/internal/regconfig`, so the additive-only rule of §3.10
+applies to what it uses. Its use and limits are on [its page](./docs/providers/mqtt.md).
 
 ## 2. The `Sender` contract
 
@@ -152,8 +161,8 @@ providers/<name>/
   threaded into every HTTP-based provider's `New`. Never construct your own `*http.Client` inside a
   provider package; always dispatch through the injected `*transport.Wrapper` (`HTTPClient` where a
   real client is unavoidable, §1.1).
-- `email` is the one exception: `func New(cfg Config) *Client` — no `*transport.Wrapper` parameter,
-  because email never dials HTTP itself (it hands off to `cfg.Mailer`).
+- `email` and `mqtt` are the exceptions: `func New(cfg Config) *Client` — no `*transport.Wrapper`
+  parameter, because email hands off to `cfg.Mailer` and MQTT connects through `cfg.Dialer`.
 
 ### 3.4 Compile-time interface assertion
 
@@ -347,7 +356,7 @@ the construction and conformance checks itself.
 
 **Network connections.** HTTP providers go through `Wrapper.Send` or `Wrapper.HTTPClient`. For any
 provider whose connection is neither `http` nor `host`, described as `notify.ConnectionDirect`
-(there is none yet):
+(`mqtt` is the one so far):
 
 - its factory requires a host-supplied `"dialer"` object setting with the shape
   `DialContext(ctx context.Context, network, address string) (net.Conn, error)`, with no default
@@ -434,17 +443,19 @@ Under this module's semver policy:
 Before 1.0, a breaking change bumps the **minor** version, not the major (`bump-minor-pre-major` in
 `release-please-config.json`). From 1.0.0 on, it bumps the major version.
 
-`providers/matrix/e2ee` is versioned on its own, with tags `providers/matrix/e2ee/vX.Y.Z`. A commit
-counts toward the root module's release unless all its files are under that directory.
+The nested modules are versioned on their own, with tags `providers/matrix/e2ee/vX.Y.Z` and
+`providers/mqtt/vX.Y.Z` (the first MQTT release will be `v0.1.0`). A commit counts toward the root
+module's release unless all its files are under those directories.
 
 This is stated explicitly here so a contributor (or a coding agent) doesn't have to guess at PR/tag
 time.
 
 After a release of the root module, `release-please.yml` calls `e2ee-bump.yml`, which opens a pull
-request into `main` that moves the e2ee module to the new version. The pull request merges itself
-with a merge commit once the required checks pass, and release-please then proposes the e2ee release.
-A release of only the e2ee module does not start it. To run it by hand, start the `e2ee-bump`
-workflow, optionally with a root tag.
+request into `main` for each nested module, moving it to the new version (`scripts/module-bump.sh`).
+Each pull request merges itself with a merge commit once the required checks pass, and
+release-please then proposes that module's release. A release of only a nested module does not start
+it. To run it by hand, start the `e2ee-bump` workflow (which covers both modules despite its name),
+optionally with a root tag.
 
 The workflow needs the `HERMES_BOT_TOKEN` Actions secret: a fine-grained personal access token for
 this repository with Contents and Pull requests read/write. The default `GITHUB_TOKEN` would not
@@ -453,9 +464,9 @@ start the required checks on the pull request, or release-please after the merge
 
 ## 6. Repository layout and documentation site
 
-The repository holds two Go modules: the root and `providers/matrix/e2ee`. `./...` at the root does
-not reach the nested one, so CI, the hooks and `scripts/test-coverage.sh` loop over the modules listed
-by `scripts/list-go-modules.sh`. See [CONTRIBUTING.md](./CONTRIBUTING.md#the-nested-module).
+The repository holds three Go modules: the root, `providers/matrix/e2ee` and `providers/mqtt`.
+`./...` at the root does not reach the nested ones, so CI, the hooks and `scripts/test-coverage.sh` loop over the modules listed
+by `scripts/list-go-modules.sh`. See [CONTRIBUTING.md](./CONTRIBUTING.md#the-nested-modules).
 
 Beyond the Go packages above, the repository carries these non-library directories:
 
