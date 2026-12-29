@@ -1,0 +1,18 @@
+mqtt categories=[automation] connection=direct self_hosted=true host_code=true exactly_one=[]
+  allow_plaintext bool advanced host_provided
+  broker_url url required destination
+  ca_cert multiline destination advanced
+  client_id string advanced
+  custom_template multiline advanced
+  dialer object required host_provided
+  password string secret
+  qos select advanced
+    choice 0
+    choice 1
+  retain bool advanced
+  template select advanced
+    choice custom
+    choice detailed
+    choice minimal
+  topic string required destination
+  username string
