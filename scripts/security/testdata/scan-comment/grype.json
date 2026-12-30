@@ -1,0 +1,5 @@
+{"matches":[
+ {"vulnerability":{"id":"CVE-2026-0001","severity":"High","fix":{"versions":["1.2.4"],"state":"fixed"}},"relatedVulnerabilities":[{"id":"GHSA-aaaa-bbbb-cccc"}],"artifact":{"name":"golang.org/x/net","version":"v0.1.0","locations":[{"path":"go.mod"}]}},
+ {"vulnerability":{"id":"GHSA-xxxx-yyyy-zzzz","severity":"Critical","fix":{"versions":[],"state":"not-fixed"}},"relatedVulnerabilities":[],"artifact":{"name":"<img src=x onerror=alert(1)>@evil","version":"1.0.0","locations":[]}},
+ {"vulnerability":{"id":"CVE-2026-0002","severity":"Low"},"artifact":{"name":"lowpkg","version":"1.0.0","locations":[]}}
+]}

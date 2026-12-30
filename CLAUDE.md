@@ -192,6 +192,10 @@ binary, so several can run at once.
   on every push/PR. Nothing heavier in this workflow; scanners live in their own.
 - Security scan (`.github/workflows/security-scan.yml`, CI only): govulncheck blocks on called
   vulnerabilities, Semgrep on ERROR, Grype and Trivy (`fs`) on High/Critical; all upload SARIF.
+  The `comment` job posts one sticky PR comment listing the blocking findings and any scanner that
+  produced no usable report (`scripts/security/render-scan-comment.sh`, `post-scan-comment.sh`; tests
+  in `test-scan-comment.sh`). It is the only job with `pull-requests: write`, and it runs the base
+  branch's scripts, never the PR's.
   Every known finding is listed in `SECURITY.md`. Suppress only findings with no available fix, in
   `.grype.yaml` / `.trivyignore.yaml`, with a reason and review date. Scanner pins are bumped by
   Renovate as `chore:`.

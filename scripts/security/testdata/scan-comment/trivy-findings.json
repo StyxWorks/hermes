@@ -1,0 +1,1 @@
+{"SchemaVersion":2,"ArtifactName":".","Results":[{"Target":"go.mod","Vulnerabilities":[{"VulnerabilityID":"CVE-2026-0003","Severity":"CRITICAL","PkgName":"github.com/x/y","InstalledVersion":"1.0.0","FixedVersion":"1.0.1"}],"Secrets":[{"RuleID":"aws-access-key","Severity":"HIGH","StartLine":7}]}]}
