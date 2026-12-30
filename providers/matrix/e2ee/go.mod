@@ -16,7 +16,7 @@ require (
 	github.com/tidwall/gjson v1.22.3 // indirect
 	github.com/tidwall/match v1.2.3 // indirect
 	github.com/tidwall/pretty v1.4.0 // indirect
-	github.com/tidwall/sjson v1.2.12 // indirect
+	github.com/tidwall/sjson v1.2.14 // indirect
 	go.mau.fi/util v0.12.0 // indirect
 	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/exp v0.0.0-20261214193729-c46b427933ef // indirect
