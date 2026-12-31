@@ -1,0 +1,17 @@
+# Ranger (https://reporanger.com) configuration
+#
+# Issues only. PR auto-merge is intentionally NOT configured: PRs must be
+# reviewed and merged manually (merge commit only, to stay compatible with
+# release-please's conventional-commit changelog/versioning).
+default:
+  close:
+    delay: 2 days
+    comment: >
+      ⚠️ This has been marked $LABEL and will be closed in $DELAY.
+      Comment or remove the label if you think this is a mistake.
+
+labels:
+  # Close after the default delay
+  duplicate: close
+  wontfix: close
+  invalid: close
