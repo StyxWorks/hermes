@@ -32,6 +32,7 @@ rejected setting as a `*notify.SettingError`; see
 | [Slack](slack.md) | Posts to a Slack Incoming Webhook. |
 | [Telegram](telegram.md) | Sends a message through a Telegram bot. |
 | [Trigv](trigv.md) | Publishes to a [Trigv](https://trigv.com) channel (hosted push). |
+| [Twilio](twilio.md) | Sends SMS (and WhatsApp-prefixed) messages to a single recipient via Twilio's Programmable Messaging REST API. |
 | [Webhook](webhook.md) | Generic/custom dispatch, as JSON or form fields, to an arbitrary destination — no host allowlist. |
 | [Web Push](webpush.md) | Direct browser Web Push delivery (RFC 8030/8291/8292) — no relay. |
 | [Zulip](zulip.md) | Sends channel (stream) and direct messages to a [Zulip](https://zulip.com) server via its REST API. |

@@ -294,6 +294,12 @@ func wiringFixtures(t *testing.T) map[string]map[string]any {
 			"channel": "fixture-channel", "api_key": "fixture-key",
 			"base_url": "https://trigv.example.test", "level": "error", "delivery_urgency": "time_sensitive",
 		}),
+		"twilio": with(map[string]any{
+			"account_sid": "AC00000000000000000000000000000001", "auth_token": "fixture-auth-token",
+			"api_key_sid": "SK" + strings.Repeat("0", 31) + "2", "from": "+15550100100",
+			"messaging_service_sid": "MG00000000000000000000000000000003", "to": "+15550100199",
+			"base_url": "https://twilio.example.test",
+		}),
 		"webhook": with(map[string]any{
 			"url": "https://hook.example.test/fixture", "headers": "X-Api-Key: fixture-key", "method": "PUT",
 			"body_format": "form",
@@ -476,7 +482,11 @@ func TestDescriptions_Flags(t *testing.T) {
 			secret:      []string{"bot_token"},
 			destination: []string{"base_url", "chat_id", "custom_template", "template"},
 		},
-		"trigv":   {secret: []string{"api_key"}, destination: []string{"api_key", "base_url", "channel"}},
+		"trigv": {secret: []string{"api_key"}, destination: []string{"api_key", "base_url", "channel"}},
+		"twilio": {
+			secret:      []string{"auth_token"},
+			destination: []string{"account_sid", "base_url", "from", "messaging_service_sid", "to"},
+		},
 		"webhook": {secret: []string{"headers", "url"}, destination: []string{"headers", "url"}},
 		"webpush": {
 			secret:      []string{"auth", "endpoint", "vapid_private_key"},

@@ -149,6 +149,25 @@ func secretCases(t *testing.T) []secretCase {
 			invalid: map[string][]any{"api_key": badKeys},
 		},
 		{
+			name: "twilio", provider: "twilio",
+			config: map[string]any{
+				"account_sid": "AC00000000000000000000000000000001", "auth_token": "Tw7p",
+				"from": "+15550100100", "to": "+15550100199",
+			},
+			secrets: []string{"auth_token"},
+			invalid: map[string][]any{"auth_token": badKeys},
+		},
+		{
+			name: "twilio api key", provider: "twilio",
+			config: map[string]any{
+				"account_sid": "AC00000000000000000000000000000001",
+				"api_key_sid": "SK" + strings.Repeat("0", 31) + "2", "auth_token": "Tk9q",
+				"messaging_service_sid": "MG00000000000000000000000000000003", "to": "+15550100199",
+			},
+			secrets: []string{"auth_token"},
+			invalid: map[string][]any{"auth_token": badKeys},
+		},
+		{
 			name: "webhook", provider: "webhook",
 			config: map[string]any{
 				"url":     "https://hook.example.test/api/Zq7x/Sb2m%40n?sig=Wm4v%40r&Jk2p",

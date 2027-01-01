@@ -148,7 +148,13 @@ where notifications go. Areas of particular interest:
   `Authorization: Basic` header to `BaseURL` (never in the URL or request body), so `BaseURL`
   receives the credentials and should be HTTPS and trusted; `APIKey` is also passed in
   `Request.Secrets` for redaction alongside the `Authorization` and form-body filters described
-  below. The webhook provider's `headers` setting can carry any
+  below. Twilio sends `AccountSID` (or `APIKeySID` when set) and `AuthToken` (or the matching API
+  Key Secret) in an `Authorization: Basic` header to `BaseURL`, and places `AccountSID` in the
+  request URL path (`/2010-04-01/Accounts/{AccountSID}/Messages.json`), so `BaseURL` receives the
+  credentials and should be HTTPS and trusted; `AuthToken` is also passed in `Request.Secrets` for
+  redaction alongside the URL-path, `Authorization`, and form-body filters described below (the
+  form-body filter covers E.164 `To`/`From`, `MessagingServiceSID`, and `Body` words of 8 or more
+  characters). The webhook provider's `headers` setting can carry any
   credential in a header. Treat provider configuration as secret.
 - When a request fails in transit, `transport.Wrapper` returns a generic reason instead of the
   underlying error, which could contain the destination URL. `Send` never returns the underlying

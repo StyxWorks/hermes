@@ -196,6 +196,14 @@ worked example in both constructor forms, and provider-specific notes/caveats â€
   plain-HTTP or private-network server needs `transport.WithAllowHTTP` and/or
   `transport.WithURLValidator`. It has not been verified against a live server: see
   [providers/zulip](providers/zulip.md) before you wire it in.
+- **Twilio** (`providers/twilio`) sends SMS (and WhatsApp-prefixed) messages to a single recipient
+  via Twilio's Programmable Messaging REST API. It sets `RetryOnlyIfUnsent` (Twilio's
+  `Messages.json` endpoint does not accept `Idempotency-Key`), `Retry-After` is not honoured, and
+  an error after sending does not prove nothing was accepted or billed â€” calling `Send` again may
+  send a duplicate billable message. Prefer a least-privilege API Key (`APIKeySID` with its secret
+  in `AuthToken`) over the Account Auth Token. It has not been verified against a live Twilio
+  account, regional endpoint, or WhatsApp sender: see [providers/twilio](providers/twilio.md)
+  before you wire it in.
 
 **5. Dispatch a message:**
 
@@ -482,8 +490,8 @@ If the body is longer or cannot be read to its end, the status still decides the
   read, it is the [cancellation error](#cancellation-and-deadlines) instead.
 
 The built-in providers ignore the body of a success, except
-[Notifiarr](providers/notifiarr.md#response-check) and [Zulip](providers/zulip.md#response-check),
-which can miss a rejection in an incomplete body.
+[Notifiarr](providers/notifiarr.md#response-check), [Twilio](providers/twilio.md#response-check) and
+[Zulip](providers/zulip.md#response-check), which can miss a rejection in an incomplete body.
 
 **Upgrading:** earlier releases returned an error for any response body that was too large or could
 not be read.

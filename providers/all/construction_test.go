@@ -48,8 +48,12 @@ func usableConfigs(t *testing.T) map[string]map[string]any {
 		"slack":     {"webhook_url": "https://hooks.slack.com/services/T00/B00/FAKE"},
 		"telegram":  {"bot_token": "0000:FAKE", "chat_id": "42"},
 		"trigv":     {"channel": "general", "api_key": "FAKE"},
-		"webhook":   {"url": "https://hook.example.test/in", "headers": "X-Api-Key: FAKE"},
-		"webpush":   webpushValues,
+		"twilio": {
+			"account_sid": "AC00000000000000000000000000000001", "auth_token": "FAKE",
+			"from": "+15550100100", "to": "+15550100199",
+		},
+		"webhook": {"url": "https://hook.example.test/in", "headers": "X-Api-Key: FAKE"},
+		"webpush": webpushValues,
 		"zulip": {
 			"base_url": "https://zulip.example.test", "bot_email": "alerts-bot@zulip.example.test",
 			"api_key": "FAKE", "channel": "alerts",
@@ -93,11 +97,11 @@ func constructionCases(t *testing.T) map[string][]constructionCase {
 		t.Fatal(err)
 	}
 	const (
-		appriseNoURLs  = "apprise: URLs must be non-empty when ConfigKey is not set (stateless mode)"
-		discordScheme  = "invalid Discord webhook URL: URL must use HTTPS and the hostname URL provided by Discord"
-		slackShape     = "invalid Slack webhook URL: must match https://hooks.slack.com/services/T.../B.../xxx"
-		matrixRoom     = `matrix room ID must start with "!" and be at most 255 bytes; room aliases are not supported`
-		tokenCharacter = "telegram bot token may contain only letters, digits, '_', '-' and ':'"
+		appriseNoURLs    = "apprise: URLs must be non-empty when ConfigKey is not set (stateless mode)"
+		discordScheme    = "invalid Discord webhook URL: URL must use HTTPS and the hostname URL provided by Discord"
+		slackShape       = "invalid Slack webhook URL: must match https://hooks.slack.com/services/T.../B.../xxx"
+		matrixRoom       = `matrix room ID must start with "!" and be at most 255 bytes; room aliases are not supported`
+		tokenCharacter   = "telegram bot token may contain only letters, digits, '_', '-' and ':'"
 		zulipMissingDest = "zulip: either channel or recipients must be configured"
 		zulipInvalidRec  = "zulip recipients must be positive integer user IDs or email addresses"
 		subject          = `webpush: VAPID subject must start with "mailto:" or "https://"`
@@ -223,6 +227,24 @@ func constructionCases(t *testing.T) map[string][]constructionCase {
 			one("level", "Mk1", "trigv level is not supported"),
 			one("delivery_urgency", "Mk1", "trigv delivery_urgency is not supported"),
 		}, apiBaseCases("trigv")...),
+		"twilio": append([]constructionCase{
+			one("account_sid", "", "twilio account SID is not configured"),
+			one("account_sid", "AC0000Mk1", `twilio account SID must be "AC" followed by 32 hex characters`),
+			one("auth_token", " ", "twilio auth token is not configured"),
+			one("auth_token", "Mk1\ntoken", "twilio auth token must not contain control characters"),
+			one("api_key_sid", "SK0000Mk1", `twilio API key SID must be "SK" followed by 32 hex characters`),
+			{set: set("from", nil), key: "from", want: "twilio: either from or messaging_service_sid must be configured"},
+			{set: set("messaging_service_sid", "MG00000000000000000000000000000003"), key: "from",
+				want: "twilio: messaging_service_sid must not be set when from is set"},
+			one("from", "Mk1\nOps", "twilio from must not contain control characters"),
+			one("from", "Mk1!", "twilio from must be an E.164 number, whatsapp: E.164 number, short code, or alphanumeric sender ID"),
+			{set: map[string]any{"from": nil, "messaging_service_sid": "MG0000Mk1"}, key: "messaging_service_sid",
+				want: `twilio messaging service SID must be "MG" followed by 32 hex characters`},
+			one("to", " ", "twilio to is not configured"),
+			one("to", "+15550100199\nMk1", "twilio to must not contain control characters"),
+			one("to", "Mk1Ops", "twilio to must be an E.164 number or whatsapp: E.164 number"),
+			one("to", "whatsapp:+15550100199", `twilio to and from must both use or both omit the "whatsapp:" prefix`),
+		}, apiBaseCases("twilio")...),
 		"webhook": {
 			one("url", " ", "webhook URL is not configured"),
 			one("url", "://Mk1", "webhook URL is invalid"),
@@ -443,6 +465,12 @@ func TestUsableSettingsStillSend(t *testing.T) {
 		{"zero ttl", "webpush", set("ttl", 0)},
 		{"decoded ttl", "webpush", set("ttl", float64(60))},
 		{"int64 ttl", "webpush", set("ttl", int64(60))},
+		{"whatsapp pair", "twilio", map[string]any{"from": "whatsapp:+15550100100", "to": "whatsapp:+15550100199"}},
+		{"alphanumeric sender", "twilio", set("from", "HermesOps")},
+		{"messaging service with whatsapp", "twilio", map[string]any{
+			"from": nil, "messaging_service_sid": "MG00000000000000000000000000000003", "to": "whatsapp:+15550100199",
+		}},
+		{"api key auth", "twilio", set("api_key_sid", "SK"+strings.Repeat("0", 31)+"2")},
 		{"empty recipients beside channel", "zulip", set("recipients", []string{})},
 	} {
 		config := maps.Clone(usable[tt.provider])

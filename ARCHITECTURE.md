@@ -22,7 +22,7 @@ It has four layers:
    a host's `ClientFactory` or a protocol other than HTTP.
 3. **`providers/*`** — one package per notification service (`apprise`, `discord`, `slack`,
    `gotify`, `notifiarr`, `pushover`, `ntfy`, `telegram`, `pinglet`, `trigv`, `matrix`, `webhook`,
-   `email`, `webpush`, `zulip`), each exposing a typed `Config` struct, a `New(...)` constructor, and a
+   `email`, `webpush`, `zulip`, `twilio`), each exposing a typed `Config` struct, a `New(...)` constructor, and a
    `Client` implementing `notify.Sender`. `mqtt` is one too, but is a nested module (§1.3).
 4. **`providers/all`** — a blank-import bundle that registers every built-in provider package with
    the root registry in one line, for consumers who want zero-touch discovery.
