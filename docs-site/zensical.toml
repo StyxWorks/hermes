@@ -47,6 +47,7 @@ nav = [
 
 [project.theme]
 language = "en"
+custom_dir = "overrides"
 features = [
   "content.code.copy",
   "content.tooltips",
