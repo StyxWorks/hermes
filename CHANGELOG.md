@@ -7,6 +7,24 @@ via [GoReleaser](https://goreleaser.com/) on every tagged release.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.18.0](https://github.com/StyxWorks/hermes/compare/v0.17.1...v0.18.0) (2027-01-01)
+
+
+### Features
+
+* **transport:** extract "msg" as a provider error hint ([91b5057](https://github.com/StyxWorks/hermes/commit/91b505745021b3d85832f90f1c7cf061f4cd5ef2))
+* **zulip:** add the Zulip sender ([11acc06](https://github.com/StyxWorks/hermes/commit/11acc0647966a5a7f0c5a69f881261ef2fca687f))
+* **zulip:** add Zulip notification provider ([#223](https://github.com/StyxWorks/hermes/issues/223)) ([#363](https://github.com/StyxWorks/hermes/issues/363)) ([387f3a4](https://github.com/StyxWorks/hermes/commit/387f3a4f00f30a53a1f0080cbb11109a6f06fa2f))
+* **zulip:** register and describe the Zulip provider ([36205c6](https://github.com/StyxWorks/hermes/commit/36205c668c60a39c49a793f8df3ff5d02761ecf3))
+
+
+### Bug Fixes
+
+* **deps:** update module github.com/creack/pty to v1.1.25 ([e4cc2b4](https://github.com/StyxWorks/hermes/commit/e4cc2b4af2d4df1812f39ac4dfd3f93e59a8a4b3))
+* **deps:** update module github.com/creack/pty to v1.1.25 ([#361](https://github.com/StyxWorks/hermes/issues/361)) ([0782428](https://github.com/StyxWorks/hermes/commit/0782428043bd686a627eb59c3ed902cfd2c6bb32))
+* **deps:** update module github.com/xo/terminfo to v1.7.0 ([90a9a22](https://github.com/StyxWorks/hermes/commit/90a9a22fe543768be38287d923b511edf63f02fb))
+* **deps:** update module github.com/xo/terminfo to v1.7.0 ([#358](https://github.com/StyxWorks/hermes/issues/358)) ([18e8ae7](https://github.com/StyxWorks/hermes/commit/18e8ae7208c7c29e99051c5ffee2e35e787dfaf7))
+
 ## [0.17.1](https://github.com/StyxWorks/hermes/compare/v0.17.0...v0.17.1) (2026-12-29)
 
 

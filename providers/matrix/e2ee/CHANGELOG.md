@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.12](https://github.com/StyxWorks/hermes/compare/providers/matrix/e2ee/v0.1.11...providers/matrix/e2ee/v0.1.12) (2027-01-01)
+
+
+### Bug Fixes
+
+* **deps:** update module github.com/tidwall/gjson to v1.22.3 ([568139a](https://github.com/StyxWorks/hermes/commit/568139af12706c0c9af8195dd48d28a5b204eaa8))
+* **deps:** update module github.com/tidwall/gjson to v1.22.3 ([#357](https://github.com/StyxWorks/hermes/issues/357)) ([d2e21d6](https://github.com/StyxWorks/hermes/commit/d2e21d605b2752fb6b2f118c486e04ef6b536b39))
+* **deps:** update module github.com/tidwall/gjson to v1.22.4 ([c563f53](https://github.com/StyxWorks/hermes/commit/c563f53e31b3728178953cfbfb345e0134931ee5))
+* **deps:** update module github.com/tidwall/gjson to v1.22.4 ([#362](https://github.com/StyxWorks/hermes/issues/362)) ([1784add](https://github.com/StyxWorks/hermes/commit/1784add76e66f104d0dd1edc5a35bc47549978ae))
+* **deps:** update module github.com/tidwall/sjson to v1.2.14 ([602dde9](https://github.com/StyxWorks/hermes/commit/602dde99e6f78b73c3dc5183a97908b1604e0419))
+* **deps:** update module github.com/tidwall/sjson to v1.2.14 ([#359](https://github.com/StyxWorks/hermes/issues/359)) ([329186a](https://github.com/StyxWorks/hermes/commit/329186a95d02aabb8fd4bf4fc536eccfc8b68a3d))
+
 ## [0.1.11](https://github.com/StyxWorks/hermes/compare/providers/matrix/e2ee/v0.1.10...providers/matrix/e2ee/v0.1.11) (2026-12-29)
 
 
