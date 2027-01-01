@@ -299,6 +299,11 @@ func wiringFixtures(t *testing.T) map[string]map[string]any {
 			"body_format": "form",
 		}),
 		"webpush": webpushValues,
+		"zulip": with(map[string]any{
+			"base_url": "https://zulip.example.test", "bot_email": "alerts-bot@zulip.example.test",
+			"api_key": "fixture-key", "channel": "fixture-channel",
+			"recipients": []string{"ops@example.com"}, "topic": "Fixture",
+		}),
 	}
 }
 
@@ -476,6 +481,10 @@ func TestDescriptions_Flags(t *testing.T) {
 		"webpush": {
 			secret:      []string{"auth", "endpoint", "vapid_private_key"},
 			destination: []string{"endpoint"},
+		},
+		"zulip": {
+			secret:      []string{"api_key"},
+			destination: []string{"base_url", "channel", "custom_template", "recipients", "template", "topic"},
 		},
 	}
 	if got := slices.Sorted(maps.Keys(tests)); !slices.Equal(got, notify.RegisteredTypes()) {

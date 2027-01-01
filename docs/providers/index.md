@@ -34,6 +34,7 @@ rejected setting as a `*notify.SettingError`; see
 | [Trigv](trigv.md) | Publishes to a [Trigv](https://trigv.com) channel (hosted push). |
 | [Webhook](webhook.md) | Generic/custom dispatch, as JSON or form fields, to an arbitrary destination — no host allowlist. |
 | [Web Push](webpush.md) | Direct browser Web Push delivery (RFC 8030/8291/8292) — no relay. |
+| [Zulip](zulip.md) | Sends channel (stream) and direct messages to a [Zulip](https://zulip.com) server via its REST API. |
 
 See the [README](../../README.md#popular-services) for the most popular providers at a glance,
 [issue #116](https://github.com/StyxWorks/hermes/issues/116) for planned services, or

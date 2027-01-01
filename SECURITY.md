@@ -144,7 +144,11 @@ where notifications go. Areas of particular interest:
   go in `Authorization: Bearer`, so they never appear in the URL); Web Push sends a signed VAPID
   token, not the private key. Apprise sends its optional HTTP Basic Auth
   credentials (`BasicAuthUser`/`BasicAuthPassword`) as an `Authorization: Basic` header when
-  configured, never in the URL or body. The webhook provider's `headers` setting can carry any
+  configured, never in the URL or body. Zulip sends `BotEmail` and `APIKey` in an
+  `Authorization: Basic` header to `BaseURL` (never in the URL or request body), so `BaseURL`
+  receives the credentials and should be HTTPS and trusted; `APIKey` is also passed in
+  `Request.Secrets` for redaction alongside the `Authorization` and form-body filters described
+  below. The webhook provider's `headers` setting can carry any
   credential in a header. Treat provider configuration as secret.
 - When a request fails in transit, `transport.Wrapper` returns a generic reason instead of the
   underlying error, which could contain the destination URL. `Send` never returns the underlying
