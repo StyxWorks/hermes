@@ -203,6 +203,14 @@ func TestEveryProviderDeliversTitleAndBody(t *testing.T) {
 			config: map[string]any{"channel": "general", "api_key": "FAKE"},
 			shown:  shown{[]string{"title"}, []string{"description"}},
 		},
+		"twilio": {
+			config: map[string]any{
+				"account_sid": "AC00000000000000000000000000000001", "auth_token": "FAKE",
+				"from": "+15550100100", "to": "+15550100199",
+			},
+			shown:  both("Body"),
+			decode: func(body []byte) []byte { return formToJSON(t, body) },
+		},
 		"webhook": {config: map[string]any{"url": "https://hook.example.test/in"}, shown: titleAndMessage},
 		"webpush": {
 			config: map[string]any{

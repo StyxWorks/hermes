@@ -147,6 +147,20 @@ trigv categories=[push] connection=http self_hosted=false host_code=false exactl
     choice detailed
     choice minimal
   transport object required host_provided
+twilio categories=[sms] connection=http self_hosted=false host_code=false exactly_one=[from|messaging_service_sid]
+  account_sid string required destination
+  api_key_sid string advanced
+  auth_token string required secret
+  base_url url destination advanced
+  custom_template multiline advanced
+  from string destination
+  messaging_service_sid string destination
+  template select advanced
+    choice custom
+    choice detailed
+    choice minimal
+  to string required destination
+  transport object required host_provided
 webhook categories=[automation] connection=http self_hosted=true host_code=false exactly_one=[]
   body_format select advanced
     choice form

@@ -1,7 +1,7 @@
 // Package notify provides a generic, provider-agnostic notification
 // delivery API: a shared Message type, a uniform Sender interface, and a
 // family of provider packages (Apprise, Discord, Slack, Gotify, Pushover,
-// Notifiarr, Ntfy, Telegram, Pinglet, Trigv, Zulip, Matrix, Web Push, generic
+// Notifiarr, Ntfy, Telegram, Pinglet, Trigv, Twilio, Zulip, Matrix, Web Push, generic
 // webhook, and email) that each implement Sender on top of a shared, SSRF-safe
 // HTTP transport (see the transport package).
 //

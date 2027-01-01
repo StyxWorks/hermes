@@ -34,6 +34,7 @@ import (
 	_ "github.com/styxworks/hermes/providers/slack"
 	_ "github.com/styxworks/hermes/providers/telegram"
 	_ "github.com/styxworks/hermes/providers/trigv"
+	_ "github.com/styxworks/hermes/providers/twilio"
 	_ "github.com/styxworks/hermes/providers/webhook"
 	_ "github.com/styxworks/hermes/providers/webpush"
 	_ "github.com/styxworks/hermes/providers/zulip"
