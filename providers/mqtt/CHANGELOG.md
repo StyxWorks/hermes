@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/StyxWorks/hermes/compare/providers/mqtt/v0.1.1...providers/mqtt/v0.1.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* **deps:** bump hermes to v0.18.0 in mqtt module ([67bd164](https://github.com/StyxWorks/hermes/commit/67bd16489aac195f7bdcf81f4b2808d54976ab46))
+
 ## [0.1.1](https://github.com/StyxWorks/hermes/compare/providers/mqtt/v0.1.0...providers/mqtt/v0.1.1) (2026-12-29)
 
 
