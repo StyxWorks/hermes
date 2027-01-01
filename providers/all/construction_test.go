@@ -50,6 +50,10 @@ func usableConfigs(t *testing.T) map[string]map[string]any {
 		"trigv":     {"channel": "general", "api_key": "FAKE"},
 		"webhook":   {"url": "https://hook.example.test/in", "headers": "X-Api-Key: FAKE"},
 		"webpush":   webpushValues,
+		"zulip": {
+			"base_url": "https://zulip.example.test", "bot_email": "alerts-bot@zulip.example.test",
+			"api_key": "FAKE", "channel": "alerts",
+		},
 	}
 }
 
@@ -94,7 +98,9 @@ func constructionCases(t *testing.T) map[string][]constructionCase {
 		slackShape     = "invalid Slack webhook URL: must match https://hooks.slack.com/services/T.../B.../xxx"
 		matrixRoom     = `matrix room ID must start with "!" and be at most 255 bytes; room aliases are not supported`
 		tokenCharacter = "telegram bot token may contain only letters, digits, '_', '-' and ':'"
-		subject        = `webpush: VAPID subject must start with "mailto:" or "https://"`
+		zulipMissingDest = "zulip: either channel or recipients must be configured"
+		zulipInvalidRec  = "zulip recipients must be positive integer user IDs or email addresses"
+		subject          = `webpush: VAPID subject must start with "mailto:" or "https://"`
 	)
 	one := func(key string, value any, want string) constructionCase {
 		return constructionCase{set: set(key, value), key: key, want: want}
@@ -264,6 +270,44 @@ func constructionCases(t *testing.T) map[string][]constructionCase {
 			one("urgency", "High", "webpush: invalid urgency"),
 			one("topic", "Mk1 x", "webpush: invalid topic: must be 1-32 URL-safe base64 characters"),
 		},
+		"zulip": {
+			one("base_url", "", "zulip base URL is not configured"),
+			one("base_url", "https://:443/Mk1", "zulip base URL is invalid"),
+			one("base_url", "Mk1", "zulip base URL is invalid"),
+			one("base_url", "ftp://Mk1.example.test", "zulip base URL must use http or https"),
+			one("base_url", "https://Mk1@zulip.example.test",
+				"zulip base URL must not contain userinfo, a query or a fragment"),
+			one("base_url", "https://zulip.example.test?k=Mk1",
+				"zulip base URL must not contain userinfo, a query or a fragment"),
+			one("base_url", "https://zulip.example.test/#Mk1",
+				"zulip base URL must not contain userinfo, a query or a fragment"),
+			one("bot_email", " ", "zulip bot email is not configured"),
+			one("bot_email", "Mk1:bot@example.test", "zulip bot email must not contain ':' or control characters"),
+			one("api_key", " ", "zulip API key is not configured"),
+			one("api_key", "Mk1\nkey", "zulip API key must not contain control characters"),
+			{set: set("channel", nil), key: "channel", want: zulipMissingDest},
+			{set: map[string]any{"channel": nil, "recipients": []string{}}, key: "channel", want: zulipMissingDest},
+			{set: set("recipients", []string{"ops@example.com"}), key: "channel",
+				want: "zulip: recipients must not be set when channel is set"},
+			one("channel", "Mk1\nchan", "zulip channel must not contain control characters"),
+			{set: map[string]any{"channel": nil, "recipients": []string{"ops@example.com", " "}},
+				key: "recipients", want: "zulip: recipients must not contain an empty value"},
+			{set: map[string]any{"channel": nil, "recipients": []string{"Mk1\n@example.com"}},
+				key: "recipients", want: "zulip recipients must not contain control characters"},
+			{set: map[string]any{"channel": nil, "recipients": []string{"0"}},
+				key: "recipients", want: zulipInvalidRec},
+			{set: map[string]any{"channel": nil, "recipients": []string{"-1"}},
+				key: "recipients", want: zulipInvalidRec},
+			{set: map[string]any{"channel": nil, "recipients": []string{"007"}},
+				key: "recipients", want: zulipInvalidRec},
+			{set: map[string]any{"channel": nil, "recipients": []string{"alice"}},
+				key: "recipients", want: zulipInvalidRec},
+			{set: map[string]any{"channel": nil, "recipients": []string{"Mk1"}},
+				key: "recipients", want: zulipInvalidRec},
+			{set: map[string]any{"channel": nil, "recipients": []string{"9", "Mk1@example.com"}},
+				key: "recipients", want: "zulip recipients must be either all user IDs or all email addresses"},
+			one("topic", "Mk1\nAlerts", "zulip topic must not contain control characters"),
+		},
 	}
 }
 
@@ -399,6 +443,7 @@ func TestUsableSettingsStillSend(t *testing.T) {
 		{"zero ttl", "webpush", set("ttl", 0)},
 		{"decoded ttl", "webpush", set("ttl", float64(60))},
 		{"int64 ttl", "webpush", set("ttl", int64(60))},
+		{"empty recipients beside channel", "zulip", set("recipients", []string{})},
 	} {
 		config := maps.Clone(usable[tt.provider])
 		maps.Copy(config, tt.set)

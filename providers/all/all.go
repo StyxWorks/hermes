@@ -36,4 +36,5 @@ import (
 	_ "github.com/styxworks/hermes/providers/trigv"
 	_ "github.com/styxworks/hermes/providers/webhook"
 	_ "github.com/styxworks/hermes/providers/webpush"
+	_ "github.com/styxworks/hermes/providers/zulip"
 )

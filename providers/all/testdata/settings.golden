@@ -182,3 +182,16 @@ webpush categories=[push] connection=http self_hosted=false host_code=true exact
   vapid_private_key string required secret host_provided
   vapid_public_key string required host_provided
   vapid_subject string required
+zulip categories=[chat] connection=http self_hosted=true host_code=false exactly_one=[channel|recipients]
+  api_key string required secret
+  base_url url required destination
+  bot_email string required
+  channel string destination
+  custom_template multiline destination advanced
+  recipients list destination
+  template select destination advanced
+    choice custom
+    choice detailed
+    choice minimal
+  topic string destination
+  transport object required host_provided

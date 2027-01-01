@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -82,6 +83,25 @@ type captureMailer struct{ sent mail }
 func (m *captureMailer) Send(_ context.Context, _ []string, subject, html string) error {
 	m.sent = mail{subject, html}
 	return nil
+}
+
+// formToJSON decodes a form-urlencoded body into a JSON object of first values
+// so JSON field assertions can inspect form providers.
+func formToJSON(t *testing.T, body []byte) []byte {
+	t.Helper()
+	values, err := url.ParseQuery(string(body))
+	if err != nil {
+		t.Fatalf("not a form body: %v", err)
+	}
+	object := make(map[string]string, len(values))
+	for key := range values {
+		object[key] = values.Get(key)
+	}
+	encoded, err := json.Marshal(object)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
 }
 
 // decryptPush reverses the aes128gcm encryption of RFC 8291 with the
@@ -194,6 +214,14 @@ func TestEveryProviderDeliversTitleAndBody(t *testing.T) {
 			},
 			shown:  titleAndMessage,
 			decode: func(body []byte) []byte { return decryptPush(t, subscriber, auth, body) },
+		},
+		"zulip": {
+			config: map[string]any{
+				"base_url": "https://zulip.example.test", "bot_email": "alerts-bot@zulip.example.test",
+				"api_key": "FAKE", "channel": "alerts",
+			},
+			shown:  shown{[]string{"topic"}, []string{"content"}},
+			decode: func(body []byte) []byte { return formToJSON(t, body) },
 		},
 	}
 

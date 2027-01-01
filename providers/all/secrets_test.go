@@ -198,6 +198,15 @@ func secretCases(t *testing.T) []secretCase {
 				"auth":              {"Mk1!invalid"},
 			},
 		},
+		{
+			name: "zulip", provider: "zulip",
+			config: map[string]any{
+				"base_url": "https://zulip.example.test", "bot_email": "alerts-bot@zulip.example.test",
+				"api_key": "Zk7p", "channel": "alerts",
+			},
+			secrets: []string{"api_key"},
+			invalid: map[string][]any{"api_key": badKeys},
+		},
 	}
 }
 
