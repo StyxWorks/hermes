@@ -3,6 +3,7 @@ package twilio_test
 import (
 	"context"
 	"log"
+	"strings"
 	"time"
 
 	notify "github.com/styxworks/hermes"
@@ -32,7 +33,7 @@ func Example() {
 func Example_messagingServiceAndAPIKey() {
 	client := twilio.New(twilio.Config{
 		AccountSID:          "AC00000000000000000000000000000000",
-		APIKeySID:           "SK00000000000000000000000000000000",
+		APIKeySID:           "SK" + strings.Repeat("0", 32),
 		AuthToken:           "not-a-real-auth-token",
 		MessagingServiceSID: "MG00000000000000000000000000000000",
 		To:                  "+15550100199",

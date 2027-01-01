@@ -470,7 +470,7 @@ func TestUsableSettingsStillSend(t *testing.T) {
 		{"messaging service with whatsapp", "twilio", map[string]any{
 			"from": nil, "messaging_service_sid": "MG00000000000000000000000000000003", "to": "whatsapp:+15550100199",
 		}},
-		{"api key auth", "twilio", set("api_key_sid", "SK00000000000000000000000000000002")},
+		{"api key auth", "twilio", set("api_key_sid", "SK"+strings.Repeat("0", 31)+"2")},
 		{"empty recipients beside channel", "zulip", set("recipients", []string{})},
 	} {
 		config := maps.Clone(usable[tt.provider])

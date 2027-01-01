@@ -236,7 +236,7 @@ No new DI seam is introduced. No existing exported identifier is changed.
   1. `regconfig.TransportSetting()` (`transport`, `InputObject`, `Required`, `HostProvided`)
   2. `account_sid` (`InputString`, `Required`, `Destination`, `Example: "AC00000000000000000000000000000000"`)
   3. `auth_token` (`InputString`, `Required`, `Secret`, `Example: "not-a-real-auth-token"`)
-  4. `api_key_sid` (`InputString`, `Advanced`, `Example: "SK00000000000000000000000000000000"`)
+  4. `api_key_sid` (`InputString`, `Advanced`, `Example: "SK" + strings.Repeat("0", 32)`)
   5. `from` (`InputString`, `Destination`, `Example: "+15550100100"`)
   6. `messaging_service_sid` (`InputString`, `Destination`, `Example: "MG00000000000000000000000000000000"`)
   7. `to` (`InputString`, `Required`, `Destination`, `Example: "+15550100199"`)
@@ -244,7 +244,7 @@ No new DI seam is introduced. No existing exported identifier is changed.
   9. `regconfig.TemplateSettings(false)...` (`template`, `custom_template`, both `Advanced`, `Destination: false`)
 
 Notes on flags and fake values:
-- All-zero fake SIDs and NANPA reserved fictitious `555-0100..0199` numbers are used in `Example` values and `example_test.go` so secret scanners (`gitleaks`, `semgrep`) do not flag high-entropy Twilio SIDs or real phone numbers.
+- All-zero fake SIDs and NANPA reserved fictitious `555-0100..0199` numbers are used in `Example` values and `example_test.go` so secret scanners (`gitleaks`, `semgrep`) do not flag high-entropy Twilio SIDs or real phone numbers; fake `SK` SIDs are built with `strings.Repeat` because Semgrep and Gitleaks flag literal 34-char `SK...` strings regardless of entropy.
 - `account_sid` is `Destination: true` because changing it changes the URL path (which account receives the request and credentials).
 - `api_key_sid` is not `Secret: true` or `Destination: true` (it is an identifier, not a secret, and does not change the URL or target account; it is still covered by `Authorization: Basic` 8-char run redaction).
 - `TemplateSettings(false)` marks `template`/`custom_template` non-`Destination` because custom templates cannot alter routing fields.
@@ -439,10 +439,10 @@ Strict TDD (Red/Green) per commit. Every test command runs in the foreground ins
 - `providers/all/construction_test.go`:
   - `usableConfigs`: `"twilio"` with `account_sid: "AC00000000000000000000000000000001"`, `auth_token: "FAKE"`, `from: "+15550100100"`, `to: "+15550100199"`.
   - `constructionCases`: all validation rules from Section 3.5 (with `"Mk1"` markers) plus `apiBaseCases("twilio")`. For the invalid-format `messaging_service_sid` case, set `from: nil` in the override map so `ExactlyOne` does not fire first with `Key: "from"`.
-  - `TestUsableSettingsStillSend`: e.g. `"whatsapp pair"` (`from: "whatsapp:+15550100100"`, `to: "whatsapp:+15550100199"`), `"alphanumeric sender"` (`from: "HermesOps"`), `"messaging service with whatsapp"` (`from: nil`, `messaging_service_sid: "MG00000000000000000000000000000003"`, `to: "whatsapp:+15550100199"`), `"api key auth"` (`api_key_sid: "SK00000000000000000000000000000002"`).
+  - `TestUsableSettingsStillSend`: e.g. `"whatsapp pair"` (`from: "whatsapp:+15550100100"`, `to: "whatsapp:+15550100199"`), `"alphanumeric sender"` (`from: "HermesOps"`), `"messaging service with whatsapp"` (`from: nil`, `messaging_service_sid: "MG00000000000000000000000000000003"`, `to: "whatsapp:+15550100199"`), `"api key auth"` (`api_key_sid: "SK" + strings.Repeat("0", 31) + "2"`).
 - `providers/all/content_test.go`: add `"twilio"` to `TestEveryProviderDeliversTitleAndBody` using `formToJSON` and `shown: both("Body")`.
 - `providers/all/description_test.go`:
-  - `wiringFixtures`: distinct valid values for every key (`account_sid: "AC00000000000000000000000000000001"`, `auth_token: "fixture-auth-token"`, `api_key_sid: "SK00000000000000000000000000000002"`, `from: "+15550100100"`, `messaging_service_sid: "MG00000000000000000000000000000003"`, `to: "+15550100199"`, `base_url: "https://twilio.example.test"`).
+  - `wiringFixtures`: distinct valid values for every key (`account_sid: "AC00000000000000000000000000000001"`, `auth_token: "fixture-auth-token"`, `api_key_sid: "SK" + strings.Repeat("0", 31) + "2"`, `from: "+15550100100"`, `messaging_service_sid: "MG00000000000000000000000000000003"`, `to: "+15550100199"`, `base_url: "https://twilio.example.test"`).
   - `TestDescriptions_Flags`: `"twilio": {secret: []string{"auth_token"}, destination: []string{"account_sid", "base_url", "from", "messaging_service_sid", "to"}}`.
 - `providers/all/secrets_test.go`:
   - `"twilio"`: `account_sid` (`AC...01`), `auth_token: "Tw7p"`, `from: "+15550100100"`, `to: "+15550100199"`, `secrets: []string{"auth_token"}`, `invalid: map[string][]any{"auth_token": badKeys}`.

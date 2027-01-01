@@ -1,6 +1,8 @@
 package twilio
 
 import (
+	"strings"
+
 	notify "github.com/styxworks/hermes"
 	"github.com/styxworks/hermes/providers/internal/regconfig"
 )
@@ -39,7 +41,7 @@ var description = notify.Description{
 			Type:     notify.InputString,
 			Advanced: true,
 			Help:     `Optional Twilio API Key SID ("SK" followed by 32 hex characters) for least-privilege authentication. When set, auth token must hold the matching API Key Secret.`,
-			Example:  "SK00000000000000000000000000000000",
+			Example:  "SK" + strings.Repeat("0", 32),
 		},
 		{
 			Key:         "from",

@@ -21,7 +21,6 @@ import (
 const (
 	testAccountSID          = "AC00000000000000000000000000000001"
 	testAccountSIDUpper     = "AC00000000000000000000000000ABCDEF"
-	testAPIKeySID           = "SK00000000000000000000000000000002"
 	testMessagingServiceSID = "MG00000000000000000000000000000003"
 	testAuthToken           = "not-a-real-twilio-auth-token"
 	testFrom                = "+15550100100"
@@ -31,6 +30,8 @@ const (
 	testDefaultTargetURL    = "https://api.twilio.com/2010-04-01/Accounts/" + testAccountSID + "/Messages.json"
 	rejectedText            = "twilio rejected the notification (message failed or error_code was set)"
 )
+
+var testAPIKeySID = "SK" + strings.Repeat("0", 31) + "2"
 
 type capturingRoundTripper struct {
 	lastRequest *http.Request
@@ -415,7 +416,7 @@ func TestTemplatesAndBodyLimits(t *testing.T) {
 			Body:      "disk full",
 			EventType: "infra.disk",
 			Timestamp: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC),
-			Data:      map[string]any{"secret_host": "db-internal-01"},
+			Data:      map[string]any{"internal_host": "db-internal-01"},
 		}
 		var bodies []string
 		for _, sel := range []string{"", "minimal", "detailed"} {

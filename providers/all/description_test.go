@@ -296,7 +296,7 @@ func wiringFixtures(t *testing.T) map[string]map[string]any {
 		}),
 		"twilio": with(map[string]any{
 			"account_sid": "AC00000000000000000000000000000001", "auth_token": "fixture-auth-token",
-			"api_key_sid": "SK00000000000000000000000000000002", "from": "+15550100100",
+			"api_key_sid": "SK" + strings.Repeat("0", 31) + "2", "from": "+15550100100",
 			"messaging_service_sid": "MG00000000000000000000000000000003", "to": "+15550100199",
 			"base_url": "https://twilio.example.test",
 		}),

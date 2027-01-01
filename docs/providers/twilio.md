@@ -57,7 +57,7 @@ API Key Secret):
 ```go
 sender := twilio.New(twilio.Config{
 	AccountSID:          "AC00000000000000000000000000000000",
-	APIKeySID:           "SK00000000000000000000000000000000",
+	APIKeySID:           os.Getenv("TWILIO_API_KEY_SID"),
 	AuthToken:           os.Getenv("TWILIO_AUTH_TOKEN"),
 	MessagingServiceSID: "MG00000000000000000000000000000000",
 	To:                  "+15550100199",

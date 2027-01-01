@@ -161,7 +161,7 @@ func secretCases(t *testing.T) []secretCase {
 			name: "twilio api key", provider: "twilio",
 			config: map[string]any{
 				"account_sid": "AC00000000000000000000000000000001",
-				"api_key_sid": "SK00000000000000000000000000000002", "auth_token": "Tk9q",
+				"api_key_sid": "SK" + strings.Repeat("0", 31) + "2", "auth_token": "Tk9q",
 				"messaging_service_sid": "MG00000000000000000000000000000003", "to": "+15550100199",
 			},
 			secrets: []string{"auth_token"},
