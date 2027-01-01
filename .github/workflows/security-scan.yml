@@ -11,6 +11,12 @@ name: Security Scan
 #
 # Exceptions live in .grype.yaml and .trivyignore.yaml; the suppressions job
 # requires each one to be listed in SECURITY.md.
+#
+# Each scanner job also uploads its raw report as a security-report-* artifact,
+# and the comment job turns those reports into one sticky pull request comment
+# (scripts/security/render-scan-comment.sh). Report parsing and escaping live in
+# the scripts; the comment job runs the base branch's copy, never the pull
+# request's.
 
 on:
   push:
@@ -167,6 +173,29 @@ jobs:
           GOWORK: 'off'
         run: govulncheck -C providers/mqtt ./...
 
+      # Reporting only: these JSON runs feed the pull request comment and do not
+      # change the gates above. A failed run leaves its report missing or
+      # malformed, which the comment shows as a scanner error.
+      - name: Report (JSON, all modules)
+        if: always()
+        continue-on-error: true
+        run: |
+          # Attempt every module even when one run fails.
+          set +e
+          mkdir -p "$RUNNER_TEMP/report"
+          govulncheck -format json ./... > "$RUNNER_TEMP/report/govulncheck-root.json"
+          GOWORK=off govulncheck -C providers/matrix/e2ee -format json ./... > "$RUNNER_TEMP/report/govulncheck-e2ee.json"
+          GOWORK=off govulncheck -C providers/mqtt -format json ./... > "$RUNNER_TEMP/report/govulncheck-mqtt.json"
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-report-govulncheck
+          path: ${{ runner.temp }}/report/
+          if-no-files-found: warn
+          retention-days: 7
+
   semgrep:
     name: Semgrep
     runs-on: ubuntu-latest
@@ -208,6 +237,15 @@ jobs:
       - name: Gate (ERROR severity)
         if: always() && steps.scan.outputs.sarif == 'true'
         run: bash scripts/security/scan-gate.sh semgrep "$RUNNER_TEMP/out/semgrep.json"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-report-semgrep
+          path: ${{ runner.temp }}/out/semgrep.json
+          if-no-files-found: warn
+          retention-days: 7
 
   grype:
     name: Grype
@@ -282,6 +320,15 @@ jobs:
         if: always() && steps.scan.outputs.sarif == 'true'
         run: bash scripts/security/scan-gate.sh grype "$RUNNER_TEMP/out/grype.json"
 
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-report-grype
+          path: ${{ runner.temp }}/out/grype.json
+          if-no-files-found: warn
+          retention-days: 7
+
   trivy:
     name: Trivy (filesystem)
     runs-on: ubuntu-latest
@@ -342,3 +389,86 @@ jobs:
       - name: Gate (High and Critical)
         if: always() && steps.scan.outputs.sarif == 'true'
         run: bash scripts/security/scan-gate.sh trivy "$RUNNER_TEMP/out/trivy.json"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-report-trivy
+          path: ${{ runner.temp }}/out/trivy.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  scan-comment-tests:
+    name: Scan comment script tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run tests
+        run: bash scripts/security/test-scan-comment.sh
+
+  comment:
+    name: Pull request comment
+    # Runs after every scanner, even when one failed, so the comment covers the
+    # whole run. This is the only job with pull-requests: write. It never runs
+    # code from the pull request: the scripts come from the base branch and the
+    # reports are parsed as data. Commenting is best effort, so the job cannot
+    # fail the workflow.
+    needs: [govulncheck, semgrep, grype, trivy]
+    if: always() && github.event_name == 'pull_request'
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # One comment job per pull request at a time, so two runs cannot both
+    # create the sticky comment.
+    concurrency:
+      group: ${{ github.workflow }}-comment-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout base branch scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          sparse-checkout: scripts/security
+          persist-credentials: false
+
+      - name: Download scanner reports
+        # A run with no reports at all still renders, showing every scanner as
+        # having produced no report.
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: security-report-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/reports
+
+      - name: Render comment
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash scripts/security/render-scan-comment.sh "$RUNNER_TEMP/reports" > "$RUNNER_TEMP/comment.md"
+
+      - name: Job summary
+        if: always()
+        run: |
+          if [ -s "$RUNNER_TEMP/comment.md" ]; then
+            cat "$RUNNER_TEMP/comment.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # Fork pull requests get a read-only token, so they skip the comment. The
+      # job summary above carries the same body for them.
+      - name: Post or update the sticky comment
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: bash scripts/security/post-scan-comment.sh "$RUNNER_TEMP/comment.md"

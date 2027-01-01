@@ -1,0 +1,1 @@
+{"SchemaVersion":2,"ArtifactName":".","Results":[{"Target":"go.mod","Class":"lang-pkgs","Vulnerabilities":[{"VulnerabilityID":"CVE-2026-0009","Severity":"LOW","PkgName":"x","InstalledVersion":"1"}]}]}

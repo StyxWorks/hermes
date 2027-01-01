@@ -1,605 +1,491 @@
-# Spec: MQTT provider (issue #235)
+# Spec: Zulip provider (issue #223)
 
-The maintainer asked to start the issue and has decided: `providers/mqtt` is a **nested module**
-using `github.com/coder/websocket`, with our own MQTT packet code. Implementation waits for
-approval of the rest of this plan.
+This specification covers adding a [Zulip](https://zulip.com) notification provider (`providers/zulip`) to Hermes, following the maintainer's explicit request to review and plan [StyxWorks/hermes#223](https://github.com/StyxWorks/hermes/issues/223) (tracked under [issue #116](https://github.com/StyxWorks/hermes/issues/116), "Chat, Messaging & Community Platforms"). Implementation waits for supervisor review and maintainer approval of this plan.
 
-Two PRs (section 6): root changes on `feat/mqtt-provider` and a release, then the module.
+All work ships in a **single PR** from branch `feat/zulip-provider` (branched off `development`) into `development`, sliced into four independently buildable, bisectable commits (Section 5).
 
 ## 1. Introduction
 
-Add `providers/mqtt`, a Go module of its own (like `providers/matrix/e2ee`) holding a `notify.Sender` that publishes one message to an MQTT topic on a broker.
-Per the maintainer's comment on #235: **MQTT 3.1.1, over TCP and over WebSocket**. In scope because
-the maintainer asked to start #235 (part of #116).
+`providers/zulip` adds a `notify.Sender` implementation in the root Go module (`github.com/styxworks/hermes/providers/zulip`) that sends notifications to a Zulip **channel** (formerly "stream") or **direct message** recipients via Zulip's REST API (`POST <base_url>/api/v1/messages`).
 
-The provider only publishes. It opens a connection, sends `CONNECT`, one `PUBLISH` and
-`DISCONNECT`, and closes it.
+It uses only the Go standard library and Hermes's own packages (`notify`, `transport`, `providers/internal/regconfig`, `providers/internal/render`) — **zero third-party dependencies** and **zero imports of `github.com/Wikid82/charon/*`**. Because it has no external dependencies, it lives in the root module and is included in `providers/all`.
 
 ### 1.1 Decisions at a glance
 
-Decided by the maintainer:
-
-- Nested module `github.com/styxworks/hermes/providers/mqtt`.
-- WebSocket by `github.com/coder/websocket`.
-- Our own publish-only MQTT code. No paho (it requires `gorilla/websocket`, which Charon dropped as
-  unmaintained; Charon now uses `coder/websocket`), no gorilla.
-
-Recommended, **not yet approved** (section 7):
+Recommended defaults (open trade-offs for maintainer confirmation are detailed in Section 7):
 
 | Topic | Recommendation | Alternative (not chosen) |
 |---|---|---|
-| Network seam | Required host-supplied `mqtt.Dialer`; `transport.NewDialer` is the ready-made safe one | Optional dialer with a public-only default |
-| Private brokers | `transport.NewDialer(prefixes...)` | A user-facing "allow private network" setting (unsafe) |
-| Plaintext | Refused unless the host sets `allow_plaintext` | Choosing `mqtt://` is consent enough |
-| TLS | TLS 1.2+, system roots or a `ca_cert` PEM that replaces them; no skip-verify | Host-supplied `*tls.Config` |
-| Auth | User name and password | Also client certificates |
-| QoS | 0 and 1, default 1 | Also QoS 2 |
-| Retries | Only while no `PUBLISH` byte has been written | Retry QoS 1 after publishing too |
-| Payload | The shared JSON templates | Any rendered text |
+| Module placement | Root module `providers/zulip` + included in `providers/all` | Nested module (unnecessary: zero third-party deps) |
+| Destination model | `ExactlyOne: [["channel", "recipients"]]` + optional `topic` | `type` select (`stream`/`direct`) + overloaded `to` string |
+| Channel field naming | `Channel` (`channel`) in Go/config, `type=stream` on wire | `Stream` (`stream`) in Go/config, `type=channel` on wire |
+| Direct message wire type | `type=direct` (Zulip 7.0+ / FL 174) | Legacy `type=private` or a compatibility toggle |
+| Retry safety | `RetryOnlyIfUnsent: true` (no `Idempotency-Key` in v1) | Add `Idempotency-Key` to `transport` allowlist and retry 5xx |
+| 4xx/5xx error hints | Add `"msg"` to `transport.extractProviderErrorHint` | Leave `transport` untouched (status-only Zulip errors) |
+| 2xx rejection check | Reject 2xx JSON body when `"result"` is non-empty and not `"success"` (if body complete) | Discard 2xx response body unconditionally |
+| Template payload keys | Allowlist `content`, `message`, `title`, `topic`; reject other keys | Silently drop unknown keys |
+| Built-in `detailed` template | Same fields as `minimal` (does not leak `Message.Data` into chat) | Fold `Message.Data` into Markdown body |
 
 ## 2. Research findings
 
-### 2.1 This module
+### 2.1 Zulip REST API (`POST /api/v1/messages`)
 
-- `dependencies_test.go` fails the build if the root module imports anything but the standard
-  library and itself, or imports a nested module. So `providers/all` cannot include `mqtt`.
-- A nested module under this path may import the root's `internal/` and `providers/internal/`
-  packages. There is **no precedent** for doing so in shipped code: `e2ee` imports
-  `internal/testguard` from tests only. See 3.11.
-- HTTP providers get their network policy from `*transport.Wrapper` (`URLValidator` for the URL,
-  `ClientFactory` for dial-time checks). Its validator accepts only `http` and `https`, so it cannot
-  be reused for `mqtt://`. `email` shows the other shape: a host-supplied interface in `Config`
-  (`Mailer`), no transport.
-- The address rules (`isPrivateIP`, `isAllowedIP`, `privateCIDRs`) are unexported in
-  `transport/validate_default.go`. The module has no dial-time check of its own today:
-  `DefaultURLValidator` resolves before dialling, and its doc comment leaves DNS rebinding to the
-  host.
-- `notify.Connection` has only `http` and `host`. Its doc says a host treats an unknown value as
-  unsupported, so a new value is additive.
-- `providers/all` tests are tables over the root's registered providers, and `source_test.go`
-  skips nested modules. None of them will see `mqtt`; the module needs its own equivalents.
-- `testguard_coverage_test.go` does walk nested modules.
-- PRs are merged with merge commits (`3f66ab9` has two parents), and the merge commit carries the
-  PR title.
-- `render` provides the templates and bounds template output to 1 MiB.
-- `/projects/Charon/docs/plans/notifications_extraction_spec.md` does not mention MQTT or WebSocket.
+Verified against official Zulip REST API documentation (`zulip.com/api/send-message`):
 
-### 2.2 The protocol (OASIS MQTT 3.1.1, read from docs.oasis-open.org)
+- **Endpoint & method**: `POST <base_url>/api/v1/messages`. Zulip has no single global host: cloud workspaces live at `https://<org>.zulipchat.com`, and self-hosted deployments live at an arbitrary host (optionally under a sub-path).
+- **Authentication**: HTTP Basic Auth (`Authorization: Basic <base64(bot_email:api_key)>`), where the username is the bot's email address and the password is the bot's API key.
+- **Request encoding**: `application/x-www-form-urlencoded` (NOT JSON). Parameters:
+  - `type`: `"stream"` for channel/stream messages (supported across every Zulip server version; `"channel"` was added in Zulip 9.0 / feature level 248 as an alias while `"stream"` remains fully supported); `"direct"` for direct messages (introduced in Zulip 7.0 / feature level 174, replacing deprecated `"private"`).
+  - `to`:
+    - For `type=stream`: the integer channel ID (e.g. `42`) or the channel name as a JSON-encoded string (e.g. `"alerts"`). Zulip's backend parses `to` as JSON first, and official Zulip `curl` examples pass `--data-urlencode to=123` for numeric IDs and `--data-urlencode 'to="Your-Stream-Name"'` for names; JSON-encoding non-ID channel names also prevents Zulip from misinterpreting names like `true`, `false`, `null`, `1.5`, or `[a,b]` as JSON literals. A purely numeric positive integer like `42` is sent unquoted and interpreted as a channel ID.
+    - For `type=direct`: a JSON-encoded array of either integer user IDs (e.g. `[9,10]`) or email strings (e.g. `["alice@example.com","bob@example.com"]`). Mixing integer IDs and email addresses in the same array is rejected by Zulip.
+  - `topic`: Required when `type=stream`; ignored by Zulip when `type=direct`. Historically capped at 60 Unicode code points (`MAX_TOPIC_NAME_LENGTH`), dynamically configurable per server via `max_topic_length` since Zulip 4.0 (FL 53) — Zulip docs recommend clients do not hardcode a rejection limit on user-specified topics.
+  - `content`: Required non-empty message body in Zulip-flavored Markdown. Default server cap is 10,000 Unicode code points (`MAX_MESSAGE_LENGTH`), dynamically configurable per server.
+- **Responses**:
+  - Success: HTTP `200 OK`, JSON `{"result": "success", "msg": "", "id": 105, ...}`.
+  - Errors: HTTP `4xx`/`5xx`, JSON `{"result": "error", "msg": "...", "code": "BAD_REQUEST" | "UNAUTHORIZED" | "INVALID_API_KEY" | "STREAM_DOES_NOT_EXIST" | "RATE_LIMIT_HIT" | ...}`.
+- **Rate limits**: Default 200 requests/minute per user (configurable per server). Exceeding the limit returns HTTP `429 Too Many Requests` with `"code": "RATE_LIMIT_HIT"`, JSON `"retry-after"` (seconds), HTTP `Retry-After` header, and `X-RateLimit-*` headers.
+- **Retry safety & idempotency**:
+  - `POST /api/v1/messages` is **non-idempotent** on Zulip servers `< 14.0`: retrying after a 5xx or client timeout can post duplicate messages.
+  - Zulip Server `14.0` (FL 529) added an optional `Idempotency-Key` request header (UUID, returning `400 INVALID_IDEMPOTENCY_KEY` if malformed, `409 IDEMPOTENCY_KEY_IN_USE` while in flight); older servers ignore it.
+- **Prior art**: Shoutrrr (`zulip://bot_email:api_key@host/?stream=...&topic=...`), Apprise (`zulip://{botname}@{organization}/{token}/{stream}` or `/{email}`). Hermes configures providers via structured `Config` structs and `notify.New(name, map[string]any)` rather than URL schemes.
 
-- First packet each way is `CONNECT` / `CONNACK` [MQTT-3.1.0-1, 3.2.0-1]. Return codes 1-5 refuse
-  the connection and the broker then closes it.
-- With Clean Session 1 the broker's `CONNACK` has Session Present 0 [MQTT-3.2.2-1].
-- A password without the user name flag is forbidden [MQTT-3.1.2-22]. An empty user name string
-  with the flag set is well-formed.
-- Brokers must accept client IDs of 1-23 bytes of `0-9a-zA-Z` [MQTT-3.1.3-5]; more is optional.
-  A second connection with the same client ID disconnects the first (section 3.1.4).
-- Topic names: at least one character, at most 65535 bytes of UTF-8, no U+0000, no `+` or `#`
-  [MQTT-3.3.2-2, 4.7.3]. Control characters SHOULD NOT be used (section 1.5.3).
-- A broker that does not authorise a publish may still acknowledge it [MQTT-3.3.5-2]. A `PUBACK`
-  does not prove that anyone will receive the message.
-- A retained publish with an empty payload deletes the retained message [MQTT-3.3.1-10].
-- Registered ports: 1883 plain, 8883 TLS.
-- WebSocket (section 6): binary frames only, packets need not align with frames, the client offers
-  subprotocol `mqtt` and the server must select it.
-- RFC 6455: client frames are masked, server frames are not; control frames are at most 125 bytes
-  and not fragmented.
+### 2.2 Hermes codebase conventions & seams
 
-### 2.3 Libraries
+Inspected root package (`sender.go`, `message.go`, `factory.go`, `description.go`, `setting_error.go`, `dependencies_test.go`, `testguard_coverage_test.go`), `transport/`, `providers/internal/`, `providers/all/`, and sibling providers (`trigv`, `apprise`, `notifiarr`, `matrix`, `webhook`, `telegram`, `pushover`, `ntfy`, `gotify`, `pinglet`, `slack`, `email`):
 
-| Library | Notes |
-|---|---|
-| `coder/websocket` v1.8.17 (latest) | Chosen. ISC licence, no requirements, `go 1.26`. Source read and probed, below |
-| `eclipse/paho.mqtt.golang` v1.5.2 | Rejected: requires `gorilla/websocket` |
-| `gorilla/websocket` v1.5.3 | Rejected: dropped by Charon as unmaintained |
+- **HTTP transport seam (`*transport.Wrapper`)**:
+  - `transport.Wrapper.Send` validates the destination URL via the host's `URLValidator` (or `DefaultURLValidator`), checks query-auth keys, enforces `MaxRequestBodyBytes` (256 KiB) and `MaxResponseBodyBytes` (1 MiB), guards redirects (307/308 same-origin only), runs retries per `RetryPolicy`, and redacts secrets from error hints.
+  - `transport.Request.RetryOnlyIfUnsent`: already used by `providers/apprise` and `providers/notifiarr` for non-idempotent POST endpoints. When `true`, `Wrapper.Send` retries **only** pre-write dial failures (`*net.OpError` with `Op == "dial"` before headers are written) and HTTP `429`, and never after a followed redirect or on ambiguous failures (5xx, timeouts, dropped connections after write).
+  - `transport.Request.Headers` allowlist (`sanitizeOutboundHeaders` in `transport/wrapper.go`) permits `Content-Type`, `User-Agent`, `Accept`, `X-Request-ID`, `X-Gotify-Key`, `Authorization`, `Content-Encoding`, `TTL`, `Urgency`, and `Topic`. `Idempotency-Key` is not on the allowlist.
+  - **Secret redaction for Basic Auth and form bodies is already built into `transport/hint_filter.go`**:
+    - `requestSecrets` decodes `Authorization: Basic <b64>` and tracks both the header value and the decoded `user:pass` string.
+    - When `Content-Type` is `application/x-www-form-urlencoded`, `addFormValues` automatically extracts form values (as written, decoded words, and JSON array/object string words).
+    - Passing `Secrets: []string{apiKey}` handles short API keys (`< 8` characters) on word boundaries as well.
+  - **Gap found in `transport/wrapper.go`**: `extractProviderErrorHint` currently checks JSON keys `["description", "message", "error", "error_description"]`. Zulip returns error text in `"msg"`. Appending `"msg"` to the end of that slice (lowest priority) enables secret-filtered Zulip error hints with zero breaking changes and zero conflicts with existing tests.
+  - `transport.Wrapper` does **not** honor `Retry-After` headers (documented explicitly in `docs/providers/trigv.md` and `docs/INTEGRATION.md`).
+- **Registration & description invariants (`providers/all/*_test.go`)**:
+  - `source_test.go` parses every `providers/*` package calling `notify.Register`:
+    - Must call `notify.Register("<pkg>", func(config map[string]any) (notify.Sender, error) { ... })` exactly once with a function literal.
+    - Factory must call `regconfig.CheckFormerKeys(description, config)` and `regconfig.CheckTypes(description, config)` exactly once, and read every described key (no more, no fewer) via `config["key"]` or `regconfig.*Field`.
+    - `providers/all/all.go` must blank-import every registering package (this dictates Commit Slicing: `register.go` lands in the same commit as `providers/all/*`).
+  - `description_test.go`:
+    - Exported `Config` fields converted to `snake_case` must match `description.Settings` (minus `"transport"`) 1:1.
+    - Every non-`HostProvided` `InputString`, `InputURL`, `InputList`, `InputNumber` setting must have a non-empty `Example` accepted by `notify.New` and `Send`.
+    - `TestDescriptions_ValuesAreAccepted` constructs every `ExactlyOne` minimal variant and adds **every** other non-grouped setting's `Example`, `Default`, and `Choices` — all must succeed! Therefore `Topic` MUST be accepted (and ignored) when `Recipients` is configured.
+    - `TestDescriptions_ValuesAreRejected` verifies missing `Required` settings, none/both of `ExactlyOne` (expecting `SettingError.Key == group[0]`), wrong Go types, and unknown choices all return `*notify.SettingError` without quoting the rejected marker `"Mk1"`.
+  - `construction_test.go`: verifies every validation rule runs in **both** `notify.New` and `(*Client).Send` (for typed constructors) and returns the same `*notify.SettingError` without quoting the value.
+  - `content_test.go`: verifies every built-in provider delivers `Title` and `Body` without a template; supports a `decode` hook to adapt non-JSON bodies (like form-urlencoded) for JSON field assertions.
+  - `secrets_test.go`: verifies no secret value leaks on echoed URL/headers/body, transport/validator errors, template parse/execute errors, or invalid secret inputs, and verifies unrelated 400 error excerpts are still shown.
+  - `golden_test.go`: locks `providers/all/testdata/settings.golden` (regenerated with `-update`).
+  - `dependencies_test.go`: enforces zero third-party imports in the root module.
+  - `testguard_coverage_test.go`: enforces `TestMain` calling `testguard.Run(m)` in every test directory.
 
-#### 2.3.1 How `coder/websocket` behaves (v1.8.17 source)
+### 2.3 Not verified
 
-| Area | Behaviour | What we do |
-|---|---|---|
-| Dialing | No dialer of its own: `Dial` calls `DialOptions.HTTPClient.Do`. A nil client means `http.DefaultClient` (own dialing, environment proxies) | Always pass a client whose `Transport` is our one-shot `RoundTripper` over the already dialled connection (3.6). Never `http.Transport`, so its detached dial (3.6) cannot happen |
-| Proxies | Whatever the client's transport does | None: our `RoundTripper` only uses the connection |
-| Redirects | `Dial` wraps `CheckRedirect` to rewrite `ws`/`wss` to `http`/`https`, then calls ours; with none it follows. 1.8.16 added `ErrBadStatus`. The 1.8.15-1.8.17 release notes mention no other redirect change | `CheckRedirect` returns `http.ErrUseLastResponse`; a 3xx is then a failed handshake |
-| `ctx` | Each read and write registers `context.AfterFunc` that closes the connection. No goroutine is started for a plain `Dial`, read or write (only `CloseRead`, unused) | Our own `AfterFunc` also closes the raw connection |
-| Deadlines | None of its own on the body; some internal writes use 5 s timeouts on `context.Background` | Closing the raw connection at the attempt's end bounds them all |
-| `Close` | Writes a close frame and waits for the peer, up to 5 s each, ignoring the caller's `ctx` | Use `CloseNow` |
-| Read limit | Per message, 32 KiB by default. Ping, pong and empty continuation frames are consumed in a loop with no count | `SetReadLimit(4096)`, at most 32 messages, and **64 KiB total inbound** enforced by our body reader |
-| Compression | Disabled by default; an extension the client did not offer is refused | Set `CompressionDisabled` explicitly |
-| Ping | Answered by itself with the same payload | Nothing |
-| Subprotocol | Accepts a server that selects **none**, and matches ignoring case | Require `conn.Subprotocol() == "mqtt"` ourselves |
-| Framing checks | Refuses reserved bits and opcodes, bad continuation, fragmented or over-125 control frames, negative 64-bit lengths. A client does **not** refuse a masked server frame (RFC 6455 says it must) | Accepted: the masked bytes fail the MQTT reply comparison, and memory stays bounded |
-| `NetConn` | Sets the read limit to unlimited, and reports mock addresses | Do not use it; use `Write` and `Reader` |
-| Errors | Quote the URL and server-supplied text | Never wrap or print them |
-
-Probe (scratch module, capped, go1.27.5) with the one-shot `RoundTripper` and a 500 ms context:
-silent at the handshake, silent after 101, a ping flood and an empty-fragment flood all returned
-within 550 ms (the fragment flood by the byte cap); redirect, 401, unoffered extension and bad
-headers failed at once; every case left no goroutine. A missing subprotocol was accepted by the
-library, as the source says. TLS was not part of the probe.
-
-**Verdict:** `coder/websocket` can meet the guarantees, on the conditions in the right-hand column.
-They depend on its behaviour, so the tests in 4.1 pin it against upgrades.
-
-### 2.4 Not verified
-
-- No behaviour was tested against a real broker (Mosquitto, EMQX, HiveMQ, AWS IoT, Home
-  Assistant's add-on), including whether they accept an empty user name with a password.
-- Broker-side rate and message size limits are broker configuration; the protocol has no rate limit
-  signal.
-- Whether CodeQL's autobuild reaches a second or third module.
-- Release attribution was not tested here. The supervisor's finding: the individual `feat(mqtt):`
-  commits of PR B, merged with a merge commit, still release `providers/mqtt/v0.1.0`, and the
-  root's `exclude-paths` keeps them out of the root release.
+- Behavior has not been verified against a live Zulip Cloud (`*.zulipchat.com`) or self-hosted Zulip server; wire behavior is derived from Zulip's official REST API documentation. Docs (`docs/providers/zulip.md`) will note this explicitly, matching `docs/providers/trigv.md`.
 
 ## 3. Technical specification
 
-### 3.1 New exported API (all additive)
+### 3.1 Internal `transport` enhancement (no public API change)
 
-`transport` and `notify` changes are in the root module (PR A); `providers/mqtt` is the new module
-(PR B).
-
-`transport/dialer.go`:
+In `transport/wrapper.go`, extend `extractProviderErrorHint`'s key search order from:
 
 ```go
-// ErrAddressNotAllowed is returned (wrapped) by a dialer from NewDialer that
-// refuses an address.
-var ErrAddressNotAllowed = errors.New("destination address is not allowed")
-
-// NewDialer returns a dialer that connects only to public addresses, judged
-// like DefaultURLValidator judges them, plus the addresses in allow. The check
-// runs on each resolved address just before it is connected to, so a DNS answer
-// that changes cannot get past it. Unspecified and multicast addresses are
-// refused even if allow covers them. A prefix in allow is trusted in full,
-// every port of it, link-local and cloud metadata addresses included. When a
-// name resolves to several addresses and the dial fails, the error of the first
-// one tried is returned, so a refused first address reports
-// ErrAddressNotAllowed even if a later one failed for another reason. The
-// caller may set Timeout and Resolver. The check is in ControlContext:
-// replacing or clearing it removes the check, and Control is ignored while
-// ControlContext is set.
-func NewDialer(allow ...netip.Prefix) *net.Dialer
+for _, key := range []string{"description", "message", "error", "error_description"} {
 ```
 
-- Uses `net.Dialer.ControlContext`; parses the address with `netip.ParseAddrPort`, drops the zone,
-  unmaps IPv4-mapped addresses, then: refuse unspecified or multicast; accept if an `allow` prefix
-  contains it; else refuse if `isPrivateIP` (which covers loopback). Anything unparseable is
-  refused.
-- `allow` is copied. No change to `DefaultURLValidator` or `Wrapper`.
-- It lives in `transport` because the address rules already do, and because later non-HTTP
-  providers (#116: syslog, queues) and HTTP hosts writing a `ClientFactory` can use it.
-
-`description.go`:
+to:
 
 ```go
-// ConnectionDirect is for a provider that speaks its own protocol over a
-// connection opened by a dialer the host supplies.
-ConnectionDirect Connection = "direct"
+for _, key := range []string{"description", "message", "error", "error_description", "msg"} {
 ```
 
-`providers/mqtt`:
+- **Priority**: `"msg"` is checked last so no existing provider's hint selection changes.
+- **Redaction**: passes through the exact same `messageHoldsSecret` (100-byte truncation after full-string secret check) and `hintRepeatsSecret` gates in `Wrapper.Send`.
+- **Public API impact**: none (`extractProviderErrorHint` is unexported).
+
+### 3.2 Package `providers/zulip` — exported API surface
+
+Package path: `github.com/styxworks/hermes/providers/zulip` (package name `zulip`).
+
+No new DI seam is required: Zulip is a standard outbound HTTP provider using the existing `*transport.Wrapper` seam (`ClientFactory` + `URLValidator`).
 
 ```go
-// Dialer opens the connection to the broker and is the whole network policy of
-// the provider: the package checks no address itself. *net.Dialer satisfies it;
-// use transport.NewDialer, not a zero net.Dialer, for user-supplied addresses.
-// It should honour ctx.
-type Dialer interface {
-	DialContext(ctx context.Context, network, address string) (net.Conn, error)
-}
+// Package zulip implements notify.Sender for Zulip (https://zulip.com)
+// channel (stream) and direct messages via the POST /api/v1/messages REST API.
+package zulip
 
-// Config configures an MQTT Sender.
+// Config configures a Zulip Sender. Do not print a Config: it holds the bot's
+// API key.
 type Config struct {
-	Dialer         Dialer // required
-	BrokerURL      string // required: mqtt, mqtts, ws or wss
-	Topic          string // required
-	Username       string
-	Password       string
-	QoS            string // "0" or "1"; empty means "1"
-	Retain         bool
-	ClientID       string // empty: a random one for each Send
-	CACert         string // PEM; replaces the system roots
-	AllowPlaintext bool   // allows mqtt and ws
-	Template       string
+	// BaseURL is the root URL of the Zulip server, e.g.
+	// "https://acme.zulipchat.com" or "https://zulip.example.com" (a sub-path
+	// is allowed). "/api/v1/messages" is appended. It must be an http or https
+	// URL with a host name; userinfo, query and fragment are rejected. The
+	// resulting URL is still validated by the Wrapper's URLValidator.
+	// Required.
+	BaseURL string
+
+	// BotEmail is the email address of the Zulip bot (the HTTP Basic Auth
+	// username), e.g. "alerts-bot@acme.zulipchat.com". It must not contain ":"
+	// or control characters. Required.
+	BotEmail string
+
+	// APIKey is the Zulip bot's API key (the HTTP Basic Auth password). It is
+	// sent only in the Authorization header and is never included in returned
+	// errors. It must not contain control characters. Required. Secret.
+	APIKey string
+
+	// Channel is the destination Zulip channel (formerly "stream") name or
+	// numeric channel ID, e.g. "alerts" or "42". Sends a channel message
+	// (type="stream"). Mutually exclusive with Recipients: set one or the
+	// other, not both.
+	//
+	// A positive base-10 integer Channel value (such as "42") is sent unquoted
+	// as a numeric channel ID; any other value is JSON-encoded as a channel
+	// name string.
+	Channel string
+
+	// Recipients are the destination user email addresses (e.g.
+	// "ops@example.com") or numeric user IDs (e.g. "9") for a direct message
+	// (type="direct", requires Zulip Server 7.0+). All entries must be either
+	// emails or positive integer user IDs, not mixed. Mutually exclusive with
+	// Channel: set one or the other, not both.
+	Recipients []string
+
+	// Topic is the fixed topic name for channel messages (e.g. "Alerts"). When
+	// non-empty in channel mode, it overrides any "topic" rendered by a custom
+	// template, and the message title is prepended to content (unless a custom
+	// template sets "content" directly). When empty in channel mode, the topic
+	// comes from a rendered "topic" or is derived from the message title (or
+	// the first non-blank line of the message), cut to 60 Unicode code points.
+	// Must not contain control characters. Ignored for direct messages.
+	// Optional.
+	Topic string
+
+	// Template selects the JSON payload shape: "minimal", "detailed" or
+	// "custom". "custom", unset or any other value uses CustomTemplate if it
+	// is not empty, and otherwise the minimal payload. "detailed" currently
+	// renders the same fields as "minimal", so Message.Data is not shown by
+	// default.
+	Template string
+
+	// CustomTemplate is a user-supplied Go text/template string, used when
+	// Template is not "minimal" or "detailed". It must render a JSON object
+	// whose only allowed keys are "content", "message", "title" and "topic".
+	// Setting both "content" and "message" is an error. When "content" is set,
+	// it is sent as Zulip Markdown verbatim without prepending "title". When
+	// Topic is empty in channel mode, a rendered "topic" chooses the thread; a
+	// non-empty Config.Topic overrides it. "type" and "to" can never be set by
+	// a template.
 	CustomTemplate string
 }
 
-// Client publishes notify.Message values to one topic.
-type Client struct{ /* unexported: cfg Config, test seams */ }
+// Client dispatches notify.Message values to a Zulip channel or direct message
+// recipients.
+type Client struct {
+	cfg     Config
+	wrapper *transport.Wrapper
+}
 
-// New constructs an MQTT Client. It checks nothing; Send does.
-func New(cfg Config) *Client
+var _ notify.Sender = (*Client)(nil)
 
-// Send renders msg and publishes it over a new connection.
+// New constructs a Zulip Client. w performs the actual dispatch — see
+// transport.NewWrapper. New checks nothing; Send validates Config before
+// dispatching (and notify.New validates Config at construction time).
+func New(cfg Config, w *transport.Wrapper) *Client
+
+// Send renders msg using the configured template, encodes a form body for
+// POST <BaseURL>/api/v1/messages, and dispatches it via the shared
+// transport.Wrapper using HTTP Basic Auth.
+//
+// Because POST /api/v1/messages is not idempotent on Zulip servers before 14.0,
+// Send sets transport.Request.RetryOnlyIfUnsent: the Wrapper retries only a
+// failed dial before request headers are written or HTTP 429, and never after a
+// followed redirect or an ambiguous failure (such as a 5xx or client timeout).
+// An error does not prove that nothing was delivered; calling Send again may
+// post a duplicate message.
+//
+// A 2xx response whose complete JSON body reports a non-"success" "result"
+// returns an error. If the 2xx body is incomplete or unreadable, Send treats
+// the message as delivered and returns nil so callers do not post duplicates.
 func (c *Client) Send(ctx context.Context, msg notify.Message) error
 ```
 
-No existing exported signature changes.
+### 3.3 Registry wiring (`register.go`) and metadata (`describe.go`)
 
-### 3.2 Network seam and SSRF
+`providers/zulip/describe.go`:
 
-- The dialer is **required** and has no default. Like `transport` for HTTP providers, nothing can
-  leave the process until the host supplies it, even once `mqtt` is imported: the host's
-  `URLValidator` and `ClientFactory` do not apply to it.
-- Typical host code: `transport.NewDialer()` for public brokers only, or
-  `transport.NewDialer(netip.MustParsePrefix("192.168.1.0/24"))` for a LAN broker.
-- For all four schemes the package itself calls `Dialer.DialContext(attemptCtx, "tcp", hostport)`,
-  with the attempt's context and its deadline, then sets the connection deadline and
-  `context.AfterFunc` (3.7). TLS (`tls.Client(...).HandshakeContext(attemptCtx)`, for `mqtts` and
-  `wss`) and WebSocket are layered on that connection. No proxy is used and no proxy
-  environment variable is read.
-- DNS rebinding: `NewDialer` checks the address actually being connected to. A custom dialer owns
-  this itself (say so in its doc comment).
-- There are no redirects: the WebSocket handshake is one request and one response (3.6).
-- A nil dialer, typed nil included, is a `*notify.SettingError` for `dialer`.
+- `Name`: `"zulip"`
+- `DisplayName`: `"Zulip"`
+- `Categories`: `[]notify.Category{notify.CategoryChat}`
+- `Connection`: `notify.ConnectionHTTP`
+- `SelfHosted`: `true`
+- `ExactlyOne`: `[][]string{{"channel", "recipients"}}`
+- `Settings` (in form order):
 
-### 3.3 Broker URL, TLS and plaintext
+| Key | Type | Flags | Example | Notes |
+|---|---|---|---|---|
+| `transport` | `InputObject` | `Required`, `HostProvided` | *(empty)* | `regconfig.TransportSetting()` |
+| `base_url` | `InputURL` | `Required`, `Destination` | `https://zulip.example.com` | Root server URL |
+| `bot_email` | `InputString` | `Required` | `alerts-bot@zulip.example.com` | HTTP Basic Auth username |
+| `api_key` | `InputString` | `Required`, `Secret` | `not-a-real-api-key` | HTTP Basic Auth password |
+| `channel` | `InputString` | `Destination` | `alerts` | `ExactlyOne[0][0]` |
+| `recipients` | `InputList` | `Destination` | `ops@example.com` | `ExactlyOne[0][1]` |
+| `topic` | `InputString` | `Destination` | `Alerts` | Optional fixed topic for channel mode; ignored for DMs |
+| `template` | `InputSelect` | `Advanced`, `Destination` | *(empty)* | `regconfig.TemplateSettings(true)` (choices: `minimal`, `detailed`, `custom`) |
+| `custom_template` | `InputMultiline` | `Advanced`, `Destination` | *(empty)* | `regconfig.TemplateSettings(true)` |
 
-| Scheme | Transport | Default port |
-|---|---|---|
-| `mqtts` | TLS | 8883 |
-| `mqtt` | plaintext, needs `AllowPlaintext` | 1883 |
-| `wss` | WebSocket over TLS | 443 |
-| `ws` | WebSocket, needs `AllowPlaintext` | 80 |
+Why `regconfig.TemplateSettings(true)`: a custom template can set `"topic"` when `Config.Topic` is unset, which changes which Zulip topic/thread receives the message (`notify.Setting.Destination` explicitly covers "which recipient, room, channel, topic or thread receives the message").
 
-- No aliases (`tcp`, `ssl`, `tls`). A host name is required. Userinfo, a fragment and a query are
-  refused. A path other than empty or `/` is refused for `mqtt`/`mqtts`; for `ws`/`wss` it is kept
-  as written, empty meaning `/`. Nothing like `/mqtt` is appended. Surrounding space is trimmed.
-- A bare `?` (`url.URL.ForceQuery`) or a bare `#` (which `url.Parse` drops, so look for it in the
-  string) counts as a query or fragment.
-- A port, if given, is 1-65535; anything else is a `*notify.SettingError`.
-- IPv6 literals are bracketed and accepted; **zones** (`[fe80::1%25eth0]`) are refused. A
-  **non-ASCII host name** is refused; write it in its `xn--` form.
-- TLS: `MinVersion` 1.2, `ServerName` from the URL's host name, verification always on.
-- `CACert`: if set, the root pool holds only these certificates. It must contain at least one
-  parseable certificate and be at most 64 KiB. Setting it with a plaintext scheme is ignored.
-- `AllowPlaintext` is the host's choice, like `transport.WithAllowHTTP`. With it, the password
-  travels in clear text.
+`providers/zulip/register.go`:
+- `init()` calls `notify.RegisterDescription(description)` and `notify.Register("zulip", func(config map[string]any) (notify.Sender, error) { ... })`.
+- Checks `config["transport"].(*transport.Wrapper)` non-nil (returns `regconfig.Invalid("zulip", "transport", ...)`).
+- Calls `regconfig.CheckFormerKeys(description, config)` and `regconfig.CheckTypes(description, config)`.
+- Decodes `BaseURL`, `BotEmail`, `APIKey`, `Channel`, `Topic`, `Template`, `CustomTemplate` via `regconfig.StringField`, and `Recipients` via `regconfig.StringSliceField`.
+- Calls `cfg.validate()`; returns `New(cfg, w), nil`.
 
-### 3.4 Auth, topic and other settings
+### 3.4 Offline config & URL validation (`Config.validate`)
 
-- `Password` is sent only as a field, never in a URL. If it is set and `Username` is empty, the
-  user name flag is set with an empty string (the protocol forbids a password alone).
-- `Username`: valid UTF-8, no control characters, at most 65535 bytes. `Password`: at most 65535
-  bytes, and no CR, LF or NUL.
-- `Topic`: used exactly as written (no trimming). Required and not only white space; valid UTF-8;
-  at most 65535 bytes; no `+`, `#`, U+0000 or other control character (C0, DEL, C1). A leading `$`
-  and empty levels (`a//b`, `/a`) are legal and allowed. The message and template cannot change the
-  topic.
-- `QoS`: `"1"` waits for `PUBACK`. `"0"` succeeds once the bytes are written and confirms nothing.
-  QoS 2 is not supported: its exactly-once guarantee needs session state across connections, which
-  a one-shot publisher does not keep.
-- `Retain`: default false, passed through as the RETAIN bit.
-- `ClientID`: empty generates `"hermes"` plus 16 characters from `crypto/rand.Text` (22
-  alphanumerics), the same for the retries of one `Send`. A set value: valid UTF-8, no control
-  characters, at most 65535 bytes, used as is. Two concurrent sends with the same ID make the
-  broker drop one; document it, do not serialise.
-- Clean Session is always 1 and Keep Alive 60 s (a connection lives far shorter, so no `PINGREQ`).
+All errors are `*notify.SettingError` built via `regconfig.Invalid("zulip", key, err)` and **never quote any configured value**. Both `notify.New("zulip", ...)` and `(*Client).Send` call `cfg.validate()`.
 
-### 3.5 Payload
+1. **`base_url`** (`resolveBaseURL(c.BaseURL)`):
+   - Trim whitespace. Empty -> `"zulip base URL is not configured"`.
+   - `url.Parse` fails or `u.Hostname() == ""` -> `"zulip base URL is invalid"`.
+   - `!regconfig.IsHTTP(u)` -> `"zulip base URL must use http or https"`.
+   - `u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#")` -> `"zulip base URL must not contain userinfo, a query or a fragment"`.
+   - Normalized endpoint: `origin := url.URL{Scheme: u.Scheme, Host: u.Host}; target := origin.String() + strings.TrimRight(u.EscapedPath(), "/") + "/api/v1/messages"` (preserves percent-escaped sub-paths without double-encoding, matching `providers/matrix`).
+2. **`bot_email`**:
+   - Trim whitespace. Empty -> `"zulip bot email is not configured"`.
+   - Contains `:` (which splits HTTP Basic Auth `user:password` per RFC 7617 §2) or any Unicode control character (`unicode.IsControl(r)`) -> `"zulip bot email must not contain ':' or control characters"`.
+3. **`api_key`**:
+   - Trim whitespace. Empty -> `"zulip API key is not configured"`.
+   - Contains any Unicode control character (`unicode.IsControl(r)`) -> `"zulip API key must not contain control characters"`.
+4. **`channel` & `recipients`** (`ExactlyOne` group; group errors report key `"channel"`):
+   - `channel := strings.TrimSpace(c.Channel)`; `hasRecipients := len(c.Recipients) > 0` (an empty non-nil `[]string{}` beside `Channel` is treated as unset, matching `providers/apprise`).
+   - `channel == "" && !hasRecipients` -> key `"channel"`, `"zulip: either channel or recipients must be configured"`.
+   - `channel != "" && hasRecipients` -> key `"channel"`, `"zulip: recipients must not be set when channel is set"`.
+   - If `channel != ""` and contains any Unicode control character -> key `"channel"`, `"zulip channel must not contain control characters"`.
+   - If `hasRecipients`:
+     - Trim each element. Any empty element -> key `"recipients"`, `"zulip: recipients must not contain an empty value"`.
+     - Any element with a Unicode control character -> key `"recipients"`, `"zulip recipients must not contain control characters"`.
+     - Every trimmed element must be **either**:
+       - a positive integer user ID (`^[1-9][0-9]*$` parseable as `int64`), **or**
+       - an email address: contains a single `@` with non-empty local and domain parts and no whitespace (`!strings.ContainsFunc(s, unicode.IsSpace)`).
+     - Any element that is neither (including `"0"`, `"-1"`, `"007"`, `int64` overflow, bare strings without `@`, multiple `@`, empty local/domain part, or whitespace inside an email) -> key `"recipients"`, `"zulip recipients must be positive integer user IDs or email addresses"`.
+     - If both user IDs and email addresses appear in the same list -> key `"recipients"`, `"zulip recipients must be either all user IDs or all email addresses"`.
+5. **`topic`**:
+   - Trim whitespace. If non-empty and contains any Unicode control character (including `\r`, `\n`, `\x00`) -> key `"topic"`, `"zulip topic must not contain control characters"`.
+   - No hardcoded 60-character rejection on explicit `Config.Topic` (Zulip's `max_topic_length` is server-configurable).
+   - Accepted and ignored when `Recipients` is set.
 
-- As in `webhook`: `render.SelectTemplate`, `render.Render`, `json.Valid`. The rendered bytes are
-  the payload. No title or field rules.
-- An empty payload cannot occur (it is not valid JSON), so a retained message is never deleted by
-  accident.
-- At most `transport.MaxRequestBodyBytes` (256 KiB), checked before dialling.
+**SSRF protection**: `resolveBaseURL` enforces URL structure only; `*transport.Wrapper` enforces the host's `URLValidator` (or `DefaultURLValidator`: HTTPS-only unless `WithAllowHTTP(true)`, private/loopback/link-local/cloud-metadata IP blocking, DNS check), `ClientFactory` dial-time IP checks, and same-origin 307/308-only redirect validation. Self-hosted private-network Zulip servers use the standard host `WithURLValidator` / `WithClientFactory` / `WithAllowHTTP` seam documented in `docs/INTEGRATION.md`.
 
-### 3.6 Wire exchange and bounds (hostile broker)
+### 3.5 Templates, topic resolution, and title/body mapping
 
-Encoding (`packet.go`): `CONNECT` `0x10`, protocol name `MQTT`, level 4; `PUBLISH`
-`0x30 | qos<<1 | retain`, packet identifier 1 at QoS 1, DUP 0; `DISCONNECT` `0xE0 0x00`.
-
-Reading: the only packets expected are `CONNACK` (`20 02 00 rc`) and `PUBACK` (`40 02 00 01`). Read
-**exactly 4 bytes** with `io.ReadFull` and compare. No buffer is ever sized from a length the broker
-declares. Anything else, including Session Present 1, is a protocol error and closes the
-connection.
-
-WebSocket (`websocket.go`), over the connection already dialled (and, for `wss`, already through
-TLS):
-
-- **Never `http.Transport`** (it dials with a context detached by `context.WithoutCancel`), and
-  never a nil `HTTPClient`.
-- A one-shot `http.RoundTripper` holds the connection. It serves one request (a second call is an
-  error): `req.Write(conn)`, then `http.ReadResponse` over a `bufio.Reader` whose source is limited
-  to 8 KiB. For a status other than 101 it returns `http.NoBody`. For 101 it raises the limit to
-  64 KiB of total further input and returns a body that reads **from the same `bufio.Reader`**,
-  writes to the connection, and closes the **raw** connection (closing a `tls.Conn` can block on
-  `close_notify`).
-- `websocket.Dial(attemptCtx, url, &websocket.DialOptions{...})` with that client (no `Timeout`, no
-  `Jar`), `CheckRedirect` returning `http.ErrUseLastResponse`, `Subprotocols: ["mqtt"]`,
-  `User-Agent` `render.DefaultUserAgent`, `CompressionMode: websocket.CompressionDisabled`.
-- The library sends version 13 and a 16-byte random key, and checks status, `Upgrade`,
-  `Connection` (any case), `Sec-WebSocket-Accept` and extensions. We additionally require
-  `conn.Subprotocol() == "mqtt"` exactly [MQTT-6.0.0-4].
-- `conn.SetReadLimit(4096)`. Each packet is one `conn.Write(ctx, websocket.MessageBinary, p)`.
-  Replies are read with `conn.Reader` as a byte stream (packets need not align with messages),
-  requiring `MessageBinary`, at most 32 messages. The adapter **keeps the current message reader
-  until it returns `io.EOF`**, and only then calls `conn.Reader` again.
-- `defer conn.CloseNow()`; no close handshake. The MQTT `DISCONNECT` is sent first.
-- The one-shot `RoundTripper` **records the status** it read and **whether the read limit was
-  hit**, and classification uses those two, not `Dial`'s response or error: an exhausted
-  `io.LimitedReader` just returns EOF, and an unparseable `Location` makes `Dial` return a nil
-  response. Limit hit (oversized headers): handshake failure, **not retried**. A recorded status
-  other than 101: retried only for 429 or 5xx. No status and no limit hit: a dropped connection,
-  retried. No library error text is used.
-
-### 3.7 Timeouts, cancellation, retries
-
-- Each attempt has a 10 s budget (`context.WithTimeout`), covering dial, TLS, handshake, `CONNACK`,
-  publish and `PUBACK`. The context deadline is set on the connection as soon as it is dialled, and
-  `context.AfterFunc` closes it when the context ends, so no read or write outlives it. The attempt
-  budget is an unexported field, so tests can shorten it.
-- If the caller's `ctx` has ended, the error wraps `context.Canceled` or
-  `context.DeadlineExceeded`. The attempt's own timeout is not reported as a context error. A custom
-  dialer that ignores `ctx` cannot be interrupted while dialling.
-- Up to 3 attempts, backoff 200 ms then 400 ms plus jitter, the wait ending with `ctx`.
-- **Retried** only while no `PUBLISH` byte has been written: dial errors, timeouts or dropped
-  connections during TLS, the WebSocket handshake or before `CONNACK`, handshake status 429 or
-  5xx, and `CONNACK` code 3.
-- A refused address that is first in a name's list reports not-allowed and is **not retried**,
-  even if another address failed only transiently. Document this.
-- **Not retried:** `ErrAddressNotAllowed`, certificate errors, other handshake statuses, `CONNACK`
-  codes 1, 2, 4, 5, protocol errors, a template or size error, and anything once `PUBLISH` writing
-  has started.
-- So the package never publishes twice for one `Send`. Any failure once writing has started and
-  before success (a partial write, a lost or wrong `PUBACK`, the timeout or `ctx` ending) is
-  reported with the fixed reason `delivery unknown` (`mqtt: publish: delivery unknown`, still
-  wrapping the context error if `ctx` ended). A host that re-sends may duplicate. A broker may also
-  close the connection instead of acknowledging an unauthorised publish [MQTT-3.3.5-2], which looks
-  the same; say so in the docs.
-- After a successful `PUBACK` (or QoS 0 write), errors from `DISCONNECT` or closing are ignored.
-
-### 3.8 Errors and redaction
-
-- Errors are built from fixed strings: `mqtt: <stage>: <reason>`. They never include the URL, host,
-  port, user name, password, topic, client ID, payload, broker bytes, or the text of an underlying
-  error (a custom dialer, DNS and certificate errors all quote names).
-- Wrapped sentinels: only `context.Canceled`, `context.DeadlineExceeded` and
-  `transport.ErrAddressNotAllowed`.
-- Reasons include: `delivery unknown`, `dns lookup failed`, `connection refused`, `network unreachable`,
-  `request timed out`, `tls handshake failed`, `connection failed`, `address not allowed`,
-  `websocket handshake failed` (plus the numeric status), `protocol error`, and for `CONNACK`:
-  `unacceptable protocol version`, `client identifier rejected`, `server unavailable`,
-  `bad user name or password`, `not authorized`, or the unknown numeric code.
-- `coder/websocket` errors quote the URL and server text: never wrap them.
-- Template errors are returned as `render` gives them, like other providers; they hold no settings.
-- Setting errors are `*notify.SettingError` via `regconfig.Invalid`, without the value.
-
-### 3.9 Registration and description
-
-Factory in `register.go`: assert `config["dialer"]` is a `Dialer` if present, then
-`CheckFormerKeys`, `CheckTypes`, fill `Config`, `validate` (dialer, broker URL, topic, user name,
-password, QoS, client ID, CA certificate), `New`. The `transport` key is not used.
-
-The package registers itself in `init()`, but only a host that imports it gets it:
+**Built-in templates** (deliberately identical so `Message.Data` is never leaked into chat by default, matching `providers/matrix`, `providers/apprise`, and `providers/notifiarr`):
 
 ```go
-import _ "github.com/styxworks/hermes/providers/mqtt"
+const (
+	minimalTemplate  = `{"message": {{toJSON .Message}}{{if .Title}}, "title": {{toJSON .Title}}{{end}}}`
+	detailedTemplate = `{"message": {{toJSON .Message}}{{if .Title}}, "title": {{toJSON .Title}}{{end}}}`
+)
 ```
 
-It is not part of `providers/all`.
+**Rendered JSON object rules**:
+1. Rendered string must unmarshal into a non-nil JSON object (`map[string]any`).
+2. Allowed top-level keys: `"content"`, `"message"`, `"title"`, `"topic"`. Any other key (including `"to"`, `"type"`, `"channel"`, `"recipients"`, `"body"`) returns an error naming the first disallowed key in sorted order (`zulip payload key %q is not allowed (allowed: content, message, title, topic)`), never its value.
+3. For each allowed key, JSON `null` is treated as unset; any other non-string value returns an error (`zulip payload %q must be a string`).
+4. Setting both `"content"` and `"message"` returns an error (`zulip payload must not set both "content" and "message"`).
+5. If neither `"content"` nor `"message"` is present (as a key with a non-null string value), returns an error (`zulip payload must include a 'content' or 'message' field`).
 
-`describe.go`: name `mqtt`, display name `MQTT`, category `automation`, connection `direct`,
-`SelfHosted` true, `HostCode`: "A Dialer that opens the connection and decides which addresses are
-allowed, for example transport.NewDialer."
+**Content & topic resolution**:
 
-| Key | Type | Flags | Default | Example |
-|---|---|---|---|---|
-| `dialer` | object | required, host-provided | | |
-| `broker_url` | url | required, destination | | `mqtts://broker.example.com` |
-| `topic` | string | required, destination | | `alerts/hermes` |
-| `username` | string | | | `not-a-real-user` |
-| `password` | string | secret | | `not-a-real-password` |
-| `qos` | select `0`, `1` | advanced | `1` | |
-| `retain` | bool | advanced | `false` | |
-| `client_id` | string | advanced | | `hermesalerts` |
-| `ca_cert` | multiline | advanced, destination | | |
-| `allow_plaintext` | bool | advanced, host-provided | `false` | |
-| `template`, `custom_template` | `regconfig.TemplateSettings(false)` | advanced | | |
+- Let `explicitContent` be true when `"content"` was provided; otherwise `text` comes from `"message"` and `title` from `"title"`.
+- Normalize a whitespace-only `title` to empty before combining with `text`: `effectiveTitle := title; if strings.TrimSpace(effectiveTitle) == "" { effectiveTitle = "" }`. This ensures `render.MessageWithTitle(text, effectiveTitle, 0)` never prepends a leading blank line (`"   \n" + text`) in DM mode or fixed/template-topic channel mode.
+- Let `cfgTopic = strings.TrimSpace(c.cfg.Topic)` and `tmplTopic = strings.TrimSpace(payload["topic"])`.
+- If `tmplTopic` contains control characters (only relevant in channel mode when `cfgTopic == ""`), return an error (`zulip payload "topic" must not contain control characters`).
+- **Derived-topic sanitization** (`deriveTopic(s string) string`):
+  1. Split `s` on `\r` and `\n`.
+  2. For each line, replace `\t` with `' '`, strip all remaining `unicode.IsControl(r)` runes, and trim whitespace (`strings.TrimSpace`).
+  3. Pick the first non-empty sanitized line, and cut it to `maxDerivedTopicRunes = 60` Unicode code points (`utf8`), trimming any trailing whitespace created by the cut.
+  4. Return `""` if no non-empty sanitized line exists.
 
-### 3.10 Out of scope
+| Mode | `topic` sent | `content` sent (when `"message"` used) | `content` sent (when `"content"` used) |
+|---|---|---|---|
+| **Channel, `Config.Topic` set** | `cfgTopic` (overrides template `"topic"`) | `render.MessageWithTitle(text, effectiveTitle, 0)` (i.e. `effectiveTitle + "\n" + text`, or whichever is non-empty) | `content` verbatim |
+| **Channel, `Config.Topic` empty, template `"topic"` set** | `tmplTopic` | `render.MessageWithTitle(text, effectiveTitle, 0)` | `content` verbatim |
+| **Channel, `Config.Topic` empty, no template `"topic"`** | `deriveTopic(effectiveTitle)` if non-empty; else `deriveTopic(text)` (or `deriveTopic(content)` when `"content"` used) | If `effectiveTitle != ""` and `derivedTopic == strings.TrimSpace(effectiveTitle)` (single-line, no control chars stripped, `<= 60` runes): `text` if `strings.TrimSpace(text) != ""`, else `effectiveTitle`. If `effectiveTitle != ""` and sanitization, multi-line splitting, or truncation changed `strings.TrimSpace(effectiveTitle)`: `render.MessageWithTitle(text, effectiveTitle, 0)` so no part of `title` is lost. If `effectiveTitle == ""`: `text`. | `content` verbatim |
+| **Direct message (`Recipients` set)** | *(omitted from form)* | `render.MessageWithTitle(text, effectiveTitle, 0)` | `content` verbatim |
 
-MQTT 5 and 3.1; subscribe; QoS 2; will messages; persistent sessions, connection reuse or pooling;
-keep-alive pings; client certificates (mTLS), enhanced auth, token signing (AWS SigV4, custom
-authorizers); TLS skip-verify; custom WebSocket headers or query strings; WebSocket extensions and
-compression; proxies; Unix sockets; SRV or mDNS discovery; topics from templates or message data;
-non-JSON payloads; Home Assistant discovery.
-Also out: MQTT in `providers/all`.
+- Finally, verify `strings.TrimSpace(finalContent) != ""` (Zulip rejects empty/whitespace-only `content`); if blank, return `errors.New("zulip message content is empty")` without making an HTTP request.
+- In channel mode, verify `finalTopic != ""`; if no non-empty sanitized line could be derived (for example, a control-char-only message that passed `strings.TrimSpace(finalContent) != ""`), return `errors.New("zulip topic is empty")` without making an HTTP request.
+- **No body truncation**: `content` is never silently cut at 10,000 code points because `max_message_length` is server-configurable. `transport.MaxRequestBodyBytes` (256 KiB) bounds total outbound request size.
 
-### 3.11 Root internals the module depends on
+### 3.6 Wire format, auth, and secret redaction
 
-`providers/mqtt`'s non-test code imports `providers/internal/render` and
-`providers/internal/regconfig`. A host that updates the root module alone builds the released
-`mqtt` against the new internals, so a changed signature would break that host's build.
+`Send` builds a `url.Values` form body (`form.Encode()` -> `[]byte`):
 
-**Rule:** every internal identifier that a released nested module uses is **additive-only**, in
-signature and in the behaviour relied on. It goes into `ARCHITECTURE.md` (PR A).
+- **Channel mode**:
+  - `type`: `"stream"`
+  - `to`: if `channel` is a positive base-10 integer (`^[1-9][0-9]*$` parseable as `int64`, e.g. `42`), send bare digits (`42`); otherwise send `json.Marshal(channel)` (e.g. `"alerts"`, `"true"`, `"null"`, `"1.5"`) so Zulip's JSON parser always treats non-ID channel names as strings rather than JSON literals.
+  - `topic`: `finalTopic`
+  - `content`: `finalContent`
+- **Direct message mode**:
+  - `type`: `"direct"`
+  - `to`: JSON-encoded array of `[]int64` (when all entries are positive integer user IDs, e.g. `[9,10]`) or `[]string` (when all entries are emails, e.g. `["alice@example.com","bob@example.com"]`)
+  - `content`: `finalContent`
+  - *(no `topic` parameter)*
 
-PR A pins the signatures in `providers/all/nested_api_test.go` (inside `providers/`, so it can
-import `providers/internal`; the root package cannot), with a comment saying why:
+HTTP request passed to `c.wrapper.Send`:
 
-- `render`: `Render`, `SelectTemplate`, `TemplateData`, `MinimalTemplate`, `DetailedTemplate`,
-  `DefaultUserAgent`.
-- `regconfig`: `Invalid`, `CheckTypes`, `CheckFormerKeys`, `StringField`, `TemplateSettings`.
-- `internal/testguard`: `Run` (test-only use).
+```go
+creds := base64.StdEncoding.EncodeToString([]byte(botEmail + ":" + apiKey))
+result, err := c.wrapper.Send(ctx, transport.Request{
+	URL: target,
+	Headers: map[string]string{
+		"Content-Type":  "application/x-www-form-urlencoded",
+		"Accept":        "application/json",
+		"User-Agent":    render.DefaultUserAgent,
+		"Authorization": "Basic " + creds,
+	},
+	Body:              []byte(form.Encode()),
+	Secrets:           []string{apiKey},
+	RetryOnlyIfUnsent: true,
+})
+```
 
-Each is a `var _ <signature> = pkg.Name` line. A later need to change one adds a new identifier.
-The module must not use an identifier that is not pinned there; extend the list first, in a
-released root. Behaviour stays covered by those packages' own tests.
+**Secret redaction verification**:
+- `apiKey` is in `Request.Secrets` (catches whole-word matches even if `< 8` chars, plus percent/form-decoded and case-folded variants).
+- `Authorization: Basic <creds>` is automatically inspected by `transport/hint_filter.go`: both the encoded credential and the base64-decoded `botEmail:apiKey` are checked for 8+ char runs.
+- Form body values are automatically inspected by `transport/hint_filter.go` because `Content-Type` is `application/x-www-form-urlencoded`.
+- Neither `APIKey` nor `BotEmail` is ever placed in the URL or returned in any validation/send error.
+
+### 3.7 Responses, errors, rate limits, and retries
+
+- **Transport errors / 4xx / 5xx**: `Send` returns `fmt.Errorf("failed to send zulip notification: %w", err)`. Because `transport.extractProviderErrorHint` now includes `"msg"`, Zulip JSON error bodies like `{"result":"error","msg":"Stream 'alerts' does not exist","code":"STREAM_DOES_NOT_EXIST"}` surface as `failed to send zulip notification: provider returned status 400: Stream 'alerts' does not exist` (and fall back to status-only if any secret could leak).
+- **2xx responses**:
+  - Standard Zulip `200 OK` with `{"result":"success","msg":"","id":105}` -> returns `nil`.
+  - If `!result.ResponseBodyIncomplete && isRejection(result.ResponseBody)` — where `isRejection` checks whether the JSON object has a non-empty string `"result"` other than `"success"` (case-insensitive), matching `providers/notifiarr` — `Send` returns `errors.New(`zulip rejected the notification (result was not "success")`)`. Never echoes untrusted body text.
+  - If `result.ResponseBodyIncomplete` is `true` on a 2xx, `Send` returns `nil` (counts as delivered so callers do not retry and duplicate).
+  - If the 2xx body is `{}` or lacks `"result"`, `isRejection` returns `false` -> returns `nil`.
+- **Retries**: `RetryOnlyIfUnsent: true` retries only pre-write dial failures and HTTP `429 Too Many Requests` (up to `RetryPolicy.MaxAttempts`, default 3, exponential backoff 200ms–2s + jitter), and never after a redirect, 5xx, or client timeout.
+- **Rate limits**: Zulip's default limit is 200 req/min per user. `Retry-After` / JSON `retry-after` is **not** honoured by `transport.Wrapper`, and `providers/zulip` performs no client-side rate limiting. Documented in `docs/providers/zulip.md` and `docs/INTEGRATION.md`.
+- **Context cancellation**: handled by `transport.Wrapper.Send` (`errors.Is(err, context.Canceled)` / `context.DeadlineExceeded`), preserving the `Wrapper.Send` contract.
+
+### 3.8 Out of scope
+
+- File uploads / attachments, message editing/deletion, reactions, scheduled messages, `read_by_sender` / `queue_id` / `local_id` event-queue echo suppression.
+- `POST /api/v1/register` server capability discovery (`max_message_length`, `max_topic_length`).
+- Legacy `type="private"` for Zulip Server `< 7.0`.
+- `Idempotency-Key` header (Zulip 14.0+ only; see Section 7).
+- Apprise/Shoutrrr `zulip://...` URL-scheme parsing.
+- Client-side rate limiting or `Retry-After` delay parsing.
 
 ## 4. Implementation plan
 
-Strict Red/Green in each commit. Every test run is capped:
-`systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 go test -timeout 60s ./...`
+Strict TDD (Red/Green) in every commit. **Every test run MUST run in the foreground inside the memory-capped scope:**
 
-### 4.1 Tests
+```bash
+systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 go test -timeout 60s ./...
+systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 bash scripts/test-coverage.sh
+```
 
-PR A:
+### 4.1 Phase 1 — `transport` error hint support for `"msg"`
 
-`transport/dialer_test.go`: a table over public, private, loopback, link-local, metadata, IPv4
-mapped, NAT64/6to4, zoned, unspecified and multicast addresses, with and without `allow`, calling
-`ControlContext` directly; plus one real loopback dial refused and one allowed, and a host name that
-resolves to loopback (`localhost`) refused.
+- Write failing tests in `transport/wrapper_test.go` (`extractProviderErrorHint` extracts `"msg"`, priority is lower than `description`/`message`/`error`/`error_description`, empty/non-string `"msg"` ignored) and `transport/hint_filter_test.go` (include `"msg"` in `TestHintDroppedForPathEchoInEveryField` so secret redaction on `"msg"` is pinned).
+- Update `extractProviderErrorHint` in `transport/wrapper.go`.
+- Verify build, vet, `staticcheck`, and memory-capped tests.
 
-`description_test.go`: `ConnectionDirect` in `TestDescriptionConstants`;
-`providers/all/description_test.go`: the `Connection` check accepts `direct`.
-`providers/all/nested_api_test.go`: the signature pins of 3.11.
+### 4.2 Phase 2 — `providers/zulip` core `Sender`
 
-PR B, all inside `providers/mqtt`:
+- Add `providers/zulip/main_test.go` (`TestMain` calling `testguard.Run(m)`) first so `testguard_coverage_test.go` passes from the start.
+- Write comprehensive unit tests in `providers/zulip/zulip_test.go` (all fake HTTP servers/round-trippers bounded — max request count / `RetryPolicy{MaxAttempts: 1}` or bounded retry server):
+  - Channel message dispatch: method `POST`, URL `<base>/api/v1/messages` (root, trailing slash, sub-path, percent-escaped sub-path), `Content-Type: application/x-www-form-urlencoded`, `Accept: application/json`, `User-Agent: notify-transport/1.0`, `Authorization: Basic ...`, form params `type=stream`, `to="alerts"` (JSON-encoded string for non-ID names, including JSON-literal names like `"true"`, `"false"`, `"null"`, `"1.5"`, `"[a,b]"`), `topic`, `content`.
+  - Numeric channel ID (e.g. `Channel: "42"`) sent as unquoted `to=42`.
+  - Direct message dispatch: `type=direct`, `to=["alice@example.com","bob@example.com"]` for emails, `to=[9,10]` for positive integer user IDs, `topic` omitted (even when `Config.Topic` is set).
+  - Topic & title resolution matrix:
+    - Fixed `Config.Topic` + `Title` + `Body` -> `topic=Config.Topic`, `content=Title+"\n"+Body`.
+    - Fixed `Config.Topic` overrides custom template `"topic"`.
+    - Unset `Config.Topic` + custom template `"topic"` -> uses template `"topic"`, prepends `Title` to `message` (unless `"content"` was set directly).
+    - Whitespace-only `Title` (e.g. `"   \t "`) in DM mode, fixed-topic mode, and template-topic mode -> treated as empty so no leading blank line is prepended to `content`.
+    - Unset `Config.Topic` + single-line `Title` (`<= 60` runes) + `Body` -> `topic=Title`, `content=Body` (no duplication).
+    - Unset `Config.Topic` + multi-line or `> 60`-rune `Title` (including multi-byte UTF-8 / emoji rune boundary!) -> `topic` cut to 60 runes, `content` preserves full `Title+"\n"+Body`.
+    - Unset `Config.Topic` + `Title` containing control characters (e.g. `\t`, `\x00`, `\x07`, `\x7f`) -> `\t` becomes space, other control runes stripped for `topic`, and because sanitization altered `strings.TrimSpace(title)`, full `Title` is preserved in `content` via `render.MessageWithTitle`.
+    - Unset `Config.Topic` + `Title` only (`Body == ""`) -> `topic=derived`, `content=Title`.
+    - Unset `Config.Topic` + `Body` only (`Title == ""`) -> `topic` derived from first non-blank sanitized line of `Body` (cut to 60 runes), `content=Body`.
+    - Unset `Config.Topic` + control-char-only message (e.g. `Body: "\x00\x07"`, `Title: ""`, which passes `strings.TrimSpace(finalContent) != ""`) -> returns `zulip topic is empty` with zero HTTP requests.
+    - Blank `Title` and blank `Body` -> returns `zulip message content is empty`, zero HTTP requests.
+  - Template handling: `minimal`, `detailed`, `custom` (`"content"` verbatim, `"message"`, `"title"`, `"topic"`, `null` treated as unset), disallowed keys (`"to"`, `"type"`, `"body"`, etc.), wrong types, both `"content"` and `"message"` set, invalid JSON, non-object JSON (`null`, `[]`), template parse/exec error.
+  - Validation matrix (every `SettingError` key & fixed message, verifying no value quoting): missing/invalid/non-HTTP/userinfo/query/bare-`?`/fragment/bare-`#` `BaseURL`; empty/`:`/control-char `BotEmail`; empty/control-char `APIKey`; neither/both `Channel` & `Recipients`; empty `[]string{}` beside `Channel` accepted; control-char `Channel`; empty/whitespace/control-char `Recipients`; invalid `Recipients` entries (`"0"`, `"-1"`, `"007"`, `int64` overflow `"99999999999999999999"`, bare string `"alice"`, `"a@b@c"`, `"@example.com"`, `"alice@"`, `"a b@example.com"`) rejected with `"zulip recipients must be positive integer user IDs or email addresses"`; mixed user IDs and emails rejected with `"zulip recipients must be either all user IDs or all email addresses"`; control-char `Topic`.
+  - Retry safety (`RetryOnlyIfUnsent: true`): 500/502/503 is NOT retried (1 attempt); 429 IS retried (bounded mock server returns 429 then 200); pre-write dial error IS retried; context cancellation returns wrapped `context.Canceled`/`context.DeadlineExceeded`.
+  - Response handling: 200 `{"result":"success","msg":"","id":1}` -> `nil`; 200 `{}` -> `nil`; 200 `{"result":"error","msg":"bad"}` -> error without echoing `"bad"`; 200 with `ResponseBodyIncomplete` (oversized > 1 MiB body) -> `nil`; 400 `{"result":"error","msg":"Stream 'alerts' does not exist","code":"STREAM_DOES_NOT_EXIST"}` -> error includes hint; 401 echoing `APIKey` or `Authorization` header -> excerpt withheld (status only).
+- Implement `providers/zulip/zulip.go`.
+- Add `providers/zulip/example_test.go` (package `zulip_test`): `Example` (channel message) and `Example_directMessage` (direct message), both with obviously fake credentials (`not-a-real-api-key`, `zulip.example.com`) and no `// Output:` comment so they compile without touching the network.
 
-`providers/mqtt/main_test.go` has `TestMain` calling `testguard.Run(m)`, added with the first test.
+### 4.3 Phase 3 — Registration, `notify.Description`, and `providers/all` wiring
 
-Fake broker (`fake_test.go`): a loopback TCP listener (not `net.Pipe`, which can deadlock a TLS
-1.3 handshake) with modes for plain, TLS (CA generated in the test), `ws` and `wss`. It accepts at
-most 5 connections then closes the listener, sets a 5 s deadline on each, reads at most 1 MiB per
-connection, and closes in `t.Cleanup` after joining its goroutines. Tests reach it through
-`transport.NewDialer(netip.MustParsePrefix("127.0.0.0/8"))`.
+- Add `providers/zulip/describe.go`, `providers/zulip/register.go`, and `providers/zulip/register_test.go`.
+- Update `message.go` package doc comment to list Zulip alongside sibling providers.
+- Wire `providers/all`:
+  - `providers/all/all.go`: blank-import `"github.com/styxworks/hermes/providers/zulip"`.
+  - `providers/all/all_test.go`: bump `wantProviderCount` from `14` to `15`, add `"zulip"` to `want`.
+  - `providers/all/construction_test.go`: add `"zulip"` to `usableConfigs` and `constructionCases` (including invalid `recipients` such as `"0"`, `"-1"`, `"007"`, bare string without `@`, and mixed user IDs + emails).
+  - `providers/all/content_test.go`: add `"zulip"` to `TestEveryProviderDeliversTitleAndBody` with a small form-to-JSON `decode` helper (`url.ParseQuery` -> JSON map of first values) verifying `topic` shows `titleMarker` and `content` shows `bodyMarker` (`to` is JSON-encoded for non-ID channel names, while `topic` and `content` remain plain form strings).
+  - `providers/all/description_test.go`: add `"zulip"` to `wiringFixtures` and `TestDescriptions_Flags` (`secret: ["api_key"]`, `destination: ["base_url", "channel", "custom_template", "recipients", "template", "topic"]`).
+  - `providers/all/secrets_test.go`: add `"zulip"` to `secretCases` (short `api_key`, e.g. `"Zk7p"`, with `badKeys`).
+  - `providers/all/testdata/settings.golden`: regenerate via capped `go test ./providers/all -update`.
+- Run full capped `scripts/test-coverage.sh`, `go vet ./...`, `GOARCH=386 go vet ./...`, `staticcheck ./...`.
 
-Cases:
+### 4.4 Phase 4 — Documentation & docs site
 
-- `CONNECT`/`PUBLISH` bytes for QoS 0 and 1, retain, user name/password combinations, client ID,
-  payload over 65535 bytes (WebSocket 64-bit length) and remaining-length boundaries (127/128,
-  16383/16384).
-- Every `CONNACK` code, short, wrong or oversized replies, Session Present 1, silent broker, close
-  at each stage.
-- Retry: count connections; prove nothing is retried after `PUBLISH`; no retry for blocked address,
-  certificate or auth errors. The backoff is an unexported field so tests do not wait.
-- Cancellation at each stage, with the `errors.Is` results; no goroutine left.
-- TLS: untrusted CA, wrong host name, custom CA, TLS 1.1 refused.
-- Hangs, over `ws` and `wss`: a server silent at TLS (`wss`), a server silent at the WebSocket
-  handshake, and a dialer that blocks until its `ctx` ends. Each asserts that the dialer saw a
-  deadline, that the connection (where one was made) was closed, and that no goroutine is left.
-- WebSocket, pinning what 2.3.1 relies on: the request headers; no or wrong subprotocol, text
-  message, extension, wrong accept key, non-101, redirect not followed; frame bytes arriving with
-  the headers; packets split over messages, and two packets in one message; ping answered; ping and
-  empty-fragment floods end at the byte cap, run with a long attempt budget and asserting the bytes
-  the client consumed (otherwise a ping flood over `wss` hits the deadline first and proves nothing
-  about the cap; the fake stops after 100000 frames even if the client does not); message over the
-  read limit; oversized handshake headers; `Send` returns promptly when the broker ignores the
-  close.
-- Errors: markers in every setting and in broker-controlled header values never appear.
-- Settings: every `validate` rule, at factory and at `Send`.
+- Create `docs/providers/zulip.md` (following `docs/providers/trigv.md` & `docs/providers/notifiarr.md` structure: Config table, Typed & Registry Usage examples for channel & DM, Payload & Topic rules, Custom templates, Retries & errors including `RetryOnlyIfUnsent` and `Retry-After` note, a `## Response check` section documenting the 2xx `"result"` rejection check and `ResponseBodyIncomplete` behavior so `#response-check` links resolve under `zensical build --strict`, Rate limits, Build-time errors, Caveats including Zulip 7.0+ for DMs, numeric channel IDs vs JSON-quoted channel names, self-hosted SSRF/HTTP notes, and live-server verification note).
+- Update `docs/providers/index.md` (add alphabetical row for Zulip).
+- Update `docs-site/zensical.toml` (add `"providers/zulip.md"` under `Providers` nav).
+- Update `ARCHITECTURE.md` (add `zulip` to the `providers/*` list).
+- Update `SECURITY.md` under `**Credentials in providers**`: explicitly note that Zulip sends `BotEmail` and `APIKey` in the `Authorization: Basic` header to `BaseURL` (never in the URL or request body), so `BaseURL` receives the credentials and should be HTTPS / trusted.
+- Update `docs/INTEGRATION.md`:
+  - Add a Zulip provider callout bullet under Step 4 (noting `RetryOnlyIfUnsent`, Zulip 7.0+ for DMs, `Retry-After` not honoured, and self-hosted `WithAllowHTTP`/`WithURLValidator`).
+  - Under `### Response bodies`, update *"The built-in providers ignore the body of a success, except [Notifiarr](providers/notifiarr.md#response-check), which can miss a rejection in an incomplete body."* to also mention `[Zulip](providers/zulip.md#response-check)` alongside Notifiarr.
+  - Do **not** add Zulip to the historical "Upgrading: settings New now rejects" table (matching `trigv` and `mqtt`).
+- Check `README.md` for any provider list needing updates (none expected if it only lists popular services + links to `docs/providers/index.md`, verify during docs pass).
+- Verify docs site build in foreground: `bash docs-site/scripts/sync-docs.sh && (cd docs-site && zensical build --strict)`.
 
-Fuzz targets `FuzzReadReply`, `FuzzCheckTopic`: skip inputs over 4 KiB, read from a
-`bytes.Reader` (never a network), seed corpus only in CI. No fuzzing of the library's framing.
+## 5. Commit slicing strategy
 
-Because the `providers/all` tables cannot see this module, `description_test.go` repeats their
-checks for `mqtt`: description complete and consistent; flags table; `testdata/settings.golden`
-with an `-update` flag; `Config` fields match the described keys and each setting reaches its field
-(`QoS` is `qos`); necessary settings, examples, defaults and choices are accepted (with a test CA
-so the `mqtts` example completes); wrong types, missing required values and unknown choices are
-rejected with a `*notify.SettingError`; factory and `Send` report the same construction errors; no
-error quotes a marker; a plain title and body reach the payload's `title` and `message`.
+All commits land in one PR on `feat/zulip-provider` (after the orchestrator commits this spec as the first commit on the branch). Each commit builds cleanly, passes `go vet`, `staticcheck`, and memory-capped `go test` / coverage gates on its own.
 
-### 4.2 Example
+| # | Commit message | Scope & exact files | Depends on | Validation gate |
+|---|---|---|---|---|
+| 1 | `feat(transport): extract "msg" as a provider error hint` | Add `"msg"` as lowest-priority key in `extractProviderErrorHint` and test extraction + secret redaction. Files: `transport/wrapper.go`, `transport/wrapper_test.go`, `transport/hint_filter_test.go`. | none | `go build ./...`, `go vet ./...`, `staticcheck ./...`, capped `go test -timeout 60s ./transport/...` + coverage ≥ 85% |
+| 2 | `feat(zulip): add the Zulip sender` | Implement `Config`, `Client`, `New`, `Send`, offline validation, channel & DM form encoding, topic derivation, Basic Auth, `RetryOnlyIfUnsent`, 2xx rejection check, full unit tests, `TestMain` (`testguard.Run`), and `example_test.go`. Files: `providers/zulip/zulip.go`, `providers/zulip/zulip_test.go`, `providers/zulip/main_test.go`, `providers/zulip/example_test.go`. | 1 | `go build ./...`, `go vet ./...`, `GOARCH=386 go vet ./...`, `staticcheck ./...`, capped `bash scripts/test-coverage.sh` (all packages ≥ 85%) |
+| 3 | `feat(zulip): register and describe the Zulip provider` | Add `notify.Register` + `notify.RegisterDescription` and wire every `providers/all` cross-provider test + golden file + root package doc. Files: `providers/zulip/describe.go`, `providers/zulip/register.go`, `providers/zulip/register_test.go`, `message.go`, `providers/all/all.go`, `providers/all/all_test.go`, `providers/all/construction_test.go`, `providers/all/content_test.go`, `providers/all/description_test.go`, `providers/all/secrets_test.go`, `providers/all/testdata/settings.golden`. | 2 | `go build ./...`, `go vet ./...`, `GOARCH=386 go vet ./...`, `staticcheck ./...`, capped `bash scripts/test-coverage.sh` (all packages ≥ 85%, including `providers/all` invariants & `dependencies_test.go` & `testguard_coverage_test.go`) |
+| 4 | `docs: document the Zulip provider` | Add provider reference doc (including `## Response check`), index entry, Zensical nav entry, and update `docs/INTEGRATION.md` (Step 4 callout + `### Response bodies` mention of `[Zulip](providers/zulip.md#response-check)`, excluding the historical upgrade table), `ARCHITECTURE.md`, and `SECURITY.md` (`**Credentials in providers**`). Files: `docs/providers/zulip.md`, `docs/providers/index.md`, `docs-site/zensical.toml`, `docs/INTEGRATION.md`, `ARCHITECTURE.md`, `SECURITY.md` (and `README.md` if applicable). | 3 | `bash docs-site/scripts/sync-docs.sh && (cd docs-site && zensical build --strict)` + capped `go test -timeout 60s ./...` |
 
-`providers/mqtt/example_test.go`, package `mqtt_test`: `ExampleNew` (public broker over `mqtts`)
-and `ExampleNew_privateNetwork` (`transport.NewDialer` with a LAN prefix, `wss`), both without
-`// Output:`, with fake credentials. In PR A, `transport/example_test.go` gains
-`ExampleNewDialer`.
+Note on bisection: keeping `register.go` out of Commit 2 and bundling it with `providers/all/*` in Commit 3 ensures `providers/all/source_test.go` (`TestEveryRegisteringPackageIsImported`) passes at **every** commit (mirroring how `providers/trigv` was committed in `92d9217` / `3580984`).
 
-### 4.3 Documentation
+## 6. Acceptance criteria
 
-PR A:
+Mapped directly to `CLAUDE.md`'s Definition of Done:
 
-- `docs/INTEGRATION.md`: the `direct` connection in the host filtering snippet and rules;
-  `transport.NewDialer` in a `ClientFactory`.
-- `ARCHITECTURE.md`: the additive-only rule for internals that released nested modules use (3.11).
-- `SECURITY.md` Scope: `NewDialer`, and that an allowed prefix exposes **every port** of every
-  address in it.
+1. `go build ./...` succeeds across all modules (`GOWORK=off`).
+2. `go vet ./...`, `GOARCH=386 go vet ./...`, and `staticcheck ./...` report zero issues.
+3. Memory-capped `bash scripts/test-coverage.sh` passes with **≥ 85% coverage per package** (including `providers/zulip` and `transport`).
+4. Every new/changed exported identifier (`zulip.Config`, `zulip.Client`, `zulip.New`, `(*zulip.Client).Send`, and all `Config` fields) has clear Go doc comments.
+5. Zero imports of `github.com/Wikid82/charon/*` anywhere in the module, and `TestRootModuleHasNoThirdPartyImports` passes (zero third-party dependencies added to `go.mod`).
+6. `providers/zulip/example_test.go` ships in Commit 2 (package `zulip_test`), uses obviously fake credentials, never touches the network (no `// Output:`), and compiles cleanly under `go test`.
+7. `providers/zulip/main_test.go` defines `TestMain` calling `testguard.Run(m)` (`TestEveryTestPackageUsesTestguard` passes).
+8. All `providers/all` cross-provider suites pass (`all_test`, `construction_test`, `content_test`, `description_test`, `secrets_test`, `source_test`, `golden_test`), confirming no secret leaks and complete metadata alignment.
+9. `RetryOnlyIfUnsent: true` is verified by tests (5xx not retried; 429 and pre-write dial failures retried).
+10. `bash docs-site/scripts/sync-docs.sh && (cd docs-site && zensical build --strict)` succeeds with zero warnings/errors.
 
-PR B:
+## 7. Open design decisions / trade-offs
 
-- `providers/mqtt/README.md` and package doc: blank import (not in `providers/all`), dialer, LAN
-  brokers, TLS and `ca_cert`, what success means at QoS 0 and 1, `delivery unknown` and
-  duplicates, client ID, dependency and licence.
-- `docs/providers/mqtt.md`, a row in `docs/providers/index.md`, a nav line in
-  `docs-site/zensical.toml`.
-- `README.md`: the sentence that says no provider ships as its own module yet, the blank import,
-  and that the `Wrapper`'s policy covers HTTP providers only.
-- `docs/INTEGRATION.md`: the dialer seam and the import. A host that offers every
-  `RegisteredTypes` entry without filtering on `Connection` shows `mqtt` once it imports it, and
-  it fails with a `dialer` error until a dialer is supplied.
-- `ARCHITECTURE.md`: the third way out, the nested module list, the release text on the bump
-  workflow. `CONTRIBUTING.md`: the nested module section covers both.
-- `SECURITY.md`: plaintext opt-in, bounded reads, what is not checked for a custom dialer.
-- `CLAUDE.md` names `e2ee` as the only nested module and lists providers; the main session decides
-  whether to edit it.
+Please confirm the following choices before implementation begins:
 
-### 4.4 Repository wiring (PR B)
-
-| File | Change |
-|---|---|
-| `release-please-config.json` | Package `providers/mqtt`: `component` `providers/mqtt`, `include-component-in-tag`, `tag-separator` `/`, `initial-version` `0.1.0`, `bump-minor-pre-major`. Add it to the root's `exclude-paths`. No manifest entry (as `e2ee` was added) |
-| `.github/workflows/ci.yml` | Add `providers/mqtt/go.sum` to `cache-dependency-path` and `./providers/mqtt/coverage.out` to Codecov. Build, vet, staticcheck, 386 vet and the workspace test already loop over `scripts/list-go-modules.sh` |
-| `scripts/test-coverage.sh` | `REQUIRED_MODULE` becomes a list: `e2ee` and `mqtt` |
-| `.github/workflows/security-scan.yml` | `go.sum` cache path; copy the three `e2ee` govulncheck steps for `mqtt` (SARIF category `govulncheck-mqtt`). Semgrep, Grype and Trivy scan the whole tree already |
-| `scripts/e2ee-bump.sh` | Rename to `module-bump.sh`, module directory from a `MODULE` variable |
-| `.github/workflows/e2ee-bump.yml` | **Generalise, not copy**: a `fail-fast: false` matrix over the two modules, with branch `bot/bump-<name>-hermes`, `add-paths` and messages per module, and `concurrency` per module. Keeps the file name and `release-please.yml` call. A copy would duplicate the token handling |
-| `renovate.json` | No change: the `gomod` manager finds the new `go.mod`. A `coder/websocket` bump is a `fix(deps):` touching only the module, so it releases only the module; the tests in 4.1 gate it |
-| CodeQL, lefthook | No change (see 2.4) |
-
-`go.work` stays uncommitted.
-
-## 5. Acceptance criteria
-
-1. MQTT 3.1.1 publish works over `mqtt`, `mqtts`, `ws` and `wss` against the fake broker.
-2. No network connection is possible without a host-supplied dialer; `NewDialer()` refuses private
-   and loopback addresses at dial time.
-3. One `Send` never writes `PUBLISH` twice.
-4. No error quotes a setting or broker-supplied text.
-5. No existing exported signature changes. The root `go.mod` gains no requirement; the new module
-   requires only a released `hermes` and `coder/websocket`, with no `replace`.
-6. In every module with `GOWORK=off`: build, vet, `staticcheck` and `GOARCH=386 go vet` clean.
-7. `scripts/test-coverage.sh` passes with at least 85% per package.
-8. New exported identifiers have doc comments; no `github.com/Wikid82/charon` import.
-9. `bash docs-site/scripts/sync-docs.sh && (cd docs-site && zensical build --strict)` passes.
-10. Manual, before release if the maintainer wants it: one publish to a real Mosquitto over each
-    scheme.
-
-## 6. Release sequencing and commit slicing
-
-The module must require a **released** root that has `transport.NewDialer`,
-`ErrAddressNotAllowed` and `notify.ConnectionDirect`. A `replace` is ignored by users, and a
-pseudo-version of a `development` commit is fragile. So:
-
-1. PR A into `development`, promote to `main`, release-please releases the next minor root
-   version, `e2ee-bump` runs as usual, and `main` is propagated to `development`. This release is
-   one that another piece of work waits for.
-2. PR B, on a new branch `feat/mqtt-module` off the updated `development`.
-3. Promote and release: `providers/mqtt/v0.1.0`.
-
-**PR A** (`feat/mqtt-provider`; the main session commits this spec first):
-
-| # | Commit | Files | Depends on |
-|---|---|---|---|
-| A1 | `feat(transport): add a dialer that refuses private addresses` | `transport/dialer.go`, `dialer_test.go`, `example_test.go` | none |
-| A2 | `feat(notify): add the direct connection kind` | `description.go`, `description_test.go`, `providers/all/description_test.go` | none |
-| A3 | `test: pin the internal signatures nested modules use` | `providers/all/nested_api_test.go` | none |
-| A4 | `docs: document the dialer and the direct connection` | section 4.3, PR A | A1, A2, A3 |
-
-**PR B.** Merge with a merge commit, under a **non-releasing title** (`chore: add the mqtt
-module`): a `feat:` title would count the whole PR toward the root release. The PR body, which the
-merge commit takes, must have **no line starting** `feat`, `fix`, `deps`, `perf`, `revert` or
-`BREAKING CHANGE`, and no `BEGIN_COMMIT_OVERRIDE`. Every `feat:` commit touches only
-`providers/mqtt/`; those commits still release `providers/mqtt/v0.1.0`, and `exclude-paths` keeps
-them out of the root release (supervisor's finding, 2.4).
-
-| # | Commit | Files | Depends on |
-|---|---|---|---|
-| B1 | `feat(mqtt): publish over TCP and TLS` | `providers/mqtt/go.mod`, `go.sum`, `{mqtt,packet,errors}.go`, `{main,fake,mqtt,packet,fuzz}_test.go`, `example_test.go`, a short `README.md` | released root |
-| B2 | `feat(mqtt): connect over WebSocket` | `websocket.go`, `websocket_test.go`, `mqtt.go`, `go.mod`, `go.sum`, example | B1 |
-| B3 | `feat(mqtt): register the mqtt provider` | `register.go`, `describe.go`, `register_test.go`, `description_test.go`, `testdata/settings.golden` | B2 |
-| B4 | `ci: build, scan, release and bump the mqtt module` | section 4.4 | B1 |
-| B5 | `docs: document the mqtt module` | section 4.3, PR B | B3, B4 |
-
-Every commit builds, passes all tests and meets the coverage gate, checked with `GOWORK=off` from
-each module directory (B1 on also via `scripts/test-coverage.sh`). `ws`/`wss` are refused in B1.
-`var _ notify.Sender = (*Client)(nil)` and the example are in B1.
-
-## 7. Maintainer decisions (plan approved)
-
-1. The host must supply a dialer; there is no public-only default.
-2. `NewDialer` lives in `transport`.
-3. Plaintext needs the host's `allow_plaintext`.
-4. No client certificates in this version; tracked in #340.
-5. JSON payload only. Home Assistant is its own provider type.
-6. Default QoS is 1.
+1. **`Channel` (`channel`) vs `Stream` (`stream`) config key**: Zulip renamed "streams" to "channels" in Zulip 9.0 (2024), and its current UI/docs use "channel" (which also matches `providers/trigv`'s `channel`). On the wire we still send `type=stream` so all Zulip server versions (including `< 9.0`) work. If you prefer `Stream` (`stream`) for Shoutrrr/legacy-Zulip familiarity, changing the key before v1 is trivial; renaming later would require `FormerKeys`.
+2. **`type="direct"` (Zulip 7.0+) vs legacy `type="private"`**: Sending `type="direct"` matches current Zulip docs (Zulip 7.0 was released in May 2023). Supporting Zulip `< 7.0` for DMs would require either using deprecated `"private"` or adding a server-version setting. Recommend `"direct"` only (channel messages work on all Zulip versions).
+3. **`RetryOnlyIfUnsent: true` without `Idempotency-Key` in v1**: Because self-hosted Zulip servers `< 14.0` silently ignore `Idempotency-Key`, retrying 5xx/timeouts would duplicate messages; `RetryOnlyIfUnsent: true` prevents duplicates on every Zulip version without modifying `transport`'s header allowlist. Sending `Idempotency-Key` (UUID v4) alongside `RetryOnlyIfUnsent: true` could be added later if desired.
+4. **Adding `"msg"` to `transport.extractProviderErrorHint`**: Keeps error reporting consistent with every other provider (`provider returned status 400: Stream 'alerts' does not exist`, still fully secret-filtered) with no exported API change. Alternative is leaving `transport` untouched and surfacing status-only errors for Zulip.
+5. **Allowlisting custom template keys (`content`, `message`, `title`, `topic`) vs silently dropping unknown keys**: Allowlisting (matching `apprise` and `notifiarr`) catches typos like `"body"` or attempts to set `"to"`/`"type"` immediately. Trade-off: pasting `webhook.MinimalTemplate` verbatim (which also emits `"time"` and `"event"`) as a `CustomTemplate` is rejected rather than ignoring `"time"`/`"event"`.

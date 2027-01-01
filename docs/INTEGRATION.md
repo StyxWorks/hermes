@@ -190,6 +190,12 @@ worked example in both constructor forms, and provider-specific notes/caveats â€
 - **Trigv** (`providers/trigv`) is a hosted push service. `Retry-After` is not honoured, `Send` can
   return an error for a push that was delivered, and calling it again can push twice. It has not been
   verified against a live account: see [providers/trigv](providers/trigv.md) before you wire it in.
+- **Zulip** (`providers/zulip`) sends channel (stream) and direct messages to a Zulip Cloud or
+  self-hosted server. Direct messages require Zulip Server 7.0+. It sets `RetryOnlyIfUnsent`
+  (non-idempotent on servers before 14.0), `Retry-After` is not honoured, and a self-hosted
+  plain-HTTP or private-network server needs `transport.WithAllowHTTP` and/or
+  `transport.WithURLValidator`. It has not been verified against a live server: see
+  [providers/zulip](providers/zulip.md) before you wire it in.
 
 **5. Dispatch a message:**
 
@@ -476,7 +482,8 @@ If the body is longer or cannot be read to its end, the status still decides the
   read, it is the [cancellation error](#cancellation-and-deadlines) instead.
 
 The built-in providers ignore the body of a success, except
-[Notifiarr](providers/notifiarr.md#response-check), which can miss a rejection in an incomplete body.
+[Notifiarr](providers/notifiarr.md#response-check) and [Zulip](providers/zulip.md#response-check),
+which can miss a rejection in an incomplete body.
 
 **Upgrading:** earlier releases returned an error for any response body that was too large or could
 not be read.

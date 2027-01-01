@@ -40,6 +40,7 @@ nav = [
     "providers/trigv.md",
     "providers/webhook.md",
     "providers/webpush.md",
+    "providers/zulip.md",
   ] },
   { "Architecture" = "architecture.md" },
 ]

@@ -66,7 +66,7 @@ func wantShown(t *testing.T, name string, req Request, hint string) {
 }
 
 func TestHintDroppedForPathEchoInEveryField(t *testing.T) {
-	for _, field := range []string{"description", "message", "error", "error_description"} {
+	for _, field := range []string{"description", "message", "error", "error_description", "msg"} {
 		body := hintBody(t, field, "Not Found: /bot"+hintToken+"/sendMessage")
 		if got := sendForHint(t, Request{URL: hintURL}, body); got != statusOnly {
 			t.Errorf("%s: got %q, want %q", field, got, statusOnly)

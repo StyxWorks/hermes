@@ -17,7 +17,7 @@ require (
 	github.com/charmbracelet/x/windows v0.2.2 // indirect
 	github.com/clipperhouse/displaywidth v0.11.0 // indirect
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
-	github.com/creack/pty v1.1.24 // indirect
+	github.com/creack/pty v1.1.25 // indirect
 	github.com/evilmartians/lefthook/v2 v2.3.3 // indirect
 	github.com/fatih/color v1.19.0 // indirect
 	github.com/gabriel-vasile/mimetype v1.4.17 // indirect
@@ -48,7 +48,7 @@ require (
 	github.com/spf13/afero v1.16.1 // indirect
 	github.com/tidwall/jsonc v0.3.4 // indirect
 	github.com/urfave/cli/v3 v3.17.1 // indirect
-	github.com/xo/terminfo v1.5.0 // indirect
+	github.com/xo/terminfo v1.7.0 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/mod v0.44.0 // indirect

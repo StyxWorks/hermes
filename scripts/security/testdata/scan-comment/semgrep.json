@@ -1,0 +1,1 @@
+{"results":[{"check_id":"rules.go.bad-thing","path":"backend/x.go","start":{"line":12},"extra":{"severity":"ERROR"}},{"check_id":"rules.info","path":"a.go","start":{"line":1},"extra":{"severity":"WARNING"}}]}
