@@ -10,8 +10,8 @@ github.com/mattn/go-sqlite3 v1.14.55 h1:U2ipyCnQu8LPVzG8ukhA10DbSje3G/Dr9NOV4oGd
 github.com/mattn/go-sqlite3 v1.14.55/go.mod h1:6JTjA44L93a0QCyJef5YvlPoKXntQPjzWv5gtm9sB6w=
 github.com/petermattis/goid v0.0.0-20261216001037-62aa10022a66 h1:PMqLVhK/BLnA7N5AJX+d1IiCR5p5wCScSQALYKBIfUs=
 github.com/petermattis/goid v0.0.0-20261216001037-62aa10022a66/go.mod h1:pxMtw7cyUw6B2bRH0ZBANSPg+AoSud1I1iyJHI69jH4=
-github.com/rs/zerolog v1.35.1 h1:m7xQeoiLIiV0BCEY4Hs+j2NG4Gp2o2KPKmhnnLiazKI=
-github.com/rs/zerolog v1.35.1/go.mod h1:EjML9kdfa/RMA7h/6z6pYmq1ykOuA8/mjWaEvGI+jcw=
+github.com/rs/zerolog v1.36.0 h1:4OQzx/eA7s2Hs+SNsbCd5U6eNg5fwVlrwHi+ZiA7em0=
+github.com/rs/zerolog v1.36.0/go.mod h1:A+pRoL/FwFbseR41UwVoSqLnp7uTKLdJlgMcGtHQI3U=
 github.com/stretchr/testify v1.12.0 h1:K6Mr6jO9JICuend/5xzTM03ydSV3vdNRYAdPSukj8uI=
 github.com/stretchr/testify v1.12.0/go.mod h1:bOYBZb5qJ00vPzWfIqBUZPaxK8jWiXc6d3ErP4Ca9Gw=
 github.com/styxworks/hermes v0.18.0 h1:TNTJOLDjf6VKXpTMDXhYi/6a6q8zCszOEGoHanuf7Xg=
