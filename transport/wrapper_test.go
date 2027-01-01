@@ -1396,6 +1396,46 @@ func TestExtractProviderErrorHint(t *testing.T) {
 			expected: "invalid token",
 		},
 		{
+			name:     "msg field",
+			body:     []byte(`{"msg":"Stream 'alerts' does not exist"}`),
+			expected: "Stream 'alerts' does not exist",
+		},
+		{
+			name:     "empty msg ignored",
+			body:     []byte(`{"msg":""}`),
+			expected: "",
+		},
+		{
+			name:     "whitespace-only msg ignored",
+			body:     []byte(`{"msg":"   "}`),
+			expected: "",
+		},
+		{
+			name:     "non-string msg ignored",
+			body:     []byte(`{"msg":42}`),
+			expected: "",
+		},
+		{
+			name:     "priority order: description before msg",
+			body:     []byte(`{"msg":"fifth","description":"first"}`),
+			expected: "first",
+		},
+		{
+			name:     "priority order: message before msg",
+			body:     []byte(`{"msg":"fifth","message":"second"}`),
+			expected: "second",
+		},
+		{
+			name:     "priority order: error before msg",
+			body:     []byte(`{"msg":"fifth","error":"third"}`),
+			expected: "third",
+		},
+		{
+			name:     "priority order: error_description before msg",
+			body:     []byte(`{"msg":"fifth","error_description":"fourth"}`),
+			expected: "fourth",
+		},
+		{
 			name:     "empty body",
 			body:     []byte{},
 			expected: "",

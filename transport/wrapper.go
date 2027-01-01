@@ -760,7 +760,7 @@ func extractProviderErrorHint(body []byte, secrets ...string) string {
 	if err := json.Unmarshal(body, &errResp); err != nil {
 		return ""
 	}
-	for _, key := range []string{"description", "message", "error", "error_description"} {
+	for _, key := range []string{"description", "message", "error", "error_description", "msg"} {
 		v, ok := errResp[key]
 		if !ok {
 			continue
